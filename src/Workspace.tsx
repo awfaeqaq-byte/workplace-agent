@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronRight, CircleAlert, CornerDownLeft,
   Download, FileText, FolderOpen, Globe2, Hand, History, Keyboard, ListChecks, LoaderCircle,
   Maximize2, Minimize2, Monitor, RefreshCw, ShieldCheck, Square, Terminal, Trash2, Upload, X,
 } from 'lucide-react'
-import type { HumanInput, WorkspaceState } from '../shared/workspace.ts'
+import { fileName, textFile, type HumanInput, type WorkspaceState } from '../shared/workspace.ts'
 import { Confirm } from './ui.tsx'
 import './workspace.css'
 
+export type WorkspaceHandle={stop:()=>Promise<void>}
 type Props = {
+  ref?:Ref<WorkspaceHandle>
+  onUnavailable?:()=>void
   sessionRev:number; client:string; onClose:()=>void; onStop:()=>void; onChange:(state:WorkspaceState)=>void
 }
 type Request = (route:string,body?:object,signal?:AbortSignal)=>Promise<Response>
@@ -43,7 +46,7 @@ function Spinner({text}:{text:string}){
 export function Workspace(props:Props){
   return <Session key={props.sessionRev+'-'+props.client} {...props}/>
 }
-function Session({sessionRev,client,onClose,onStop,onChange}:Props){
+function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref}:Props){
   const [s,setState]=useState<WorkspaceState>()
   const [panel,setPanel]=useState<Panel>('web')
   const [full,setFull]=useState(false)
@@ -52,10 +55,13 @@ function Session({sessionRev,client,onClose,onStop,onChange}:Props){
   const [offline,setOffline]=useState(false)
   const [confirm,setConfirm]=useState<'take'|'close'>()
   const [busy,setBusy]=useState('')
+  const [frames,setFrames]=useState(()=>new AbortController())
   const host=useRef<HTMLElement>(null)
   const state=useRef<WorkspaceState|undefined>(undefined)
   const change=useRef(onChange)
   change.current=onChange
+  const invalidate=useRef(onUnavailable)
+  invalidate.current=onUnavailable
   const lifetime=useRef(new AbortController())
   const serial=useRef(0)
   const loading=useRef(false)
@@ -99,6 +105,7 @@ function Session({sessionRev,client,onClose,onStop,onChange}:Props){
       if(token!==serial.current||lifetime.current.signal.aborted)return
       if(e instanceof Error&&'status' in e&&[401,403,404,409].includes(Number(e.status))){
         state.current=undefined
+        invalidate.current?.()
         setState(undefined)
         setConfirm(undefined)
         setError(message(e))
@@ -115,7 +122,8 @@ function Session({sessionRev,client,onClose,onStop,onChange}:Props){
     catch(e){
       if(!lifetime.current.signal.aborted){
         setError(message(e))
-        if(route!=='start')setOffline(true)
+        if(route==='start')invalidate.current?.()
+        else if(!(e instanceof Error&&'status' in e&&[400,422].includes(Number(e.status))))setOffline(true)
       }
       return false
     }finally{
@@ -173,16 +181,25 @@ function Session({sessionRev,client,onClose,onStop,onChange}:Props){
     return run
   },[update,refresh])
   const control=async(op:Control)=>{
-    if(!s)return
+    if(!s||locked.current)return
+    // Invalidate the pending JPEG before the server changes its epoch or
+    // destroys the workspace. Do not wait for the next React render to abort.
+    frames.abort()
     setConfirm(undefined)
-    if(await mutate('control',{id:s.id,epoch:s.epoch,op},op)){
-      if(op==='stop')onStop()
-      if(op==='close'){setPanel('web');setFull(false)}
-    }else void refresh()
+    try{
+      if(await mutate('control',{id:s.id,epoch:s.epoch,op},op)){
+        if(op==='stop')onStop()
+        if(op==='close'){setPanel('web');setFull(false)}
+      }else await refresh()
+    }finally{
+      if(!lifetime.current.signal.aborted)setFrames(new AbortController())
+    }
   }
+  useImperativeHandle(ref,()=>({stop:()=>control('stop')}))
   const ready=s&&s.state!=='starting'&&s.state!=='closed'
+  const broken=s?.state==='error'
   const mine=s&&owns(s)
-  const enabled=!!mine&&!busy&&!offline
+  const enabled=!!mine&&!busy&&!offline&&!broken
   const paused=s?.owner==='human'
   const hide=()=>{setFull(false);onClose()}
   const current=panel==='steps'?'执行过程':panel==='terminal'?'终端':panel==='files'?'文件':'浏览器'
@@ -190,7 +207,7 @@ function Session({sessionRev,client,onClose,onStop,onChange}:Props){
     <div className="ws-head">
       <button className="icon ws-back" onClick={hide} aria-label="返回对话" title="返回对话"><ArrowLeft size={18}/></button>
       <h2><Monitor size={17}/>工作区</h2>
-      {ready&&<span className={'ws-owner'+(mine?' human':'')}><i/>{mine?'你已接管':paused?'其他窗口接管中':'管家控制'}</span>}
+      {ready&&<span className={'ws-owner'+(mine?' human':'')}><i/>{s.state==='error'?'暂不可用':mine?'你已接管':paused?'其他窗口接管中':'管家控制'}</span>}
       <div className="ws-space"/>
       {ready&&<button className="icon ws-destroy" onClick={()=>setConfirm('close')} disabled={!!busy} aria-label="销毁工作区" title="销毁工作区"><Trash2 size={15}/></button>}
       <button className="icon" aria-label={full?'退出全屏':'全屏查看'} title={full?'退出全屏':'全屏查看'} onClick={()=>setFull(!full)}>
@@ -204,7 +221,7 @@ function Session({sessionRev,client,onClose,onStop,onChange}:Props){
         <span role="status">{s.status||'等待任务'}</span><ChevronRight size={14}/>
       </button>
       {s.running&&<button className="btn ws-stop" disabled={!!busy} onClick={()=>void control('stop')}><Square size={10} fill="currentColor"/>停止</button>}
-      {ready&&<button className={'btn ws-control'+(mine?'':' primary')} disabled={!!busy||offline}
+      {ready&&s.state!=='error'&&<button className={'btn ws-control'+(mine?'':' primary')} disabled={!!busy||offline}
         onClick={()=>mine?void control('release'):paused?setConfirm('take'):void control('take')}>
         {busy==='take'||busy==='release'?<LoaderCircle className="spin" size={15}/>:mine?<Check size={15}/>:<Hand size={15}/>}
         {mine?'交还管家':'接管'}
@@ -227,8 +244,10 @@ function Session({sessionRev,client,onClose,onStop,onChange}:Props){
             {id==='steps'&&s.steps.length>0&&<small>{s.steps.length}</small>}
           </button>)}
         </nav>
-        <section className="ws-body" key={s.id+'-'+s.epoch} aria-label={current}>
-          {panel==='web'?<Viewer s={s} visible={visible} request={clientRequest} enabled={enabled} input={input}/>:
+        <section className="ws-body" key={s.id+'-'+s.epoch+'-'+broken} aria-label={current}>
+          {panel==='web'&&broken?<div className="ws-empty"><CircleAlert size={24}/><strong>工作区暂不可用</strong><p>{s.status}</p>
+            <button className="btn" disabled={!!busy} onClick={()=>setConfirm('close')}>销毁当前环境</button></div>:
+            panel==='web'?<Viewer s={s} visible={visible} request={clientRequest} enabled={enabled} input={input} frames={frames.signal}/>:
             panel==='files'?<Files s={s} request={clientRequest} enabled={enabled} error={setError}
               upload={(name,base64)=>mutate('upload',{id:s.id,epoch:s.epoch,name,base64},'upload')}/>:
               panel==='terminal'?<ConsoleView s={s} enabled={enabled}
@@ -245,8 +264,8 @@ function Session({sessionRev,client,onClose,onStop,onChange}:Props){
 
 const keys=new Set(['Enter','Tab','Escape','Backspace','Delete','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End'])
 type PointerStart={x:number;y:number;id:number;touch:boolean}
-function Viewer({s,enabled,input,request,visible}:{
-  s:WorkspaceState;enabled:boolean;input:Input;request:Request;visible:boolean
+function Viewer({s,enabled,input,request,visible,frames}:{
+  s:WorkspaceState;enabled:boolean;input:Input;request:Request;visible:boolean;frames:AbortSignal
 }){
   const frame=useRef<HTMLCanvasElement>(null)
   const down=useRef<PointerStart|undefined>(undefined)
@@ -265,32 +284,61 @@ function Viewer({s,enabled,input,request,visible}:{
     setTyping('')
     setFrameStatus('loading')
     down.current=undefined
-    if(!visible)return
+    if(!visible||frames.aborted)return
     const c=new AbortController()
+    const signal=AbortSignal.any([c.signal,frames])
     let timer:number
     async function poll(){
+      if(signal.aborted)return
       let delay=mine?205:260
       try{
-        const response=await request('frame?id='+encodeURIComponent(s.id),undefined,AbortSignal.any([c.signal,AbortSignal.timeout(8000)]))
+        const response=await request('frame?id='+encodeURIComponent(s.id),undefined,AbortSignal.any([signal,AbortSignal.timeout(8000)]))
         const bitmap=await createImageBitmap(await response.blob())
         try{
           const el=frame.current
-          if(c.signal.aborted||!el)return
+          if(signal.aborted||!el)return
           if(el.width!==bitmap.width)el.width=bitmap.width
           if(el.height!==bitmap.height)el.height=bitmap.height
-          el.getContext('2d',{alpha:false})!.drawImage(bitmap,0,0)
+          const ctx=el.getContext('2d',{alpha:false})!
+          ctx.drawImage(bitmap,0,0)
+          // The box belongs to this exact frame and lease. It is supplied by
+          // the browser from the inspected DOM element before a click or fill.
+          const bounds=response.headers.get('x-nexus-target')?.split(',').map(Number)
+          if(!mine&&bounds?.length===4&&bounds.every(Number.isFinite)){
+            const [x,y,w,h]=bounds
+            ctx.save()
+            ctx.beginPath()
+            ctx.roundRect(x-5,y-5,w+10,h+10,7)
+            ctx.fillStyle='rgba(0,110,88,.09)'
+            ctx.fill()
+            ctx.lineWidth=6
+            ctx.strokeStyle='#fff'
+            ctx.stroke()
+            ctx.lineWidth=3
+            ctx.strokeStyle='#007961'
+            ctx.stroke()
+            ctx.translate(x+w/2,y+h/2)
+            ctx.beginPath()
+            for(const [dx,dy] of [[0,0],[4,27],[10,20],[16,31],[22,28],[15,17],[25,16]])ctx.lineTo(dx,dy)
+            ctx.closePath()
+            ctx.strokeStyle='#fff'
+            ctx.stroke()
+            ctx.fillStyle='#005a49'
+            ctx.fill()
+            ctx.restore()
+          }
           setFrameStatus('ready')
         }finally{bitmap.close()}
       }catch{
-        if(c.signal.aborted)return
+        if(signal.aborted)return
         setFrameStatus('error')
         delay=1450
       }
-      if(!c.signal.aborted)timer=window.setTimeout(poll,delay)
+      if(!signal.aborted)timer=window.setTimeout(poll,delay)
     }
     void poll()
     return ()=>{c.abort();clearTimeout(timer);clearTimeout(hover.current)}
-  },[request,s.id,s.activeTab,s.url,visible,mine])
+  },[request,s.id,s.activeTab,s.url,visible,mine,frames])
   useEffect(()=>{
     const el=frame.current
     if(!allow||!el)return
@@ -417,13 +465,13 @@ function Viewer({s,enabled,input,request,visible}:{
   </div>
 }
 
-const textName=/^[\p{L}\p{N}_-][\p{L}\p{N}_. ()-]{0,94}\.(?:txt|md|json|csv|tsv|log)$/iu
 const maxUpload=400*1024
 function Files({s,request,enabled,upload,error}:{
   s:WorkspaceState;request:Request;enabled:boolean;upload:(name:string,base64:string)=>Promise<boolean>;error:(reason:string)=>void
 }){
   const file=useRef<HTMLInputElement>(null)
   const [reading,setReading]=useState(false)
+  const blocked=reading||s.state==='error'
   const [preview,setPreview]=useState<{name:string;text:string;size:number}>()
   const abort=useRef(new AbortController())
   useEffect(()=>()=>abort.current.abort(),[])
@@ -450,9 +498,9 @@ function Files({s,request,enabled,upload,error}:{
   }
   function add(f?:File){
     if(!enabled||!f)return
-    if(!textName.test(f.name)||f.name.includes('..')||new TextEncoder().encode(f.name).length>245)
-      return error('请使用中文、字母或数字开头的简短文件名，支持 TXT、MD、CSV、TSV、JSON 和 LOG。')
-    if(f.size>maxUpload)return error('文件超过 400 KB，请选取更小的文本文件。')
+    if(!fileName(f.name)||!textFile.test(f.name))
+      return error('请使用单个简短文件名，避开系统保留名和开头的连字符。支持 TXT、MD、CSV、TSV、JSON 和 LOG。')
+    if(!f.size||f.size>maxUpload)return error('请选取非空且不超过 400 KB 的文本文件。')
     if(s.files.some(row=>row.name.toLowerCase()===f.name.toLowerCase()))return error('工作区已有同名文件。请先改名再导入。')
     const reader=new FileReader()
     reader.onload=()=>{
@@ -476,12 +524,13 @@ function Files({s,request,enabled,upload,error}:{
       <input type="file" ref={file} hidden accept=".txt,.md,.json,.csv,.tsv,.log" onChange={e=>{add(e.target.files?.[0]);e.target.value=''}}/>
       <button className="btn" disabled={!enabled} onClick={()=>file.current?.click()}><Upload size={14}/>导入文件</button>
     </div>
-    <p className="ws-note">{!owns(s)&&'接管后可导入。'}支持 TXT、MD、CSV、TSV、JSON 和 LOG，每个文件最多 400 KB。</p>
+    <p className="ws-note">{s.state==='error'?'连接中断，目前只能查看断开前的文件列表。':
+      <>{!owns(s)&&'接管后可导入。'}支持 TXT、MD、CSV、TSV、JSON 和 LOG，每个文件最多 400 KB。</>}</p>
     {s.files.length?<div className="ws-filelist">{s.files.map(f=><div key={f.name}>
-      <button title={f.name} disabled={reading} onClick={()=>void get(f.name,!/\.(?:txt|md|json|csv|tsv|log)$/i.test(f.name))}>
+      <button title={f.name} disabled={blocked} onClick={()=>void get(f.name,!/\.(?:txt|md|json|csv|tsv|log)$/i.test(f.name))}>
         <FileText size={17}/><span>{f.name}</span><small>{bytes(f.size)}</small>
       </button>
-      <button className="icon" disabled={reading} onClick={()=>void get(f.name,true)} aria-label={'下载 '+f.name} title="下载文件"><Download size={16}/></button>
+      <button className="icon" disabled={blocked} onClick={()=>void get(f.name,true)} aria-label={'下载 '+f.name} title="下载文件"><Download size={16}/></button>
     </div>)}</div>:<div className="ws-empty"><FolderOpen size={31}/><strong>还没有文件</strong>管家生成的文件会出现在这里。</div>}
   </div>
 }
@@ -500,7 +549,7 @@ function ConsoleView({s,enabled,run}:{s:WorkspaceState;enabled:boolean;run:(comm
       const el=e.currentTarget
       pinned.current=el.scrollHeight-el.scrollTop-el.clientHeight<48
     }}>{s.terminal||'等待终端输出…'}</pre>
-    {owns(s)?<>
+    {s.state==='error'?<p className="ws-note">连接中断，保留断开前的终端输出。</p>:owns(s)?<>
     <div className="ws-commands">
       <span>常用命令</span>
       {['pwd','ls -l','date'].map(line=><button key={line} disabled={!enabled} title={'填入 '+line} onClick={()=>setCommand(line)}>{line}</button>)}

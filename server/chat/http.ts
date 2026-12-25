@@ -7,12 +7,15 @@ import {sensitive} from './content.ts'
 import {checkStamp,readThread,storeThread,saveIntoThread,type ThreadData} from './history.ts'
 import {closeEngine,engineStatus,warm} from './engine.ts'
 import {respond} from './assistant.ts'
+import {registerWorkspaces} from '../agent/http.ts'
+import {respondComputer} from '../agent/loop.ts'
 
 const stamp=z.strictObject({id:z.uuid(),rev:z.number().int().positive()})
 const safeText=(size:number)=>z.string().trim().min(1).max(size).refine(t=>!sensitive(t))
 const message=stamp.extend({
   text:safeText(2000),source:z.enum(Object.keys(sources) as [Source,...Source[]]),
   expired:z.boolean().optional(),
+  computer:z.strictObject({client:z.uuid(),id:z.uuid().optional()}).optional(),
   edited:z.strictObject({key:z.uuid(),content:safeText(4000)}).optional(),
 })
 const save=stamp.extend({key:z.uuid(),content:safeText(4000),confirmed:z.literal(true)})
@@ -22,7 +25,7 @@ function failure(err:unknown):ChatEvent{
   const e=err as Error & {statusCode?:number}
   const status=e?.statusCode??0
   const expired=[401,403,404,409].includes(status)
-  const message=status===404?'当前身份无法读取这项资料，请换一个任务或检查授权。':
+  const message=e?.name==='AbortError'?'已停止任务，请查看工作区中保留的进度。':status===404?'当前身份无法读取这项资料，请换一个任务或检查授权。':
     (expired||status===400||/^(模型|本机|本轮|对话内容|生成参数|拒绝)/.test(e?.message))?e.message:
     '这次对话中断了。请稍后重试。'
   return {type:'failure',message,expired}
@@ -39,6 +42,7 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
     if(s.actor!=='director'&&s.actor!=='lin')fail(404)
     return s
   }
+  const workspaces=registerWorkspaces(app,session)
   async function exclusive<T>(s:Context,fn:(signal:AbortSignal)=>Promise<T>){
     const key=s.tenant+':'+s.actor
     if(active.has(key))fail(409,'这一轮还在进行，请等它结束或先停止。')
@@ -67,6 +71,7 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
   app.post('/v1/chat/send',async (req,reply)=>{
     const s=await session(req)
     const input=message.parse(req.body)
+    if(input.computer&&(input.edited||input.source!=='auto'||req.headers['x-session-revision']!==String(s.rev)))fail(409,'电脑工作区的身份或资料来源有变化，请重试。')
     await exclusive(s,async signal=>{
       const thread=await readThread(pool,s)
       checkStamp(thread,input)
@@ -85,7 +90,9 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
       }
       const keepAlive=setInterval(()=>{if(!cancel.aborted&&!res.destroyed)res.write('\n')},12_000)
       try{
-        const result=await respond(pool,s,thread,input,emit,cancel)
+        const result=input.computer?
+          await respondComputer(pool,s,thread,input.text,workspaces.ensure(s,input.computer.id),emit,cancel):
+          await respond(pool,s,thread,input,emit,cancel)
         emit({type:'done',view:view(result)})
       }catch(error){
         if(!cancel.aborted)emit(failure(error))
@@ -96,4 +103,5 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
     })
     return reply
   })
+  return workspaces
 }

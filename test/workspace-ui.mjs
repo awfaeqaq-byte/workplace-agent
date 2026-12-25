@@ -1,0 +1,244 @@
+// node test/workspace-ui.mjs -- no server, model, WSL or external HTTP required.
+// Build in memory. Use a real DeskBrowser for JPEGs, typing and navigation.
+// The two temporary browser contexts only receive locally fulfilled responses.
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {resolve} from 'node:path'
+import {chromium} from 'playwright'
+import {build} from 'vite'
+import {DeskBrowser} from '../server/agent/browser.ts'
+import {startPage} from '../server/agent/start-page.ts'
+
+const result=await build({configFile:false,logLevel:'silent',publicDir:false,
+  define:{'process.env.NODE_ENV':JSON.stringify('production')},
+  build:{lib:{entry:resolve('src/main.tsx'),name:'WorkspaceTest',formats:['iife']},write:false}})
+const assets=(Array.isArray(result)?result[0]:result).output
+const js=assets.find(f=>f.type==='chunk').code
+const css=assets.find(f=>f.type==='asset'&&f.fileName.endsWith('.css')).source
+const origin='https://nexus.invalid',start='https://start.nexus.test/'
+const browser=await chromium.launch({channel:'chrome',headless:true})
+try{
+  const remote=await browser.newContext({viewport:{width:1120,height:720},serviceWorkers:'block'})
+  const host=await browser.newContext({viewport:{width:1330,height:810},locale:'zh-CN',hasTouch:true,serviceWorkers:'block'})
+  const errors=[],requests=[],messages=[],queries=[]
+  let searchUrl,queryKey
+  await remote.route('**/*',route=>{
+    const url=new URL(route.request().url())
+    if(url.href===start)return route.fulfill({contentType:'text/html;charset=utf-8',body:startPage})
+    if(url.origin+url.pathname===searchUrl){
+      queries.push(url.searchParams.get(queryKey))
+      return route.fulfill({contentType:'text/html',body:'<title>Query</title><p>Local fixture</p>'})
+    }
+    return route.abort()
+  })
+  const driver=new DeskBrowser(remote,{validateUrl:async url=>url,download:async()=>{},status:()=>{}})
+  await driver.init(start)
+  const target=remote.pages()[0]
+  target.setDefaultTimeout(5000)
+  searchUrl=await target.getByRole('search').getAttribute('action')
+  queryKey=await target.getByRole('searchbox').getAttribute('name')
+  assert.match(searchUrl,/^https:\/\//)
+  assert.ok(queryKey)
+  const state={id:crypto.randomUUID(),epoch:1,state:'idle',running:false,status:'就绪',terminal:'',steps:[],isolation:'测试工作区'}
+  const docs=new Map([['样本.txt','<b>原始文本</b>']])
+  const chat={id:'thread',rev:1,turns:[],engine:{state:'ready',model:'fixture',detail:'离线测试'}}
+  let owner,client,frames=0,expired=false,finishJob,pendingFrame
+  const testPage='<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script src="/app.js"></script></body></html>'
+  await host.addInitScript(()=>{window.EventSource=class extends EventTarget{close(){}}})
+  await host.route('**/*',async route=>{
+    const r=route.request(),url=new URL(r.url()),path=url.pathname
+    const json=(value,status=200)=>route.fulfill({json:value,status})
+    const body=r.method()==='POST'?r.postDataJSON():undefined
+    if(url.origin!==origin){errors.push('unexpected origin '+url.origin);return route.abort()}
+    if(path==='/')return route.fulfill({contentType:'text/html',body:testPage})
+    if(path==='/app.js')return route.fulfill({contentType:'text/javascript',body:js})
+    if(path==='/app.css')return route.fulfill({contentType:'text/css',body:css})
+    if(path==='/nexus.svg')return route.fulfill({contentType:'image/svg+xml',body:readFileSync('public/nexus.svg')})
+    if(path==='/v1/session')return json({actor:'director',rev:41,workers:2})
+    if(r.headers()['x-session-revision']!=='41')errors.push('session revision missing')
+    if(path==='/v1/chat')return json(chat)
+    if(path==='/v1/chat/start'||path==='/v1/chat/status')return json(chat.engine)
+    if(path==='/v1/chat/reset'){chat.turns=[];chat.rev++;return json(chat)}
+    if(path==='/v1/chat/send'){
+      messages.push(body)
+      if(body.text==='等待停止'){
+        state.running=true
+        await new Promise(resolve=>{finishJob=resolve})
+        return json({message:'已中止'},499).catch(()=>{})
+      }
+      const turn={key:'turn'+chat.rev,text:body.text,title:'示例',model:'fixture',created:new Date().toISOString(),
+        elapsed:345,steps:[{title:'核对资料',detail:'完成核对'}],refs:[{id:'W1',title:'测试出处',quote:'查看原始依据'}],
+        ...body.computer?{desk:'general',kind:'answer',workspace:state.id,output:'已查看页面。'}:
+          {desk:'sales',kind:'mail',output:'普通私稿。',proposal:{generation:'a',rev:1,replaces:false}}}
+      chat.turns.push(turn)
+      chat.rev++
+      const events=[{type:'start',kind:turn.kind,title:turn.title},{type:'step',step:turn.steps[0]},
+        {type:'token',text:turn.output},{type:'done',view:chat}]
+      return route.fulfill({contentType:'application/x-ndjson',body:events.map(e=>JSON.stringify(e)+'\n').join('')})
+    }
+    const action=path.replace('/v1/workspace/','')
+    if(action==='start')client=r.headers()['x-workspace-client']
+    if(!client||client!==r.headers()['x-workspace-client'])errors.push('wrong client '+action)
+    if(body&&action!=='start'&&(body.id!==state.id||body.epoch!==state.epoch))errors.push('stale input '+action)
+    if(['frame','file'].includes(action)&&url.searchParams.get('id')!==state.id)errors.push('wrong workspace')
+    if(['input','upload','command'].includes(action)&&client!==owner)errors.push('input without lease')
+    if(body)requests.push([action,body])
+    switch(action){
+      case 'start':
+        if(expired||state.state==='closed'){state.id=crypto.randomUUID();owner=undefined;state.state='idle';expired=false}
+        break
+      case 'state':if(expired)return json({message:'工作区已到期。'},404);break
+      case 'frame':{
+        frames++
+        // As in Workspace.frame, share an in-flight capture. A page transition
+        // can interrupt Chrome's screenshot. The UI must retry the next frame.
+        pendingFrame??=driver.frame().finally(()=>{pendingFrame=undefined})
+        const jpg=await pendingFrame.catch(()=>null)
+        if(!jpg)return json({message:'画面暂时不可用。'},422)
+        return route.fulfill({contentType:'image/jpeg',body:jpg})
+      }
+      case 'input':await driver.input(body.input);break
+      case 'command':
+        if(body.command==='blocked')return json({message:'命令超出可用范围。'},422)
+        state.terminal+='$ '+body.command+'\n/work\n'
+        state.steps.push({id:1,title:'执行命令',detail:'查看当前工作路径',at:Date.now()})
+        break
+      case 'file':return route.fulfill({contentType:'application/octet-stream',body:docs.get(url.searchParams.get('name'))})
+      case 'upload':docs.set(body.name,Buffer.from(body.base64,'base64').toString());break
+      case 'control':
+        state.epoch++
+        if(body.op==='take'){owner=client;state.state='paused'}
+        if(body.op==='release'){owner=undefined;state.state='idle'}
+        if(body.op==='close'){owner=undefined;state.state='closed'}
+        if(body.op==='stop'){state.running=false;setTimeout(()=>finishJob?.(),250)}
+        break
+      default:errors.push('unknown route '+path);return route.abort()
+    }
+    return json({...state,...await driver.viewport(),owner:owner?'human':'agent',mine:owner===client,
+      files:Array.from(docs,([name,text])=>({name,size:Buffer.byteLength(text)}))})
+  })
+  const p=await host.newPage()
+  p.on('pageerror',e=>errors.push(e.message))
+  p.setDefaultTimeout(5500)
+  const btn=name=>p.getByRole('button',{name,exact:true})
+  const message=p.getByLabel('给管家发消息')
+  const send=async text=>{await message.fill(text);await btn('发送消息').click()}
+  const frame=p.locator('.ws-screen canvas')
+  const interactive=()=>p.locator('.ws-screen.interactive').waitFor()
+  const screen=async width=>{
+    await p.setViewportSize({width,height:805})
+    await p.waitForTimeout(100)
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+  }
+  await p.goto(origin+'/#/assistant')
+  await message.fill('不要打开 https://example.com')
+  assert.equal(await btn('切换到电脑模式').count(),0)
+  await send('拟回访邮件')
+  await btn('编辑').click()
+  await p.getByLabel('编辑文稿').fill('仅在普通对话内使用的手工修改')
+  await btn('完成编辑').click()
+  await p.getByLabel('选择资料来源').selectOption('meeting')
+  assert.equal(requests.length,0)
+  assert.equal(messages[0].computer,undefined)
+  await btn('使用电脑').click()
+  await btn('接管').waitFor()
+  assert.match(p.url(),/#\/assistant\?computer=1$/)
+  assert.match(client,/^[0-9a-f-]{36}$/i)
+  await send('读取页面')
+  await p.getByText('已查看页面。').waitFor()
+  assert.deepEqual(messages[1].computer,{id:state.id,client})
+  assert.equal(messages[1].source,'auto')
+  assert.ok(!Object.hasOwn(messages[1],'edited'))
+  await p.locator('.nx-evidence summary').last().click()
+  await p.getByText('查看原始依据').last().waitFor()
+  await btn('新对话').click()
+  await btn('清空并开始').click()
+  await p.locator('.nx-examples button').first().tap()
+  assert.match(await message.inputValue(),/example\.txt/)
+  assert.equal(messages.length,2)
+  await frame.tap()
+  assert.equal(requests.filter(([k])=>k==='input').length,0)
+  await btn('接管').click()
+  await interactive()
+  await btn('收起工作区').click()
+  await p.waitForTimeout(450)
+  const before=frames
+  await p.waitForTimeout(700)
+  assert.equal(frames,before,'hidden browser must stop JPEG requests')
+  assert.ok(await btn('发送消息').isDisabled())
+  await btn('查看电脑').click()
+  await interactive()
+  assert.equal(requests.filter(([k])=>k==='start').length,1)
+  const firstOwner=owner
+  await p.reload()
+  await p.getByText('其他窗口接管中',{exact:true}).waitFor()
+  assert.notEqual(client,firstOwner)
+  await btn('接管').click()
+  await btn('在这里接管').click()
+  await interactive()
+  await screen(375)
+  await btn('查看电脑').tap()
+  await interactive()
+  const local=await frame.boundingBox(),search=target.getByRole('searchbox'),box=await search.boundingBox()
+  await frame.tap({position:{x:(box.x+30)*local.width/1120,y:(box.y+box.height/2)*local.height/720}})
+  await p.getByLabel('网页输入文字').fill('查询测试')
+  await btn('输入').tap()
+  await p.waitForFunction(()=>!document.querySelector('[aria-label="网页输入文字"]').value)
+  assert.equal(await search.inputValue(),'查询测试')
+  await btn('回车').tap()
+  await target.waitForURL(url=>url.origin+url.pathname===searchUrl)
+  assert.deepEqual(queries,['查询测试'])
+  await btn('文件').tap()
+  await p.getByText('样本.txt',{exact:true}).tap()
+  await p.getByText('<b>原始文本</b>').waitFor()
+  const download=p.waitForEvent('download')
+  await btn('下载').tap()
+  assert.equal((await download).suggestedFilename(),'样本.txt')
+  await btn('返回文件列表').tap()
+  await p.locator('.ws input[type=file]').setInputFiles({name:'数据.csv',mimeType:'text/csv',buffer:Buffer.from('示例,2')})
+  await p.getByText('数据.csv',{exact:true}).waitFor()
+  assert.equal(docs.get('数据.csv'),'示例,2')
+  await btn('终端').tap()
+  await p.getByLabel('输入终端命令').fill('blocked')
+  await btn('执行').tap()
+  await p.getByText('命令超出可用范围。').waitFor()
+  await btn('关闭工作区提示').tap()
+  await btn('pwd').tap()
+  await btn('执行').tap()
+  await p.getByText(/\/work/).waitFor()
+  await btn('交还管家').tap()
+  await btn('接管').waitFor()
+  await btn('返回对话').tap()
+  for(const width of [320,390,768,1021,1280])await screen(width)
+  await send('等待停止')
+  await btn('停止').waitFor()
+  await btn('停止生成').click()
+  await p.getByText(/已停止电脑任务/).waitFor()
+  assert.equal(state.running,false)
+  state.state='error'
+  state.status='工作区连接中断'
+  await p.getByText('暂不可用',{exact:true}).waitFor()
+  await p.locator('.ws-now').click()
+  await p.getByText('查看当前工作路径').waitFor()
+  await btn('终端').click()
+  await p.getByText(/\/work/).waitFor()
+  await btn('文件').click()
+  assert.ok(await btn('下载 样本.txt').isDisabled())
+  expired=true
+  await p.getByText('工作区尚未启动').waitFor()
+  assert.ok(await btn('发送消息').isDisabled(),'stale workspace must not be submitted')
+  await btn('启动工作区').click()
+  await btn('接管').waitFor()
+  await btn('销毁工作区').click()
+  await btn('取消').click()
+  assert.notEqual(state.state,'closed')
+  await btn('销毁工作区').click()
+  await btn('确认销毁').click()
+  await p.getByText('工作区已销毁',{exact:true}).waitFor()
+  assert.ok(await btn('发送消息').isDisabled())
+  assert.deepEqual(errors,[])
+  console.log('PASS  offline workspace UI, real JPEG and pointer control, opt-in, files, terminal, reload, stop and expiry')
+}finally{
+  await Promise.all(browser.contexts().map(c=>c.unrouteAll({behavior:'ignoreErrors'})))
+  await browser.close()
+}

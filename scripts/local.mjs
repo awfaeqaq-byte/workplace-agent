@@ -1,9 +1,10 @@
-import {spawn} from 'node:child_process'
+import {execFile,spawn} from 'node:child_process'
 import {open,readFile,access,mkdir,unlink,stat} from 'node:fs/promises'
 import {resolve,join} from 'node:path'
 import {createServer} from 'node:net'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
+import {promisify} from 'node:util'
 import {serviceOwner} from './service-identity.mjs'
 
 export const root=fileURLToPath(new URL('../',import.meta.url))
@@ -12,8 +13,47 @@ const runFile=join(profile,'service.json')
 const lockFile=join(profile,'launcher.lock')
 const logFile=join(profile,'service.log')
 const url=port=>`http://127.0.0.1:${port}/`
-const entryUrl=run=>run.href+(process.argv.includes('--assistant')?'#/assistant':'')
+const entryUrl=run=>run.href+(process.argv.includes('--computer')?'#/assistant?computer=1':process.argv.includes('--assistant')?'#/assistant':'')
 const validPort=p=>Number.isInteger(p)&&p>=1024&&p<=65535
+async function absent(dir,names){
+  const missing=await Promise.all(names.map(async name=>{
+    const f=await stat(join(root,dir,name)).catch(()=>null)
+    return f?.isFile()&&f.size>0?null:name
+  }))
+  return missing.filter(Boolean)
+}
+async function checkServerFiles(){
+  const missing=await absent('node_modules',['fastify/fastify.js','playwright/index.mjs',
+    'playwright-core/index.mjs','playwright-core/lib/coreBundle.js','ipaddr.js/lib/ipaddr.js'])
+  if(missing.length)throw Error('服务依赖不完整，请重新完整解压当前 Windows 包。缺少 '+missing.join('、'))
+}
+async function checkComputer(){
+  // Listing installed distributions does not boot Ubuntu. Never start the
+  // inference engine or an isolated browser from this check, even on --status.
+  const problems=[]
+  const wsl=join(process.env.SystemRoot??'C:\\Windows','System32','wsl.exe')
+  let hasUbuntu=false
+  if(process.platform==='win32'){
+    try{
+      const {stdout}=await promisify(execFile)(wsl,['--list','--verbose'],{windowsHide:true,timeout:8000,encoding:'buffer'})
+      const list=stdout.toString(stdout.includes(0)?'utf16le':'utf8')
+      hasUbuntu=/^\s*\*?\s*Ubuntu[ \t]+[^\r\n]+[ \t]+2[ \t]*\r?$/im.test(list)
+    }catch{/* Show a single actionable message for missing WSL and missing Ubuntu. */}
+  }
+  if(!hasUbuntu)problems.push('需要 Windows 上的 WSL 2，发行版名称为 Ubuntu，使用 Ubuntu 24.04 和 Python 3.12。请用 wsl --list --verbose 检查。')
+  const runtime='.local/p0/runtime'
+  const files=await absent(runtime,['usr/bin/bwrap','chrome-headless-shell-linux64/chrome-headless-shell',
+    'usr/lib/x86_64-linux-gnu/libnss3.so','usr/lib/x86_64-linux-gnu/libnspr4.so',
+    'usr/lib/x86_64-linux-gnu/libasound.so.2.0.0','usr/share/fonts/truetype/wqy/wqy-zenhei.ttc'])
+  const marker=await readFile(join(root,runtime,'ready'),'utf8').catch(()=>'')
+  if(files.length||!/^[a-f0-9]{64}$/i.test(marker.trim()))problems.push(
+    '缺少隔离浏览器组件。请在项目目录下运行以下命令联网准备，已有完整下载缓存可省略 --download。\n  wsl -d Ubuntu --exec python3 -I scripts/setup-workspace.py --download')
+  const llm=await absent('.local/llm',['Qwen3-4B-Q4_K_M.gguf','runtime/llama-server.exe','runtime/llama-server-impl.dll',
+    'runtime/llama.dll','runtime/ggml.dll','runtime/ggml-base.dll'])
+  if(llm.length)problems.push('缺少本机模型或推理组件 '+llm.join('、')+'。请按 docs/model-run.md 准备。')
+  if(problems.length)throw Error(['管家电脑尚未就绪。',...problems,'只使用普通工作台，可双击「启动 Nexus.cmd」，无需 WSL 或模型。'].join('\n'))
+  await checkServerFiles()
+}
 async function current(){
   let run
   try{
@@ -65,7 +105,7 @@ async function start(){
   let child,err
   if(!run){
     await access(join(root,'dist','index.html'))
-    await access(join(root,'node_modules','fastify','package.json'))
+    if(!process.argv.includes('--computer'))await checkServerFiles()
     const port=await available()
     const log=await open(logFile,'a',0o600)
     try{
@@ -101,6 +141,8 @@ async function stop(){
   throw Error('请检查服务日志，数据库还在关闭。')
 }
 async function main(){
+  const computer=process.argv.includes('--computer')&&!process.argv.includes('--stop')
+  if(computer)await checkComputer()
   if(process.argv.includes('--status')){
     const run=await current()
     console.log(run?`${entryUrl(run)}  PostgreSQL  Worker × ${run.workers}`:'当前未运行')

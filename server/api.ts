@@ -114,7 +114,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     if(stamp!==undefined&&stamp!==String(s.rev))fail(409,'身份已更新，请刷新后再操作')
     return s
   }
-  registerAssistant(app,pool,auth)
+  const workspaces=registerAssistant(app,pool,auth)
   app.get('/v1/health',async()=>{
     await pool.query('SELECT 1')
     return {application:'nexus-workbench',version:'0.14',workers:workers(),database:'PostgreSQL',mode:'local-demo',instance}
@@ -143,12 +143,14 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
   app.post('/v1/demo/actor',async(req)=>{
     const {actor}=type.parse(req.body)
     const s=await auth(req)
-    return tx(pool,async c=>{
+    const result=await tx(pool,async c=>{
       const r=await c.query('UPDATE sessions SET actor=$1,rev=rev+1 WHERE id=$2 AND rev=$3 RETURNING actor,rev',[actor,s.tenant,s.rev])
       if(!r.rowCount)fail(409,'身份已更新')
       await notify(c,s.tenant,'identity')
       return r.rows[0]
     })
+    await workspaces.expire(s)
+    return result
   })
   app.get('/v1/stream',async(req,reply)=>{
     const s=await auth(req)

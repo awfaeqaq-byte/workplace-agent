@@ -1,0 +1,257 @@
+import {randomUUID} from 'node:crypto'
+import {setTimeout as delay} from 'node:timers/promises'
+import type {Pool} from 'pg'
+import type {Action,Tool,FileInfo} from '../../shared/workspace.ts'
+import type {Context} from '../store.ts'
+import type {Step,Turn,Ref,ChatEvent} from '../../shared/chat.ts'
+import {engineStatus} from '../chat/engine.ts'
+import {checkPins,storeThread,type ThreadData} from '../chat/history.ts'
+import {decide,availableFiles,commandChoices,directUrl,namedOutputs,positiveClauses,userLinks,type PlanInput} from './planner.ts'
+import {Workspace,localMessage,plain} from './workspace.ts'
+import {home} from './network.ts'
+
+type RecordStep=PlanInput['history'][number]
+const fileIntent=/(?:保存|存成|存为|存到|写到|写入|另存|放入|放到|新建|导出|创建|建立|做成|整理成|整理到|记到|记下|记录成|(?:生成|给我一份|做一份|输出|写一?份?).{0,24}(?:文件|文档|表格|\.(?:md|txt|csv|tsv|json|log)\b)|\b(?:save|write|create|export)\b)/i
+const noWrite=/(?:别|勿|不|不要|不许|不用|无需|不必|不能|不想|拒绝|禁止|先不|不准)[^，。,;\n]{0,10}(?:写|存|建|导出|生成)|仅读|只(?:读|查看|浏览|看看|看一眼)|\b(?:never|don't|do not)\s+(?:write|save|create)/i
+const website=/https?:\/\/|www\.|(?:网页|网站|浏览器|上网|公网|搜[索一]|搜下|查询|检索|主页|页面|链接|当前页|百度|维基|搜狗|必应|网址|点[击开]|点一下|滚动|翻页|下滑|上滑|下翻|上翻|输入框|地址栏|官网|标签页|后退|下一页|上一页|返回上一|回到上一|下载|按回车)|\b(?:browse|internet|google|webpage|website|browser|search|click|open|scroll|bing)\b/i
+const commands=/(?:终端|命令|计算|算一下|多少行|几行|行数|字节数|字数|统计|求和|验算|校验和|排序|去重|大小)|\b(?:shell|terminal|run|grep|cat|sha256sum|calc|wc|ls|pwd|echo|date|head|tail|sort|uniq|du|cut)\b/i
+const blockWeb=/(?:别|禁止|无需|勿|不)[^，。,;\n]{0,9}(?:联网|上网|网搜|访问|浏览器|搜索|打开|外查|看网页|读网页|网页内容)|离线|offline|(?:don't|do not|never) (?:browse|open|visit|search)|(?:只|仅)(?:解释|分析|说明).{0,8}(?:网址|链接|url)/i
+const readOnlyView=/(?:只|仅)(?:读|看|查看|浏览|阅读)|(?:别|禁止|无需|勿|不)[^，。,;\n]{0,8}(?:点击|点开|输入|填写|操作|跳转)|read.?only|(?:don't|do not|never) (?:click|type|fill)/i
+const noPress=/(?:别|勿|禁止|不|无需)[^，。,;；\n]{0,10}(?:按|回车|提交|搜索|发送|enter)|(?:只|仅)(?:输入|填)|(?:don't|do not|never) (?:press|submit|hit|send)/i
+const confirmed=(step:RecordStep)=>!step.source&&!(/^(失败|用户已接管|页面未变化)/.test(step.result))
+const pressed=(step:RecordStep)=>step.action.tool==='press'&&!step.source&&!step.result.startsWith('失败')
+const did=(history:RecordStep[],...tools:Tool[])=>history.some(h=>tools.includes(h.action.tool)&&confirmed(h))
+const webTools:Tool[]=['open','click','fill','press','scroll','back','read','search']
+export function allowedTools(goal:string,pageUrl:string,files:FileInfo[],history:RecordStep[],remaining:number){
+  if(remaining<=0)return ['finish','ask'] as Tool[]
+  const allow:Tool[]=['finish','ask']
+  if(/(?:别|不|禁止|勿|无需).{0,6}(?:实际|真的|真正)(?:操作|动手|做|执行)|(?:只|仅)(?:需|要)?(?:解释|说明|翻译|复述|分析|讨论|举例)|(?:解释|说明|翻译).{0,180}(?:什么意思|含义|这句话)|do not act|explain only/i.test(goal))return allow
+  const positive=positiveClauses(goal).join('，')
+  if(!positive)return allow
+  const web=website.test(positive)||/搜索框|搜索栏/.test(positive)
+  const local=/(?:本地|工作区|文件夹|上传的|导入的|本机|本地数据|[.](?:txt|csv|md|tsv|log|json)\b|\blocal\b)/i.test(goal)
+  const links=userLinks(goal)
+  const hasTarget=links.length>0||/百度|必应|维基百科|\bbing\b/i.test(positive)
+  const search=!/(?:搜|检索|查找|查询).{0,8}(?:本机|本地|工作区|目录|文件夹)|(?:本机|本地|工作区|目录|文件夹).{0,8}(?:搜|检索|查找|查询)|(?:搜索框|搜索栏|输入框|填入|键入)/.test(goal)&&
+    (/(?:网搜|搜索|搜一下|搜一搜|搜下|上网|联网|research|search|lookup)/i.test(goal)||
+     (!hasTarget&&/官网/.test(positive))||(!local&&/(?:搜|检索|查找|查一下|帮我查|查询|find)/i.test(goal)))
+  const onlyFill=/(?:输入框|搜索栏|搜索框).{0,12}(?:填|输入|键入)/.test(positive)&&noPress.test(goal)&&!hasTarget
+  const publicEnabled=onlyFill||!blockWeb.test(goal)&&(hasTarget||search||web&&!local||/(?:网页|网站|浏览器|当前页|链接)/.test(positive))
+  const observeOnly=readOnlyView.test(goal)
+  const save=fileIntent.test(positive)&&!noWrite.test(goal)
+  const atTarget=history.some(h=>h.source==='handoff')&&hasTarget&&directUrl(pageUrl,goal)
+  const needPage=publicEnabled&&(hasTarget||search)&&!atTarget&&!did(history,'open','search')
+  const lastWeb=history.findLast(h=>webTools.includes(h.action.tool)&&confirmed(h))
+  const read=lastWeb?.action.tool==='read'&&history.at(-1)?.result.startsWith('用户已接管')!==true
+  const wrote=did(history,'write_file')
+  const scroll=/(?:滚动|滑动|下滑|上滑|翻页|下一页|上一页|下翻|上翻|往下|往上|向下|向上|到底|顶部|scroll)/i.test(goal)
+  const explore=/(?:点击|点开|点一下|继续浏览|深入|跟进链接|点.{0,6}(?:进去|链接)|打开.{0,8}(?:结果|链接|第一条)|进入|找到|官网|对比|比较|调研|调查|研究|了解更多|查找|下载|follow|click|explore|research|compare)/i.test(goal)
+  const deep=/(?:深入|调研|调查|研究|比较|对比|分别|多个|再点|依次|逐个|research|compare)/i.test(goal)
+  const namesOnly=/(?:只|仅).{0,8}(?:列出|文件名|文件列表|文件清单)|(?:别|不|禁止|勿|无需).{0,10}(?:读|看).{0,8}(?:内容|文件)|names only/i.test(goal)
+  const workFiles=!namesOnly&&files.length>0&&/(工作区|文件|文档|报告|表格|内容|刚才|刚刚|之前|上次|它|[.]txt|[.]csv|[.]json|[.]md|[.]log|[.]tsv|file)/i.test(positive)
+  if(publicEnabled){
+    if(hasTarget&&!atTarget&&(!did(history,'open')||links.some(link=>!history.some(h=>h.action.tool==='open'&&h.action.target===link&&confirmed(h)))))allow.push('open')
+    if(search&&!onlyFill&&!did(history,'search')&&!observeOnly)allow.push('search')
+    if(!needPage&&!wrote){
+      if(!read)allow.push('read')
+      const scrollLimit=/(?:一|1)(?:次|页|屏)|\bonce\b/i.test(goal)?1:/(?:两|2)(?:次|页|屏)/.test(goal)?2:4
+      if((scroll||deep||explore&&!did(history,'click')||/(全文|完整网页|更多内容)/.test(goal))&&history.filter(h=>h.action.tool==='scroll').length<scrollLimit&&!/(?:别|勿|禁止|不|无需).{0,6}(滚|翻|滑)/.test(goal))allow.push('scroll')
+      if(!observeOnly){
+        if(explore&&!onlyFill&&(!did(history,'click')||deep))allow.push('click')
+        if((deep&&did(history,'click')||/后退|返回上一|回到上一|\bback\b/i.test(goal))&&!did(history,'back'))allow.push('back')
+        if(/输入|填入|键入|按下|回车|按键|type |press |fill /i.test(goal)){
+          const fillRequested=/输入|填入|键入|type |fill /i.test(goal)
+          if(fillRequested&&!did(history,'fill'))allow.push('fill')
+          if(!noPress.test(goal)&&!history.some(pressed)&&(!fillRequested||did(history,'fill'))&&/按下|回车|按键|press |enter/i.test(goal))allow.push('press')
+        }
+      }
+    }
+  }else if(!blockWeb.test(goal)&&!local&&pageUrl&&pageUrl!==home&&/(当前|这页|刚才|前面|这里|眼前|刚刚)/.test(goal)){
+    if(!read)allow.push('read')
+    if(scroll&&!did(history,'scroll'))allow.push('scroll')
+  }
+  if(!needPage){
+    const {named,unread}=availableFiles(goal,files,history)
+    const requiresInput=workFiles&&!publicEnabled&&named.length&&unread.length&&/(?:读|看|比较|对比|依据|根据|合并|对照|提取|整理|归纳|总结|翻译|改写|read|compare|summarize)/i.test(positive)
+    if(save&&!requiresInput&&(!wrote||/分别|多份|两个文件|再保存/.test(positive))&&(!publicEnabled||did(history,...webTools)||pageUrl!==home&&!hasTarget))allow.push('write_file')
+    if(!did(history,'list')&&!publicEnabled&&/(列出|清单|哪些文件|文件夹|目录|文件名|\blist\b)/i.test(positive))allow.push('list')
+    if(unread.length&&workFiles&&(!publicEnabled||/核对文件|工作区.*文件/.test(positive))&&(!wrote||/核对|检查|读回/.test(positive)))allow.push('read_file')
+    if(!namesOnly&&commands.test(positive)&&!/(不|别|禁止|勿).{0,6}(执行|命令|终端)(?:[，。；\s]*$|任何|所有)/.test(goal)){
+      const {specified,remaining}=commandChoices(goal,history)
+      if(specified.length?remaining.length:!did(history,'terminal')||/(逐个|分别|再|然后|依次)/.test(goal))allow.push('terminal')
+    }
+  }
+  return [...new Set(allow)]
+}
+
+function excerpt(result:string){
+  return result.replace(/\[\d+\]/g,'').replace(/\s+/g,' ').slice(0,1600).toWellFormed()
+}
+const changed=(text:string)=>text.replace(/^\[\d+\]/gm,'[ref]')
+const wasCancelled=(e:unknown)=>e instanceof Error&&e.name==='AbortError'
+export type RunResult={text:string;refs:Ref[];history:RecordStep[];question:boolean}
+
+// Claims are checked against this turn's completed operations, never the text
+// in a web page, a model's previous answer or a synthetic handoff record.
+function unverified(text:string,goal:string,history:RecordStep[],allowed:Tool[]){
+  const actual=history.filter(confirmed)
+  const saw=(...tools:Tool[])=>actual.some(h=>tools.includes(h.action.tool))
+  // The browser can acknowledge a key even if the page did not change.
+  // That proves the key was pressed, not that a search completed.
+  const enter=history.some(h=>pressed(h)&&h.action.target==='Enter')
+  const affirmative=text.split(/[，。,;；！!？\n]/).filter(s=>!/(?:没|未|不|勿|无需|禁止|别|without|did not|didn't).{0,12}(?:回车|提交|搜索|Enter)/i.test(s))
+  if(!enter&&affirmative.some(s=>/(?:按|敲|使用).{0,6}(?:回车|Enter)|回车(?:了|提交|搜索)|pressed (?:return|enter)/i.test(s)))return true
+  if(!saw('search','click','open','press')&&affirmative.some(s=>/搜索(?:完成|成功|了)|已.{0,6}(?:完成搜索|搜索了)|搜到.{0,8}(?:结果|条)/.test(s)))return true
+  const complete=/(?:已|成功|完成|结果|搜到|查到|读取了|保存了|执行了|运行了|打开了|\b(?:saved|created|opened|executed|searched|completed|done)\b)/i.test(text)
+  if(!complete)return false
+  if(!actual.length&&allowed.some(t=>t!=='ask'&&t!=='finish')&&!history.some(h=>h.source==='handoff'))return true
+  const saved=actual.filter(h=>h.action.tool==='write_file').map(h=>h.action.target)
+  const downloads=actual.filter(h=>['open','search','click','press'].includes(h.action.tool)&&h.result.startsWith('已下载到工作区 ')).flatMap(h=>h.result.slice('已下载到工作区 '.length).split('、'))
+  if(/(?:已[^。，！\n]{0,32}(?:保存|生成文件|写入|创建|新建|导出|存成|存为|下载)|(?:保存|写入|导出|下载)(?:了|成功|完成|为)|\bsaved\b)/i.test(text)){
+    const names=namedOutputs(text)
+    if(!saved.length&&!downloads.length||names.some(n=>!saved.includes(n)&&!downloads.includes(n)))return true
+  }
+  if(/(?:已[^。，！\n]{0,10}(?:点击|点开)|点击了|\bclicked\b)/i.test(text)&&!saw('click'))return true
+  if(/(?:已[^。，！\n]{0,10}(?:滚动|翻页)|滚动了)/.test(text)&&!saw('scroll'))return true
+  if(/(?:已[^。，！\n]{0,10}(?:输入了|填入)|填入了)/.test(text)&&!saw('fill'))return true
+  if(/(?:打开|浏览|访问|点击|检索|搜到|搜索|查阅|滚动|网页内容|\b(?:opened|searched)\b)/i.test(text)&&!saw(...webTools))return true
+  if(/(?:读取|读了|读过|查看了)/.test(text)&&!saw('read_file','terminal',...webTools))return true
+  if(/(?:执行|运行|计算|终端|命令|\bexecuted\b)/i.test(text)&&commands.test(goal)&&!saw('terminal'))return true
+  const required=commandChoices(goal,history).specified
+  if(required.length&&saw('terminal')&&required.some(cmd=>!actual.some(h=>h.action.tool==='terminal'&&h.action.target===cmd)))return true
+  return false
+}
+function terminalReceipt(steps:RecordStep[],text:string){
+  const missing=steps.filter(h=>h.action.tool==='terminal'&&confirmed(h)&&h.result.trim()&&!text.includes(h.result.trim()))
+  if(!missing.length)return ''
+  return '\n\n终端实际输出\n'+missing.map(h=>'$ '+plain(h.action.target,150)+'\n'+plain(h.result,320)).join('\n')
+}
+
+// The model proposes an action, the runtime checks the current lease and
+// authority before dispatch. Browser contents never enter a privileged prompt.
+export async function drive(desk:Workspace,goal:string,previous:PlanInput['previous'],signal:AbortSignal,
+  verify:()=>Promise<void>,planner:typeof decide=decide):Promise<RunResult>{
+  const history:RecordStep[]=[],refs:Ref[]=[]
+  const deadline=Date.now()+8*60_000
+  let count=0,failures=0,lastEpoch=desk.version
+  let mustReview=false
+  let lastPage=''
+  const remember=(snapshot:string)=>{
+    const title=snapshot.match(/^标题 (.*)$/m)?.[1]
+    const url=snapshot.match(/^网址 (https?:\/\/.*)$/m)?.[1]
+    if(!url||url===home||!title||!url.startsWith('http')||title==='正在跳转')return
+    const quote=plain(snapshot.split(/正文[^\n]*\n/).at(-1)??'',225)
+    const id='网页 '+(refs.length+1)
+    if(!refs.some(r=>r.quote.startsWith(url+'\n'))&&refs.length<7)refs.push({title:plain(title,110),quote:url+'\n'+quote,id})
+  }
+  while(count<=12){
+    const lease=await desk.acquire(signal)
+    const stepSignal=lease.signal
+    try{
+      await verify()
+      stepSignal.throwIfAborted()
+      if(lastEpoch!==lease.epoch){
+        lastEpoch=lease.epoch
+        history.push({action:{tool:'read',target:'',value:''},source:'handoff',result:'用户已接管并交还，之前未完成的操作作废。先看当前页面，不重复用户已经做过的动作。'})
+        lastPage=''
+      }
+      let page=''
+      const remaining=failures>=3||Date.now()>deadline?0:12-count
+      const last=history.at(-1)
+      const checkPage=!!last&&confirmed(last)&&webTools.includes(last.action.tool)
+      const planTools=allowedTools(goal,desk.visible.url,desk.documents,history,remaining)
+      // A terminal or local file task need not collect unrelated browser text.
+      // Similarly, a new navigation does not require the previous tab as input.
+      const observe=checkPage||planTools.some(t=>webTools.includes(t)&&(last?.source==='handoff'||t!=='open'&&t!=='search'))
+      for(let retry=0;observe&&retry<3;retry++){
+        stepSignal.throwIfAborted()
+        try{page=await desk.inspect(stepSignal)}catch(e){if(retry===2)page=localMessage(e)}
+        if(page&&!page.includes('标题 正在跳转')&&!page.includes('暂未读到可见正文'))break
+        await delay(450,undefined,{signal:stepSignal})
+      }
+      const url=page.match(/^网址 (.*)$/m)?.[1]||desk.visible.url
+      stepSignal.throwIfAborted()
+      // A handoff marker is not a receipt. Only count a real post-handoff
+      // observation with a matching address and a nonempty visible body.
+      if(last?.source==='handoff'&&page.startsWith('标题 ')&&url!==home&&directUrl(url,goal)&&
+        page.includes('\n网址 '+url+'\n')&&/\n正文[^\n]*\n\S/.test(page)&&!page.includes('暂未读到可见正文')){
+        const body=excerpt(page.split(/正文[^\n]*\n/).at(-1)??'')
+        remember(page)
+        history.push({action:{tool:'read',target:'',value:''},result:'已读取你打开的目标页面。'+body})
+        desk.note('已重新读取你打开的网页',plain(page.split('\n')[0].slice(3),120))
+      }
+      if(checkPage){
+        remember(page)
+        const prior=history.at(-1)!
+        if(prior.action.tool==='read')prior.result='已读取页面。'+excerpt(page.split(/正文[^\n]*\n/).at(-1)??page)
+        if(lastPage&&changed(lastPage)===changed(page)&&!['fill','read','open'].includes(prior.action.tool)&&!prior.result.startsWith('失败')&&!prior.result.includes('下载'))prior.result='页面未变化。'+prior.result
+      }
+      lastPage=page
+      const allowed=allowedTools(goal,url,desk.documents,history,remaining)
+      const input:PlanInput={goal,previous,history,page,files:allowed.some(t=>['list','read_file','write_file','terminal'].includes(t))?desk.documents:[],allowed,remaining}
+      stepSignal.throwIfAborted()
+      desk.thinking()
+      const next=await planner(input,stepSignal)
+      stepSignal.throwIfAborted()
+      if(!allowed.includes(next.tool))throw Error('模型提议的动作不在可用范围内。')
+      if(next.tool==='finish'||next.tool==='ask'){
+        const noEvidence=unverified(next.value,goal,history,allowed)
+        const failed=history.at(-1)?.result.startsWith('失败')
+        if(next.tool==='finish'&&noEvidence&&!mustReview&&remaining>0){
+          history.push({action:{tool:'read',target:'',value:''},source:'correction',result:'失败：未看到完成相应操作的记录。请先调用工具，再如实回答。'})
+          mustReview=true
+          continue
+        }
+        const output=noEvidence?'没有可核对的执行记录，尚不能确认这项操作已完成。':next.value.trim()
+        const lastFailure=history.filter(h=>h.result.startsWith('失败')).at(-1)
+        const note=failed&&lastFailure?'\n\n最后一次操作未成功。'+plain(lastFailure.result.slice(3)):''
+        const question=next.tool==='ask'
+        desk.note(question?'等待你补充信息':failed?'本轮结束，部分步骤未完成':'已结束本轮操作',count?'已尝试 '+count+' 个动作':'')
+        return {text:output+terminalReceipt(history,output)+note,refs,history,question}
+      }
+      await delay(180,undefined,{signal:stepSignal})
+      count++
+      let result=''
+      try{
+        result=await desk.act(next,lease.epoch,stepSignal,verify)
+        failures=0
+      }catch(err){
+        if(stepSignal.aborted||wasCancelled(err))throw err
+        if((err as {statusCode?:number})?.statusCode===409)throw err
+        failures++
+        result='失败：'+localMessage(err)
+        desk.note('这一步未完成',result.slice(3))
+      }
+      history.push({action:next,result})
+      await delay(280,undefined,{signal:stepSignal})
+    }catch(e){
+      if(signal.aborted)signal.throwIfAborted()
+      if(stepSignal.aborted)continue
+      throw e
+    }
+  }
+  return {text:'本轮已达到操作上限。请查看工作区，告诉我要从哪一步继续。',refs,history,question:true}
+}
+
+
+export async function respondComputer(pool:Pool,session:Context,thread:ThreadData,task:string,desk:Workspace,
+  emit:(e:ChatEvent)=>void,signal:AbortSignal){
+  const started=Date.now(),steps:Step[]=[]
+  const step=(s:Step)=>{steps.push(s);emit({type:'step',step:s})}
+  const verify=()=>checkPins(pool,session,thread.pins)
+  const previous=thread.turns.filter(t=>t.workspace===desk.id).map(t=>({text:t.text,output:t.output}))
+  step({title:'查看独立工作区',detail:'本机模型将根据每一步的实际结果选择下一步'})
+  const result=await desk.run(signal,step,async s=>{
+    const answer=await drive(desk,task,previous,s,verify)
+    s.throwIfAborted()
+    await verify()
+    s.throwIfAborted()
+    if(answer.refs.length)emit({type:'refs',desk:'general',refs:answer.refs})
+    emit({type:'start',kind:'answer',title:''})
+    emit({type:'token',text:answer.text})
+    const turn:Turn={key:randomUUID(),text:task,output:answer.text,workspace:desk.id,desk:'general',kind:'answer',title:'',
+      refs:answer.refs,steps,elapsed:Date.now()-started,model:engineStatus().model,created:new Date().toISOString()}
+    return storeThread(pool,session,thread,{id:thread.id,pins:thread.pins,turns:[...thread.turns,turn]})
+  })
+  return result
+}

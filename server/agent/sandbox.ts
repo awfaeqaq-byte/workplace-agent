@@ -91,7 +91,7 @@ export class Sandbox{
     if(this.closed)throw Error('工作区已关闭。')
     const [browser]=await Promise.all([
       chromium.connectOverCDP(wire(this.browserProcess),{timeout:45000,isLocal:false,noDefaults:true}),
-      this.list()
+      this.request<FileInfo[]>({op:'list'},45000)
     ])
     this.browser=browser
     if(this.closed){await browser.close();throw Error('工作区已关闭。')}

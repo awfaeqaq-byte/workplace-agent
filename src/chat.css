@@ -126,3 +126,78 @@
   .nx-foot{font-size:10.5px;padding:10px var(--nx-gutter) max(12px,env(safe-area-inset-bottom))}.nx-foot svg{display:none}
 }
 @media(max-height:520px){.nx-toolbar{min-height:40px;padding-block:5px}.nx-foot{display:none}.nx-box textarea{max-height:85px}.nx-dock{padding-bottom:6px}.nx-box{padding-block:7px}.nx-controls{margin-top:4px}}
+
+/* The active desk survives hiding the panel. The chat stays mounted on small screens. */
+.nx-split{display:flex;min-width:0;height:calc(100dvh - 65px);min-height:388px}
+.nx-split>.nx-chat{flex:1;min-width:0;height:100%;container-type:inline-size}
+.nx-split:not(.nx-dual)>.ws{display:none}
+.nx-actions,.nx-computer-toggle,.nx-mode,.nx-switch-tip,.nx-switch-tip button{display:flex;align-items:center}
+.nx-actions{gap:8px;flex-shrink:0}
+.nx-computer-toggle,.nx-mode{font-size:13px;font-weight:550;gap:7px;white-space:nowrap;color:#006751;border-radius:9px;padding:7px 12px}
+.nx-computer-toggle{border:1px solid #badace;background:#ebf7f1}
+.nx-computer-toggle:hover:not(:disabled),.nx-mode:hover:not(:disabled){background:#d6efe4}
+.nx-mode{background:#e3f3ec}
+.nx-switch-tip{justify-content:space-between;gap:8px;border-radius:11px;background:#eaf6f0;padding:10px 13px;font-size:13px;color:#45655d}
+.nx-switch-tip button{gap:4px;white-space:nowrap;color:var(--green);font-weight:590}
+.nx-computer .nx-foot{font-size:11.5px;color:#576f68}
+.nx-computer .nx-foot>span{max-width:580px}
+.nx-dual>.nx-chat{flex:0 0 clamp(365px,39%,635px);--nx-gutter:clamp(15px,1.75vw,27px);--gutter:var(--nx-gutter)}
+.nx-dual .nx-toolbar{min-height:60px;padding-block:10px}
+.nx-dual .nx-welcome{padding-block:17px max(25px,6vh)}
+.nx-dual .nx-center{max-width:530px}
+.nx-dual .nx-hello{gap:10px;margin-bottom:25px}
+.nx-dual .nx-hello h1{font-size:clamp(21px,5.5cqw,28px);letter-spacing:-.7px}
+.nx-dual .nx-hello img{height:32px;width:32px}
+.nx-dual .nx-box{padding:14px 13px 12px;border-radius:16px}
+.nx-dual .nx-empty .nx-box textarea{min-height:91px}
+.nx-dual .nx-examples{grid-template-columns:minmax(0,1fr);gap:9px;margin-top:21px}
+.nx-dual .nx-examples button{padding:12px 15px;text-align:left;border-radius:11px}
+.nx-dual .nx-examples button small{font-size:12px;margin:3px 0 0 27px}
+.nx-dual .nx-prompts{margin-left:0;gap:7px}
+.nx-dual .nx-prompts button{font-size:12.5px;padding-inline:11px}
+.nx-dual .nx-thread{padding-block:9px 22px;scrollbar-gutter:auto}
+.nx-dual .nx-byline{flex-wrap:wrap;gap:6px 12px}
+.nx-dual .nx-turn{gap:16px}
+.nx-dual .nx-document .nx-bottom{padding:9px 12px;gap:4px}
+.nx-dual .nx-foot{padding-block:12px}
+@container(max-width:530px){
+  .nx-actions{gap:6px}
+  .nx-toolbar .nx-engine{gap:6px}
+  .nx-toolbar .nx-engine b{font-size:12px}
+  .nx-toolbar .nx-engine span{font-size:11px}
+  .nx-toolbar .nx-reset,.nx-computer-toggle{font-size:12px;padding:7px 10px}
+  .nx-dual .nx-shortcut{display:none}
+  .nx-dual .nx-answer,.nx-dual .nx-document{margin-left:-34px}
+  .nx-dual .nx-prose{font-size:14.5px}
+  .nx-dual .nx-human{font-size:14px}
+  .nx-dual .nx-bottom button{padding:6px 7px}
+  .nx-dual .nx-document .nx-prose{padding:14px 15px}
+  .nx-dual .nx-alert button{white-space:nowrap}
+}
+@container(max-width:370px){
+  .nx-toolbar .nx-reset span{display:none}
+  .nx-toolbar .nx-reset{padding:9px}
+  .nx-switch-tip{font-size:12px;gap:4px;padding:9px}
+  .nx-computer .nx-foot{font-size:11px}
+}
+@media(min-width:971px) and (max-width:1279px){
+  .app:has(.nx-computer) .frame{margin-left:0}
+  .app:has(.nx-computer) .side{width:232px;transform:translateX(-100%);visibility:hidden}
+  .app:has(.nx-computer) .side.open{transform:none;visibility:visible}
+  .app:has(.nx-computer) .mobile{display:flex!important}
+  .app:has(.nx-computer) .curtain{position:fixed;inset:0;background:#102b2759;z-index:19}
+  .app:has(.nx-computer) .desk-icon{display:none}
+}
+@media(max-width:1020px){
+  .nx-dual>.nx-chat{display:none}
+  .nx-computer .nx-computer-toggle{background:#006b58;color:#fff;border-color:#006b58}
+  .nx-computer .nx-computer-toggle:hover:not(:disabled){background:#00533f}
+}
+@media(max-width:620px){
+  .nx-split{height:calc(100dvh - 56px)}
+  .nx-computer .nx-foot{padding-top:8px}
+}
+@media(max-height:520px){
+  .nx-split,.nx-split>.nx-chat{min-height:270px}
+  .nx-computer .nx-foot{display:flex;font-size:10px;padding-block:5px}
+}

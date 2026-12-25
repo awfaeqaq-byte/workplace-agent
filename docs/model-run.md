@@ -4,6 +4,8 @@
 
 ## 实时对话调用位置
 
+启用[电脑模式](agent-workspace.md)后，`POST /v1/chat/send` 包含 `computer` 字段。[请求入口](../server/chat/http.ts) 分发至 [respondComputer 和 drive](../server/agent/loop.ts)，每一步由 [decide](../server/agent/planner.ts) 调用同一个本地 `generate`，根据当前允许的工具约束 JSON 输出。[工作区](../server/agent/workspace.ts) 核验会话、控制权和参数并执行。网页、文件与终端返回的观察用于下一步选择。下文八题中禁用工具的历史测试配置仅适用于该批评测。
+
 前端 [Chat.tsx](../src/Chat.tsx) 通过 [chat-client.ts](../src/chat-client.ts) 请求 `POST /v1/chat/send`。[http.ts](../server/chat/http.ts) 校验身份、版本和输入。[assistant.ts](../server/chat/assistant.ts) 首先请求结构化的资料来源与意图，再结合明确操作用语、业务规则和权限读取资料。第二次推理按实际查到的资料生成正文。[engine-wire.ts](../server/chat/engine-wire.ts) 通过回环地址调用 llama.cpp 的 `/v1/chat/completions`。客户端可以看到工作步骤、依据和流式文字。没有模型时会明确提示缺少组件。
 
 销售核验复用现有 Worker，业务保存由 `POST /v1/chat/save` 单独执行。模型没有直接写数据库、发送客户邮件、操作电脑或审批的权限。开发环境启动本机服务后，可用 `node test/chat-live.mjs` 在独立 Chrome 会话实测查询、逐轮改稿、取消、确认私稿、重新打开及停止生成。该脚本使用真实模型，不在普通单元测试中运行。

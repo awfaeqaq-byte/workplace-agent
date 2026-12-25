@@ -61,11 +61,24 @@ else:
     include(args.stage/'node_modules','node_modules')
 add(args.node,'.runtime/node.exe')
 add(root/'docs/licenses/Node-LICENSE.txt','.runtime/LICENSE.txt')
-for name in ['package.json','package-lock.json','README.md','index.html','tsconfig.json','vite.config.ts','启动 Nexus.cmd','停止 Nexus.cmd','启动模型复核版.cmd','启动管家对话.cmd','先读我.txt']:
+for name in ['package.json','package-lock.json','README.md','index.html','tsconfig.json','vite.config.ts','启动 Nexus.cmd','停止 Nexus.cmd','启动模型复核版.cmd','启动管家对话.cmd','启动管家电脑.cmd','先读我.txt']:
     add(root/name,name)
 for f in root.glob('*.mjs'):add(f,f.name)
-for key in ['node_modules/fastify/fastify.js','node_modules/@embedded-postgres/windows-x64/native/bin/pg_ctl.exe','dist/index.html','server/main.ts']:
-    if key not in sources: sys.exit('Missing '+key)
+# The main API imports the workspace routes even when no WSL session is in
+# use. Check the production tree *and* reused ZIPs before creating any archive.
+required=[
+    'node_modules/fastify/fastify.js','node_modules/@embedded-postgres/windows-x64/native/bin/pg_ctl.exe',
+    'node_modules/playwright/package.json','node_modules/playwright/index.mjs',
+    'node_modules/playwright-core/package.json','node_modules/playwright-core/browsers.json',
+    'node_modules/playwright-core/index.mjs','node_modules/playwright-core/index.js',
+    'node_modules/playwright-core/lib/bootstrap.js','node_modules/playwright-core/lib/coreBundle.js',
+    'node_modules/ipaddr.js/package.json','node_modules/ipaddr.js/lib/ipaddr.js',
+    'dist/index.html','server/main.ts','server/agent/sandbox.ts','server/agent/linux/launch.py',
+    'server/agent/linux/browser.py','server/agent/linux/files.py','scripts/setup-workspace.py',
+]
+missing=[key for key in required if key.casefold() not in sources]
+if missing:
+    sys.exit('Missing required files. Check the production dependencies and rebuild the staging tree.\n'+'\n'.join(missing))
 out=args.out
 out.parent.mkdir(parents=True,exist_ok=True)
 tmp=out.with_suffix('.pending.zip')

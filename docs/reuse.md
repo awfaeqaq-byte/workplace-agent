@@ -42,7 +42,7 @@ node scripts/check-reference.mjs "完整路径\Nexus-Implementation-v0.14.html"
 |R2|[Radar 到期任务](../server/upstream/radar/review.ts)|[Worker](../server/runner.ts) 既消费回调也消费到期时间。两者同时出现合并为一轮。提前送来错误询价仍保留九点复查。|
 |R3|[Persistent Agent](https://github.com/langchain-samples/Persistent-Agent/blob/main/docs/architecture.md)|[PostgreSQL 数据结构](../server/schema.sql) 把进度、偏好、草稿和证据分开。两个本地进程使用行锁和限期领取号，事务提交前再次验证。|
 |R4|[Orca 权限边界](https://orca.dev/docs/bots/security)|[接入层](../server/api.ts)、[进度问答](../server/progress.ts) 和 [工作区](../server/store.ts) 按演示会话与角色返回。销售进度问答中主管及总监仅有合成汇总。可选身份为测试开关。|
-|R5|[ego(lite) 工作空间](https://lite.ego.app/document/en/docs/space)|[投标跟踪](../server/flows/bid.ts) 演练人工接管、归还、账号复核与旧操作失效。没有控制真实浏览器或云桌面。|
+|R5|[ego(lite) 工作空间](https://lite.ego.app/document/en/docs/space) · [Orca 与 nanoMuse 的浏览器对照](agent-browser.md)|[投标跟踪](../server/flows/bid.ts) 保留合成接管演练。[电脑模式](agent-workspace.md) 接入本机真实 Chromium、独立终端和临时文件。Orca 的网页探针、快照校验和坐标换算经过适配，nanoMuse 用于对照标签、操作和接管方式。|
 |R6|[Magpie 路由](https://usemagpie.ai/docs/zh/start)|[路由演练](../server/flows/evaluation.ts) 先筛资料类型、用途、在线状态，再择成本。本机可选模型用 [Mastra 适配](../server/eval/local.ts)，只允许回环地址。|
 |R8|[事务发件箱](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html)|[状态保存](../server/flows.ts) 把动作记录与业务状态在一笔事务写入。投标、询价按动作编号对账，未知结果禁止盲重试。没有外部投递器。|
 |R9|[Attendee 转写事件](https://github.com/attendee-labs/attendee/blob/main/docs/webhooks.md#payload-for-transcriptupdate-trigger)|[交期评审](../server/flows/meeting.ts) 分别验证入会、转写使用、合同查阅和意见披露，按分段编号去重。合成事件不录音、不入会。|

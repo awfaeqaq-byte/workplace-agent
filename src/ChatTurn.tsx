@@ -1,19 +1,19 @@
 import {useState,type ReactNode} from 'react'
 import {ArrowUpRight,BookOpen,Check,CheckCheck,ChevronDown,Copy,Download,FileText,LoaderCircle,Mail,PenLine,Save} from 'lucide-react'
 import type {Turn,Artifact,Ref,Step} from '../shared/chat.ts'
-export type Live={text:string;steps:Step[];refs:Ref[];output:string;kind:Artifact;title:string}
+export type Live={text:string;steps:Step[];refs:Ref[];output:string;kind:Artifact;title:string;computer?:boolean}
 export const mark=(size:number)=><img className="nx-mark" src="/nexus.svg" alt="" width={size} height={size}/>
 function Notes({steps,refs,elapsed}:{steps:Step[];refs:Ref[];elapsed?:number}){
   const current=steps.at(-1)
   const working=elapsed===undefined
-  if(!current)return null
+  if(!current&&!refs.length)return null
   return <div className="nx-notes">
-    <details className="nx-steps" open={working&&steps.length>1}>
+    {current&&<details className="nx-steps" open={working&&steps.length>1}>
       <summary>{working?<LoaderCircle size={15} className="spin"/>:<CheckCheck size={15}/>}
         {working?current.title:`已完成 ${steps.length} 步 · ${(elapsed/1000).toFixed(1)} 秒`}<ChevronDown size={13}/>
       </summary>
       <ol>{steps.map((s,i)=><li key={i}>{working&&i===steps.length-1?<LoaderCircle size={14} className="spin"/>:<Check size={14}/>}<div>{s.title}<small>{s.detail}</small></div></li>)}</ol>
-    </details>
+    </details>}
     {!!refs.length&&<details className="nx-evidence">
       <summary><BookOpen size={14}/>{refs.length} 条依据<ChevronDown size={13}/></summary>
       <div>{refs.map((r,i)=><section key={i}><strong><code>{r.id}</code>{r.title}</strong><p>{r.quote}</p></section>)}</div>
@@ -59,6 +59,7 @@ function Tools({text,title}:{text:string;title:string}){
 }
 export function ChatTurn({turn,canSave,disabled,save,onEdit,latest}:{turn:Turn|Live;canSave:boolean;disabled:boolean;save:(t:Turn,content:string)=>void;onEdit?:(s:string)=>void;latest?:boolean}){
   const done='key' in turn?turn:undefined
+  const computer='key' in turn?!!turn.workspace:turn.computer
   const [editing,setEditing]=useState(false)
   const [edit,setEdit]=useState<string>()
   const original=done?.saved?.content??turn.output
@@ -71,7 +72,7 @@ export function ChatTurn({turn,canSave,disabled,save,onEdit,latest}:{turn:Turn|L
     <div className="nx-bot">
       {mark(23)}
       <div className="nx-reply">
-        <div className="nx-byline"><strong>Nexus 管家</strong><Notes steps={turn.steps} refs={turn.refs} elapsed={done?.elapsed}/></div>
+        <div className="nx-byline"><strong>{computer?'电脑任务':'Nexus 管家'}</strong><Notes steps={turn.steps} refs={turn.refs} elapsed={done?.elapsed}/></div>
         {!turn.output&&!done&&turn.steps.length<=1&&<div className="nx-pending" role="status">{turn.steps.at(-1)?.detail||'正在接收你的任务'}<i/><i/><i/></div>}
         {turn.steps.some(s=>s.title==='等待演示员推进时钟')&&<a className="nx-saved" href="#/sales">查看跟进进度<ArrowUpRight size={14}/></a>}
         {(!!turn.output||done)&&<div className={isDoc?'nx-document':'nx-answer'}>

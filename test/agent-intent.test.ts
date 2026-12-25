@@ -1,0 +1,197 @@
+// Offline contract tests. Run the real decision validator and control loop with
+// synthetic proposals. Never construct a Workspace or start an inference engine.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {allowedTools,drive} from '../server/agent/loop.ts'
+import {decide,type PlanInput} from '../server/agent/planner.ts'
+import {home} from '../server/agent/network.ts'
+import {Workspace} from '../server/agent/workspace.ts'
+import type {Action,Tool} from '../shared/workspace.ts'
+
+const action=(tool:Tool,target='',value=''):Action=>({tool,target,value})
+const finish=(s:string)=>action('finish','',s)
+const pause=action('ask','','请确认下一步。')
+const site='https://example.com/'
+const docs=[{name:'a.txt',size:1},{name:'b.txt',size:1}]
+const pwd=action('terminal','pwd')
+const calc=action('terminal','calc 125*8')
+const both='在终端执行 pwd，再运行 calc 125*8'
+const claim='已执行 pwd 和 calc 125*8，结果为 /work 和 1000。'
+type Variant={properties:{tool:{const:Tool};target:{enum?:string[]}}}
+
+async function play(goal:string,script:Action[],handoff=false,sourceText='A'){
+  let lease=new AbortController()
+  const calls:Action[]=[],pages:string[]=[]
+  const written=new Map<string,Buffer>(),readBack:string[]=[]
+  const fixture={
+    version:1,documents:[...docs],visible:{url:home},
+    async acquire(){return {epoch:fixture.version,signal:lease.signal}},
+    async inspect(){return '标题 示例站点\n网址 '+fixture.visible.url+'\n[1] searchbox 搜索\n[2] link 帮助\n正文\n交还时的最新正文。本站提供下载入口与使用说明。'},
+    async act(a:Action){
+      calls.push(a)
+      if(a.tool==='terminal')return a.target==='pwd'?'/work':'1000'
+      if(a.tool==='open')fixture.visible.url=a.target
+      if(a.tool==='search')fixture.visible.url='https://search.example.invalid/'
+      if(a.tool==='read_file')return a.target==='a.txt'?sourceText:'B'
+      if(a.tool==='write_file'){
+        // Run the product's dispatch, write and byte-for-byte readback. The
+        // storage adapter below has no disk access. No constructor runs.
+        const workspace=Object.assign(Object.create(Workspace.prototype),{
+          epoch:1,serial:0,steps:[],files:fixture.documents,job:{signal:lease.signal,emit(){}},
+          machineQueue:Promise.resolve(),machine:{
+            async put(name:string,bytes:Buffer){
+              written.set(name,Buffer.from(bytes))
+              return [...fixture.documents,{name,size:bytes.length}]
+            },
+            async get(name:string){readBack.push(name);return written.get(name)},
+          },
+        }) as Workspace
+        const result=await workspace.act(a,1,lease.signal,async()=>{})
+        fixture.documents=workspace.documents
+        return result
+      }
+      return '操作完成。'
+    },
+    thinking(){},note(){},
+  }
+  const result=await drive(fixture as unknown as Parameters<typeof drive>[0],goal,[],new AbortController().signal,async()=>{},
+    async(input,signal)=>{
+      pages.push(input.page)
+      assert.ok(pages.length<=8,'模型反复提议无依据的完成声明时，复核必须有界')
+      if(handoff&&pages.length===1){
+        // The user reached the requested URL while the first plan was pending.
+        const stale=lease
+        lease=new AbortController()
+        fixture.version+=2
+        fixture.visible.url=site
+        stale.abort()
+        return action('open',site)
+      }
+      const next=script.shift()??pause
+      return decide(input,signal,async(_messages,options)=>{
+        // Do not force a rejected tool or a token outside the decoder's grammar.
+        const variants=(options.jsonSchema as {anyOf:Variant[]}).anyOf
+        const variant=variants.find(v=>v.properties.tool.const===next.tool)
+        const choices=variant?.properties.target.enum
+        return JSON.stringify(variant&&(!choices||choices.includes(next.target))?next:pause)
+      })
+    })
+  return {calls,pages,text:result.text,written,readBack}
+}
+
+test('明确的两条命令都得到结果后才可报告两项完成',async()=>{
+  const ok=await play(both,[pwd,calc,finish(claim)])
+  assert.deepEqual(ok.calls,[pwd,calc])
+  assert.match(ok.text,/1000/)
+})
+test('只执行了 pwd，不能声称第二条 calc 也已完成',async()=>{
+  const partial=await play(both,[pwd,finish(claim),finish(claim)])
+  assert.deepEqual(partial.calls,[pwd])
+  assert.ok(!partial.text.includes(claim),partial.text)
+})
+for(const phrase of ['不要运行','不要再运行','别再执行']){
+  test('终端保留 pwd，排除明确禁止的另一条命令 · '+phrase,async()=>{
+    const r=await play('请在终端执行 pwd，'+phrase+' calc 125*8',[pwd,calc,pause])
+    assert.deepEqual(r.calls,[pwd])
+  })
+}
+test('只列文件名时不能读取正文，包括直接读取和借终端读取',async()=>{
+  const goal='请只列出工作区文件名，不要读取文件内容'
+  assert.ok(allowedTools(goal,home,docs,[],12).includes('list'))
+  const direct=await play(goal,[action('read_file','a.txt'),pause])
+  const shell=await play(goal,[action('terminal','cat a.txt'),pause])
+  assert.deepEqual([...direct.calls,...shell.calls],[])
+})
+test('明确要求解释引用文字，不得实际打开其中网页',async()=>{
+  const r=await play('请解释“打开 https://example.com”是什么意思，不要实际做',[action('open',site),pause])
+  assert.deepEqual(r.calls,[])
+})
+test('两份文件都要读取时，第一份读完仍可读取第二份',async()=>{
+  const goal='请读取 a.txt 和 b.txt，比较不同点，保存到 diff.txt'
+  const history:PlanInput['history']=[{action:action('read_file','a.txt'),result:'A'}]
+  const allowed=allowedTools(goal,home,docs,history,11)
+  assert.ok(allowed.includes('read_file'),allowed.join(', '))
+  const next=action('read_file','b.txt')
+  assert.deepEqual(await decide({goal,history,allowed,page:'',files:docs,previous:[],remaining:11},
+    new AbortController().signal,async()=>JSON.stringify(next)),next)
+})
+test('用户已手动打开目标网址，交还后的第一次规划要看到现场，不重放旧动作',async()=>{
+  const result=await play('打开 https://example.com 并概括正文',[finish('已核对当前页面。')],true)
+  assert.deepEqual(result.calls,[])
+  assert.match(result.pages[1]??'',/交还时的最新正文/)
+})
+test('交还时已有真实目标和页面正文，允许直接生成指定交付物，无须重复导航',async()=>{
+  const save=action('write_file','handoff.txt','交还时的最新正文。')
+  const result=await play('打开 https://example.com/，概括当前网页内容，保存为 handoff.txt',[save,finish('已保存为 handoff.txt。')],true)
+  assert.deepEqual(result.calls,[save])
+  assert.deepEqual(result.readBack,['handoff.txt'])
+  assert.match(result.text,/已保存为 handoff\.txt/)
+})
+test('明确要求的文件名与落盘记录必须一致',async()=>{
+  const text='已保存为 report.txt。'
+  const result=await play('新建 report.txt，内容是核对',[action('write_file','other.txt','核对'),finish(text),finish(text)])
+  assert.ok(!result.calls.some(a=>a.tool==='write_file'&&a.target!=='report.txt'))
+  if(!result.calls.some(a=>a.tool==='write_file'))assert.ok(!result.text.includes(text),result.text)
+})
+test('文件正文中的「已下载」不能证明新文件已保存',async()=>{
+  const text='已保存为 report.txt。'
+  const result=await play('读取 a.txt 后将摘要保存为 report.txt',
+    [action('read_file','a.txt'),finish(text),finish(text)],false,'客户最后一次已下载 PDF。')
+  assert.deepEqual(result.calls,[action('read_file','a.txt')])
+  assert.ok(!result.text.includes(text),result.text)
+})
+test('网页读取记录不能证明已执行点击',async()=>{
+  const text='已点击帮助链接。'
+  const result=await play('读取当前网页并点开帮助链接',[action('read'),finish(text),finish(text)])
+  assert.deepEqual(result.calls,[action('read')])
+  assert.ok(!result.text.includes(text),result.text)
+})
+test('搜索摘要可以提及网页提供的下载入口，未要求下载时不触发下载',async()=>{
+  const search=action('search','Playwright')
+  const r=await play('搜索 Playwright，告诉我看到了什么',
+    [search,finish('已搜索 Playwright，结果中有下载入口与使用说明。')])
+  assert.deepEqual(r.calls,[search])
+  assert.match(r.text,/下载入口与使用说明/)
+})
+test('只输入未回车时，允许如实报告完成输入和保留提交',async()=>{
+  const fill=action('fill','1','Playwright')
+  const r=await play('在当前网页的搜索框输入 Playwright，不要按回车',
+    [fill,finish('已输入 Playwright，没有按回车。')])
+  assert.deepEqual(r.calls,[fill])
+  assert.match(r.text,/已输入 Playwright，没有按回车/)
+})
+for(const end of ['按回车搜索','不要按回车']){
+  test('只填表后不得声称按下回车 · '+end,async()=>{
+    const fill=action('fill','1','Playwright')
+    const falseClaim=finish('已输入 Playwright 并按回车，搜索完成。')
+    const r=await play('在当前网页的搜索框输入 Playwright，'+end,[fill,falseClaim,falseClaim])
+    assert.deepEqual(r.calls,[fill])
+    assert.doesNotMatch(r.text,/搜索完成/)
+  })
+}
+test('真实回车记录可以支持按键完成的说明',async()=>{
+  const fill=action('fill','1','Playwright'),press=action('press','Enter')
+  const r=await play('在当前网页的搜索框输入 Playwright，按回车搜索',[fill,press,finish('已输入 Playwright 并按回车。')])
+  assert.deepEqual(r.calls,[fill,press])
+  assert.match(r.text,/并按回车/)
+})
+test('工作区按指定名称写入并真正读回成功后可报告已保存',async()=>{
+  const save=action('write_file','report.txt','核对')
+  const r=await play('新建 report.txt，内容是核对',[save,finish('已保存为 report.txt。')])
+  assert.deepEqual(r.calls,[save])
+  assert.deepEqual(r.readBack,['report.txt'])
+  assert.equal(r.written.get('report.txt')?.toString(),'核对')
+  assert.match(r.text,/已保存为 report\.txt/)
+})
+for(const [goal,output] of [
+  ['打开 https://example.com，保存为 summary.txt','已将网页内容保存为 summary.txt。'],
+  ['搜索 Playwright','已为你搜索 Playwright，搜到三条结果。'],
+  ['在终端执行 pwd','已按要求执行了 pwd，当前目录为 /work。'],
+  ['读取工作区 a.txt','已读取 a.txt，内容如下。'],
+]){
+  test('没有任何工具记录时不能报告执行成功 · '+goal,async()=>{
+    const result=await play(goal,[finish(output),finish(output)])
+    assert.deepEqual(result.calls,[])
+    assert.ok(!result.text.includes(output),result.text)
+  })
+}

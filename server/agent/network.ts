@@ -12,6 +12,7 @@ import {sensitive} from '../chat/content.ts'
 
 export const home='https://start.nexus.test/'
 const max=8*1024*1024
+const windowBytes=72*1024*1024
 const special=/(?:^|\.)(?:local|localdomain|localhost|internal|invalid|onion|alt|home|corp|arpa|lan|private|test|intranet|example)$/i
 export function publicIp(ip:string){
   return isIP(ip)===4&&ipaddr.parse(ip).range()==='unicast'&&ip!=='168.63.129.16'
@@ -24,6 +25,10 @@ export function publicAddress(raw:string){
   if(raw.length>4096||!['https:','http:'].includes(u.protocol)||u.port||u.username||u.password||
     u.hostname.endsWith('.')||!u.hostname.includes('.')||special.test(u.hostname)||linkCarriesCredential(raw)||
     isIP(u.hostname)&&!publicIp(u.hostname)||u.hostname.includes(':')||sensitive(decode(raw)))throw Error(addressError)
+  // Apply to both the initial URL and each resolved Location header, including
+  // same-origin subresource redirects followed by fetchOnce without Playwright.
+  if(/(?:^|[/?&=_-])(?:log(?:in|out)|sign(?:in|out)|delete|unsubscribe|checkout|purchase|oauth|authorize|sendmail|payment|transfer|confirmorder)(?:[/?&=_.-]|$)/i.test(decode(u.pathname+u.search)))
+    throw Error('未开放账户和交易操作。')
   return u.href
 }
 function decode(s:string){try{return decodeURIComponent(s)}catch{return s}}
@@ -38,12 +43,23 @@ export async function resolvePublic(hostname:string){
   return answers[0].address
 }
 
+// The OS resolver cannot be cancelled. Stop this request's wait immediately
+// on takeover/timeout without cancelling a lookup shared by other resources.
+function awaitAddress(pending:Promise<string>,signal:AbortSignal){
+  signal.throwIfAborted()
+  return new Promise<string>((resolve,reject)=>{
+    const abort=()=>reject(signal.reason)
+    signal.addEventListener('abort',abort,{once:true})
+    pending.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort))
+  })
+}
+
 type Result={status:number;headers:Record<string,string>;body:Buffer}
 const subset=['content-type','content-language','content-security-policy','referrer-policy','x-content-type-options',
   'access-control-allow-origin','access-control-allow-methods','cross-origin-resource-policy','cross-origin-opener-policy',
   'permissions-policy','x-frame-options','content-disposition','location']
 const redirect=(s:number)=>[301,302,303,307,308].includes(s)
-async function fetchOnce(url:URL,ip:string,method:string,accept:string,signal:AbortSignal){
+async function fetchOnce(url:URL,ip:string,method:string,accept:string,signal:AbortSignal,consume:(n:number)=>void){
   signal.throwIfAborted()
   const request=url.protocol==='https:'?https:http
   // Only the public IP validated here can receive this exact GET. Neither a
@@ -78,6 +94,8 @@ async function fetchOnce(url:URL,ip:string,method:string,accept:string,signal:Ab
     const parts:Buffer[]=[]
     let n=0
     for await(const part of stream){
+      signal.throwIfAborted()
+      consume(part.length)
       n+=part.length
       if(n>max)throw Error('单个资源超过 8 MB。')
       parts.push(part)
@@ -95,32 +113,38 @@ function downloadName(url:URL,header='',mime=''){
   if(/text\/csv/.test(mime))return 'download.csv'
   return ''
 }
-type Hooks={download:(name:string,bytes:Buffer)=>Promise<void>;status:(s:string)=>void}
+type Hooks={download:(name:string,bytes:Buffer)=>Promise<void>;status:(s:string)=>void;operationSignal?:()=>AbortSignal|undefined}
 export async function connectNetwork(context:BrowserContext,hooks:Hooks,signal:AbortSignal){
   const resolutions=new Map<string,Promise<string>>()
   let current=0,started=Date.now(),requests=0,bytes=0
+  const consume=(size:number)=>{
+    // Account across concurrent responses before retaining their next chunk.
+    bytes+=size
+    if(bytes>windowBytes)throw Error('本分钟页面资源较多，请稍后再试。')
+  }
   async function intercept(route:Route){
     const req=route.request()
     const navigation=req.isNavigationRequest()&&req.resourceType()==='document'
-    if(req.url()===home&&req.method()==='GET'){
-      return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:startPage})
-    }
-    if(signal.aborted||!['GET','HEAD'].includes(req.method())||req.postDataBuffer()||
+    const operation=hooks.operationSignal?.()
+    const owner=operation?AbortSignal.any([signal,operation]):signal
+    if(owner.aborted)return route.abort('blockedbyclient')
+    if(!['GET','HEAD'].includes(req.method())||req.postDataBuffer()||
       !['document','script','stylesheet','image','font','xhr','fetch','other'].includes(req.resourceType())){
       if(navigation)hooks.status('工作区仅支持公开网页读取，未提交表单。')
       return route.abort('blockedbyclient')
     }
+    if(req.url()===home){
+      return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:req.method()==='HEAD'?'':startPage})
+    }
     if(Date.now()-started>60_000){requests=0;bytes=0;started=Date.now();resolutions.clear()}
-    if(++requests>480||bytes>72*1024**2||current>=(navigation?25:21)){
+    if(++requests>480||bytes>=windowBytes||current>=(navigation?25:21)){
       if(navigation)hooks.status('本分钟页面资源较多，请稍后再试。')
       return route.abort('blockedbyclient')
     }
     current++
     try{
       const url=new URL(publicAddress(req.url()))
-      if(/(?:^|[/?&=_-])(?:log(?:in|out)|sign(?:in|out)|delete|unsubscribe|checkout|purchase|oauth|authorize|sendmail|payment|transfer|confirmorder)(?:[/?&=_.-]|$)/i.test(decode(url.pathname+url.search)))
-        throw Error('未开放账户和交易操作。')
-      const timeout=AbortSignal.any([signal,AbortSignal.timeout(navigation?15500:8200)])
+      const timeout=AbortSignal.any([owner,AbortSignal.timeout(navigation?15500:8200)])
       const host=url.hostname
       let target=resolutions.get(host)
       if(!target){
@@ -128,9 +152,10 @@ export async function connectNetwork(context:BrowserContext,hooks:Hooks,signal:A
         resolutions.set(host,target)
         target.catch(()=>resolutions.delete(host))
       }
-      const ip=await target
+      const ip=await awaitAddress(target,timeout)
       const accept=req.headers().accept||'*/*'
-      let res:Result=await fetchOnce(url,ip,req.method(),accept,timeout)
+      let res:Result=await fetchOnce(url,ip,req.method(),accept,timeout,consume)
+      timeout.throwIfAborted()
       // Playwright routes only the first leg of a 30x response. The browser
       // has no direct NIC. Re-enter interception on a fresh navigation so the
       // destination keeps its own origin, TLS checks, history and address bar.
@@ -141,18 +166,19 @@ export async function connectNetwork(context:BrowserContext,hooks:Hooks,signal:A
       }
       for(let hop=0;redirect(res.status);hop++){
         if(hop>=4)throw Error('资源重定向次数过多。')
+        if(++requests>480)throw Error('本分钟页面资源较多，请稍后再试。')
         const next=new URL(res.headers.location)
         if(next.origin!==url.origin)throw Error('不在原站点提供脚本。')
-        res=await fetchOnce(next,ip,req.method(),accept,timeout)
+        res=await fetchOnce(next,ip,req.method(),accept,timeout,consume)
+        timeout.throwIfAborted()
       }
-      bytes+=res.body.length
-      if(signal.aborted)return await route.abort()
       const disposition=res.headers['content-disposition']||''
       const mime=res.headers['content-type']||''
-      if(navigation&&res.status===200&&(/attachment/i.test(disposition)||/^(application\/(?:pdf|zip|octet-stream|vnd\.|msword)|text\/csv)/i.test(mime))){
+      if(navigation&&req.method()==='GET'&&res.status===200&&(/attachment/i.test(disposition)||/^(application\/(?:pdf|zip|octet-stream|vnd\.|msword)|text\/csv)/i.test(mime))){
         const name=downloadName(url,disposition,mime)
         if(!name)throw Error('不支持这种下载格式。')
         await hooks.download(name,res.body)
+        owner.throwIfAborted()
         hooks.status('已下载到工作区 '+name)
         // A 204 preserves the current page without creating a host download.
         return await route.fulfill({status:204})
@@ -160,7 +186,7 @@ export async function connectNetwork(context:BrowserContext,hooks:Hooks,signal:A
       delete res.headers['content-disposition']
       return await route.fulfill(res)
     }catch(err){
-      if(navigation&&!signal.aborted){
+      if(navigation&&!owner.aborted){
         const reason=err instanceof Error&&/^[\u4e00-\u9fff]/.test(err.message)?err.message:'公开网页暂时无法访问，可能超时或受站点限制。'
         hooks.status(reason)
       }

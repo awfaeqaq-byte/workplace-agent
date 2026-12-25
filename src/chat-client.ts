@@ -10,9 +10,10 @@ export async function call(path:string,rev:number,signal:AbortSignal,body?:unkno
   return r
 }
 export async function converse(rev:number,signal:AbortSignal,thread:ChatView,text:string,source:Source,
-  event:(ev:ChatEvent)=>void,edited?:EditedText){
+  event:(ev:ChatEvent)=>void,edited?:EditedText,computer?:{client:string;id?:string}){
   const {id,rev:version,expired}=thread
-  const r=await call('send',rev,signal,{id,rev:version,text,source,expired,edited})
+  const route=computer?{source:'auto',computer}:{source,edited}
+  const r=await call('send',rev,signal,{id,rev:version,text,expired,...route})
   if(!r.body)throw Error('对话流未连接，请重试。')
   const reader=r.body.pipeThrough(new TextDecoderStream()).getReader()
   let pending=''

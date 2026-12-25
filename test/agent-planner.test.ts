@@ -11,6 +11,8 @@ const fixture=(input:Partial<PlanInput>={}):PlanInput=>({
 })
 const action=(tool:Tool,target='',value=''):Action=>({tool,target,value})
 const reply=(a:Action|string)=>typeof a==='string'?a:JSON.stringify(a)
+type Variant={properties:{tool:{const:Tool},target:object,value:object},additionalProperties:boolean}
+const variants=(schema:unknown)=>(schema as {anyOf:Variant[]}).anyOf
 const ask=action('ask','','请明确要查询的对象。')
 const finish=action('finish','','已核对当前资料。')
 function scripted(...values:(Action|string)[]){
@@ -31,9 +33,11 @@ test('工作区规划 · 从工具结果逐步选择，执行失败后换方法�
     assert.equal(options.signal,signal)
     assert.equal(options.onToken,undefined)
     assert.equal(options.temperature,0)
-    const schema=options.jsonSchema as {properties:{tool:{enum:Tool[]}};additionalProperties:boolean}
-    assert.deepEqual(schema.properties.tool.enum,['open','read','search','finish','ask'])
-    assert.equal(schema.additionalProperties,false)
+    const choices=variants(options.jsonSchema)
+    assert.deepEqual(choices.map(c=>c.properties.tool.const),['open','read','search','finish','ask'])
+    assert.ok(choices.every(c=>c.additionalProperties===false))
+    assert.deepEqual(choices[1].properties.target,{const:''})
+    assert.deepEqual(choices[2].properties.value,{const:''})
     const observed=JSON.parse(messages[1].content)
     assert.equal(observed.本轮用户要求,input.goal)
     assert.equal(observed.剩余步数,input.remaining)
@@ -161,7 +165,7 @@ test('工作区规划 · 上一步失败、无变化或已写入时，不能立�
 test('工作区规划 · 预算用尽、连续无效及模型错误均有界，取消后不再选动作',async()=>{
   const exhausted=scripted(action('read'),finish)
   assert.deepEqual(await decide(fixture({remaining:0}),signal,exhausted.infer),finish)
-  assert.deepEqual((exhausted.calls[0][1].jsonSchema?.properties as {tool:{enum:Tool[]}}).tool.enum,['finish','ask'])
+  assert.deepEqual(variants(exhausted.calls[0][1].jsonSchema).map(c=>c.properties.tool.const),['finish','ask'])
   const repeated=scripted('not json','not json')
   assert.equal((await decide(fixture(),signal,repeated.infer)).tool,'ask')
   assert.equal(repeated.calls.length,2)

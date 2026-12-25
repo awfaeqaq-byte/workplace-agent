@@ -213,7 +213,11 @@ export class DeskBrowser{
   private epoch=0
   private sequence=0
   private refs=new Map<string,Target>()
-  private inspected?:{target:string;detail:string;epoch:number}
+  private inspected?:{target:string;detail:string;epoch:number;box?:Box}
+  get focusBox(){
+    const prior=this.inspected
+    return prior?.epoch===this.epoch?prior.box:undefined
+  }
   private downloads=new Set<Promise<void>>()
   private received=0
   private downloadState=''
@@ -443,9 +447,9 @@ export class DeskBrowser{
   }
   async describe(target:string):Promise<string>{
     const epoch=this.epoch
-    const {detail}=await readWithin(this.inspect(target),3500)
+    const {detail,d,entry}=await readWithin(this.inspect(target),3500)
     if(epoch!==this.epoch)return expired()
-    this.inspected={target,detail,epoch}
+    this.inspected={target,detail,epoch,box:entry?d?.box:undefined}
     return detail
   }
   async act(a:WebAction,signal:AbortSignal):Promise<string>{
