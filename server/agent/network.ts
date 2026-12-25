@@ -1,0 +1,172 @@
+import {lookup} from 'node:dns/promises'
+import {request as https} from 'node:https'
+import {request as http} from 'node:http'
+import {createGunzip,createInflate,createBrotliDecompress} from 'node:zlib'
+import {isIP} from 'node:net'
+import ipaddr from 'ipaddr.js'
+import type {BrowserContext,Route} from 'playwright'
+import {linkCarriesCredential} from '../upstream/orca/support.ts'
+import {fileName} from './sandbox.ts'
+import {startPage} from './start-page.ts'
+import {sensitive} from '../chat/content.ts'
+
+export const home='https://start.nexus.test/'
+const max=8*1024*1024
+const special=/(?:^|\.)(?:local|localdomain|localhost|internal|invalid|onion|alt|home|corp|arpa|lan|private|test|intranet|example)$/i
+export function publicIp(ip:string){
+  return isIP(ip)===4&&ipaddr.parse(ip).range()==='unicast'&&ip!=='168.63.129.16'
+}
+const addressError='只可访问公开网页，不能打开本机、私网或带凭证的地址。'
+export function publicAddress(raw:string){
+  if(raw===home)return raw
+  let u:URL
+  try{u=new URL(raw)}catch{throw Error('请输入完整的网页地址。')}
+  if(raw.length>4096||!['https:','http:'].includes(u.protocol)||u.port||u.username||u.password||
+    u.hostname.endsWith('.')||!u.hostname.includes('.')||special.test(u.hostname)||linkCarriesCredential(raw)||
+    isIP(u.hostname)&&!publicIp(u.hostname)||u.hostname.includes(':')||sensitive(decode(raw)))throw Error(addressError)
+  return u.href
+}
+function decode(s:string){try{return decodeURIComponent(s)}catch{return s}}
+
+export async function resolvePublic(hostname:string){
+  if(isIP(hostname)){
+    if(publicIp(hostname))return hostname
+    throw Error(addressError)
+  }
+  const answers=await lookup(hostname,{family:4,all:true,verbatim:true})
+  if(!answers.length||answers.some(a=>!publicIp(a.address)))throw Error(addressError)
+  return answers[0].address
+}
+
+type Result={status:number;headers:Record<string,string>;body:Buffer}
+const subset=['content-type','content-language','content-security-policy','referrer-policy','x-content-type-options',
+  'access-control-allow-origin','access-control-allow-methods','cross-origin-resource-policy','cross-origin-opener-policy',
+  'permissions-policy','x-frame-options','content-disposition','location']
+const redirect=(s:number)=>[301,302,303,307,308].includes(s)
+async function fetchOnce(url:URL,ip:string,method:string,accept:string,signal:AbortSignal){
+  signal.throwIfAborted()
+  const request=url.protocol==='https:'?https:http
+  // Only the public IP validated here can receive this exact GET. Neither a
+  // system proxy nor a second resolver can change the destination. TLS uses
+  // the original host. No cookies, client authorization or referrer forwarded.
+  const response=await new Promise<import('node:http').IncomingMessage>((resolve,reject)=>{
+    const req=request(url,{method,signal,agent:false,family:4,
+      lookup:(_h,_options,cb)=>cb(null,ip,4),
+      headers:{accept,'accept-encoding':'gzip, deflate, br','accept-language':'zh-CN,zh;q=0.9,en;q=0.6',
+        'user-agent':'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0 Safari/537.36'}},resolve)
+    req.once('error',reject);req.end()
+  })
+  try{
+    const status=response.statusCode??0
+    const headers:Record<string,string>={}
+    for(const key of subset){
+      const val=response.headers[key]
+      if(typeof val==='string')headers[key]=val
+    }
+    if(redirect(status)){
+      if(!headers.location)throw Error('目标站未提供有效跳转地址。')
+      headers.location=publicAddress(new URL(headers.location,url).href)
+      return {status,headers,body:Buffer.alloc(0)}
+    }
+    delete headers.location
+    if(Number(response.headers['content-length'])>max)throw Error('单个资源超过 8 MB。')
+    const encoding=response.headers['content-encoding']
+    const inflater=encoding==='gzip'?createGunzip():encoding==='br'?createBrotliDecompress():encoding==='deflate'?createInflate():null
+    if(encoding&&encoding!=='identity'&&!inflater)throw Error('不支持此网页编码。')
+    if(inflater)response.once('error',()=>inflater.destroy(Error('下载中断。')))
+    const stream=inflater?response.pipe(inflater):response
+    const parts:Buffer[]=[]
+    let n=0
+    for await(const part of stream){
+      n+=part.length
+      if(n>max)throw Error('单个资源超过 8 MB。')
+      parts.push(part)
+    }
+    return {status,headers,body:Buffer.concat(parts,n)}
+  }finally{response.destroy()}
+}
+
+function downloadName(url:URL,header='',mime=''){
+  const name=decode(header.match(/filename\*\s*=\s*utf-8''([^;]+)/i)?.[1]||
+    header.match(/filename\s*=\s*"?([^";]+)/i)?.[1]||url.pathname.split('/').pop()||'')
+    .split(/[/\\]/).pop()?.replace(/[^.\p{L}\p{N} _()-]/gu,'_').replace(/^[. ]+/,'')||''
+  if(fileName(name))return name
+  if(/application\/pdf/.test(mime))return 'download.pdf'
+  if(/text\/csv/.test(mime))return 'download.csv'
+  return ''
+}
+type Hooks={download:(name:string,bytes:Buffer)=>Promise<void>;status:(s:string)=>void}
+export async function connectNetwork(context:BrowserContext,hooks:Hooks,signal:AbortSignal){
+  const resolutions=new Map<string,Promise<string>>()
+  let current=0,started=Date.now(),requests=0,bytes=0
+  async function intercept(route:Route){
+    const req=route.request()
+    const navigation=req.isNavigationRequest()&&req.resourceType()==='document'
+    if(req.url()===home&&req.method()==='GET'){
+      return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:startPage})
+    }
+    if(signal.aborted||!['GET','HEAD'].includes(req.method())||req.postDataBuffer()||
+      !['document','script','stylesheet','image','font','xhr','fetch','other'].includes(req.resourceType())){
+      if(navigation)hooks.status('工作区仅支持公开网页读取，未提交表单。')
+      return route.abort('blockedbyclient')
+    }
+    if(Date.now()-started>60_000){requests=0;bytes=0;started=Date.now();resolutions.clear()}
+    if(++requests>480||bytes>72*1024**2||current>=(navigation?25:21)){
+      if(navigation)hooks.status('本分钟页面资源较多，请稍后再试。')
+      return route.abort('blockedbyclient')
+    }
+    current++
+    try{
+      const url=new URL(publicAddress(req.url()))
+      if(/(?:^|[/?&=_-])(?:log(?:in|out)|sign(?:in|out)|delete|unsubscribe|checkout|purchase|oauth|authorize|sendmail|payment|transfer|confirmorder)(?:[/?&=_.-]|$)/i.test(decode(url.pathname+url.search)))
+        throw Error('未开放账户和交易操作。')
+      const timeout=AbortSignal.any([signal,AbortSignal.timeout(navigation?15500:8200)])
+      const host=url.hostname
+      let target=resolutions.get(host)
+      if(!target){
+        target=resolvePublic(host)
+        resolutions.set(host,target)
+        target.catch(()=>resolutions.delete(host))
+      }
+      const ip=await target
+      const accept=req.headers().accept||'*/*'
+      let res:Result=await fetchOnce(url,ip,req.method(),accept,timeout)
+      // Playwright routes only the first leg of a 30x response. The browser
+      // has no direct NIC. Re-enter interception on a fresh navigation so the
+      // destination keeps its own origin, TLS checks, history and address bar.
+      if(redirect(res.status)&&navigation){
+        const dest=res.headers.location.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;')
+        return await route.fulfill({status:200,contentType:'text/html; charset=utf-8',
+          body:'<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url='+dest+'"><title>正在跳转</title>'})
+      }
+      for(let hop=0;redirect(res.status);hop++){
+        if(hop>=4)throw Error('资源重定向次数过多。')
+        const next=new URL(res.headers.location)
+        if(next.origin!==url.origin)throw Error('不在原站点提供脚本。')
+        res=await fetchOnce(next,ip,req.method(),accept,timeout)
+      }
+      bytes+=res.body.length
+      if(signal.aborted)return await route.abort()
+      const disposition=res.headers['content-disposition']||''
+      const mime=res.headers['content-type']||''
+      if(navigation&&res.status===200&&(/attachment/i.test(disposition)||/^(application\/(?:pdf|zip|octet-stream|vnd\.|msword)|text\/csv)/i.test(mime))){
+        const name=downloadName(url,disposition,mime)
+        if(!name)throw Error('不支持这种下载格式。')
+        await hooks.download(name,res.body)
+        hooks.status('已下载到工作区 '+name)
+        // A 204 preserves the current page without creating a host download.
+        return await route.fulfill({status:204})
+      }
+      delete res.headers['content-disposition']
+      return await route.fulfill(res)
+    }catch(err){
+      if(navigation&&!signal.aborted){
+        const reason=err instanceof Error&&/^[\u4e00-\u9fff]/.test(err.message)?err.message:'公开网页暂时无法访问，可能超时或受站点限制。'
+        hooks.status(reason)
+      }
+      await route.abort('blockedbyclient').catch(()=>{})
+    }finally{current--}
+  }
+  await context.route('**/*',route=>intercept(route).catch(()=>route.abort().catch(()=>{})))
+  await context.routeWebSocket('**/*',s=>{void s.close({code:1008,reason:'Read only'})})
+}

@@ -1,0 +1,198 @@
+import Fastify, {type FastifyRequest} from 'fastify'
+import cookie from '@fastify/cookie'
+import files from '@fastify/static'
+import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { randomBytes,createHash } from 'node:crypto'
+import type { ServerResponse } from 'node:http'
+import type { Pool,PoolClient } from 'pg'
+import { z } from 'zod'
+import { people, type Actor } from '../shared/flows.ts'
+import { execute, fresh, getDraft, insertTask, load, project } from './sales.ts'
+import { changeFlow,flowView,oaRoute } from './flows.ts'
+import { answerProgress } from './progress.ts'
+import { registerAssistant } from './chat/http.ts'
+import { fail, notify, scoped, setScope, tx, type Context } from './store.ts'
+
+const idOf=(secret:string)=>createHash('sha256').update(secret).digest('hex')
+const readOnly='GET'
+const type=z.strictObject({actor:z.enum(Object.keys(people) as [Actor,...Actor[]])})
+const checkWellFormed=(value:unknown):boolean=>{
+  if(typeof value==='string')return value.isWellFormed() && !value.includes('\u0000')
+  if(value && typeof value==='object')return Object.entries(value).every(([k,v])=>checkWellFormed(k)&&checkWellFormed(v))
+  return true
+}
+
+export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,instance?:string,owner?:string) {
+  const app=Fastify({logger:false,bodyLimit:800*1024,requestTimeout:15_000,connectionTimeout:0,forceCloseConnections:true})
+  await app.register(cookie)
+  const host='127.0.0.1:'+port
+  const oldCookie='nexus_demo_'+port
+  const cookieId=owner?'nexus_demo_w'+owner.slice(0,24):oldCookie
+  const stream=new Map<ServerResponse,Context>()
+  let watcher:PoolClient|undefined, closing=false
+  const announce=(target:string,scope:string)=>{
+    for(const [channel,s] of stream) {
+      if(s.tenant!==target || channel.destroyed)continue
+      if(scope==='identity'){
+        channel.write('event: identity\ndata: {}\n\n')
+        channel.end()
+        stream.delete(channel)
+      }else if(scope.startsWith('conversation-')?scope==='conversation-'+s.actor:
+        (['sales','memory','meeting','oa','pricing','supply','policy','bid','discovery','market'].includes(scope) && s.actor==='lin') || s.actor==='director'){
+        // No task id, name, business field, count or hidden role-specific update in SSE.
+        channel.write('event: refresh\ndata: {}\n\n')
+      }
+    }
+  }
+  const listen=async()=>{
+    if(closing)return
+    watcher=await pool.connect()
+    watcher.on('notification',e=>{
+      const m=JSON.parse(e.payload??'{}')
+      announce(m.tenant,m.scope)
+    })
+    watcher.on('error',()=>{
+      watcher?.release(true)
+      watcher=undefined
+      if(!closing)setTimeout(()=>void listen().catch(()=>{}),1500).unref()
+    })
+    await watcher.query('LISTEN nexus_changes')
+  }
+  await listen()
+  const heartbeat=setInterval(()=>{
+    for(const [c] of stream)if(!c.destroyed)c.write(': connected\n\n')
+  },15_000)
+  heartbeat.unref()
+  app.addHook('preClose',async()=>{
+    closing=true
+    clearInterval(heartbeat)
+    for(const [channel] of stream)channel.end()
+    stream.clear()
+    if(watcher){
+      await watcher.query('UNLISTEN nexus_changes').catch(()=>{})
+      watcher.release(true);watcher=undefined
+    }
+  })
+
+  app.addHook('onRequest',async(req,reply)=>{
+    const cost=['/Nexus-Cost.html','/cost'].includes(req.url.split('?')[0])
+    reply.headers({
+      'Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'"+(cost?" 'unsafe-inline'":"")+"; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY',
+      'Cache-Control':req.url.startsWith('/assets/')?'public,max-age=31536000,immutable':'no-store, private'
+    })
+    const target=req.headers.host??''
+    if(port>0 && target!==host && target!=='localhost:'+port) fail(403,'演示只接受本机请求')
+    if(req.headers.origin && req.headers.origin!=='http://'+target)fail(403,'跨站请求已停止')
+    if(req.headers['sec-fetch-site']==='cross-site' && req.url.startsWith('/v1/'))fail(403,'跨站请求已停止')
+    if(req.method!==readOnly && req.method!=='HEAD' && !/^application\/json\b/i.test(req.headers['content-type']??''))fail(415,'请使用 JSON 请求')
+  })
+  app.addHook('preHandler',async(req)=>{
+    if(!checkWellFormed(req.body))fail(400,'请求含不支持的字符')
+  })
+  app.setErrorHandler((err,req,reply)=>{
+    const e=err as Error & {statusCode?:number}
+    const code=e instanceof z.ZodError?400:(e.statusCode??500)
+    const msg=code===404?{}:code===400?{message:'请核对字段格式与可操作范围。'}:
+      code>=500?{message:'本地服务暂时不可用，请稍后再试。'}:{message:e.message}
+    if(code>=500)console.error('[API]',req.method, req.routeOptions.url, e.message)
+    return reply.code(code).send(msg)
+  })
+  app.setNotFoundHandler((_req,res)=>res.code(404).send({}))
+  async function identity(req:FastifyRequest):Promise<Context|undefined>{
+    const key=req.cookies[cookieId]??req.cookies[oldCookie]
+    if(!key||!/^[a-f0-9]{64}$/.test(key))return
+    const {rows}=await pool.query<Context>('SELECT id as tenant,actor,rev FROM sessions WHERE id=$1',[idOf(key)])
+    return rows[0]
+  }
+  async function auth(req:FastifyRequest){
+    const s=await identity(req)
+    if(!s)fail(401,'请重新打开本机演示')
+    const stamp=req.headers['x-session-revision']
+    if(stamp!==undefined&&stamp!==String(s.rev))fail(409,'身份已更新，请刷新后再操作')
+    return s
+  }
+  registerAssistant(app,pool,auth)
+  app.get('/v1/health',async()=>{
+    await pool.query('SELECT 1')
+    return {application:'nexus-workbench',version:'0.14',workers:workers(),database:'PostgreSQL',mode:'local-demo',instance}
+  })
+  app.get('/favicon.ico',async(_req,reply)=>reply.redirect('/nexus.svg'))
+  app.get('/v1/session',async(req,reply)=>{
+    let s=await identity(req)
+    if(s && !req.cookies[cookieId] && req.cookies[oldCookie]){
+      // Migrate a previously authenticated same-port demo without losing its progress.
+      reply.setCookie(cookieId,req.cookies[oldCookie]!,{httpOnly:true,sameSite:'strict',path:'/v1',maxAge:30*86400})
+    }
+    if(!s){
+      const token=randomBytes(32).toString('hex')
+      const tenant=idOf(token)
+      await tx(pool,async c=>{
+        await c.query('INSERT INTO sessions(id) VALUES($1)',[tenant])
+        await setScope(c,tenant,'sales')
+        await insertTask(c,fresh(tenant))
+      })
+      reply.setCookie(cookieId,token,{httpOnly:true,sameSite:'strict',path:'/v1',maxAge:30*86400})
+      s={tenant,actor:'director',rev:1}
+    }
+    return {actor:s.actor,rev:s.rev,workers:workers()}
+  })
+  // This is the one explicit simulator control, not an enterprise sign-in endpoint.
+  app.post('/v1/demo/actor',async(req)=>{
+    const {actor}=type.parse(req.body)
+    const s=await auth(req)
+    return tx(pool,async c=>{
+      const r=await c.query('UPDATE sessions SET actor=$1,rev=rev+1 WHERE id=$2 AND rev=$3 RETURNING actor,rev',[actor,s.tenant,s.rev])
+      if(!r.rowCount)fail(409,'身份已更新')
+      await notify(c,s.tenant,'identity')
+      return r.rows[0]
+    })
+  })
+  app.get('/v1/stream',async(req,reply)=>{
+    const s=await auth(req)
+    reply.hijack()
+    const r=reply.raw
+    r.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','Connection':'keep-alive','X-Accel-Buffering':'no'})
+    r.write('retry: 1800\nevent: ready\ndata: {}\n\n')
+    stream.set(r,s)
+    r.once('close',()=>stream.delete(r))
+  })
+  app.get('/v1/sales',async req=>{
+    const s=await auth(req)
+    return scoped(pool,s,'sales',async c=>project(c,s))
+  })
+  app.post('/v1/progress',async req=>answerProgress(pool,await auth(req),req.body))
+  app.post('/v1/sales/commands',async req=>{
+    const s=await auth(req)
+    await scoped(pool,s,'sales',c=>execute(c,s,req.body))
+    return {ok:true}
+  })
+  app.get<{Params:{id:string,generation:string}}>('/v1/drafts/:generation/:id',async req=>{
+    const s=await auth(req)
+    if(s.actor!=='director' && s.actor!=='lin')fail(404)
+    return scoped(pool,s,'sales',async c=>{
+      const t=await load(c,'share')
+      if(t.generation!==req.params.generation)fail(404)
+      return getDraft(c,t,req.params.id)
+    })
+  })
+  app.get<{Params:{name:string}}>('/v1/flows/:name',async req=>flowView(pool,await auth(req),req.params.name))
+  for(const action of ['command','reset']){
+    app.post<{Params:{name:string}}>('/v1/flows/:name/'+action,async req=>changeFlow(pool,await auth(req),req.params.name,req.body,action==='reset'))
+  }
+  app.post('/v1/events',async(req,reply)=>{
+    const data=await oaRoute(pool,await auth(req),'event',req.body)
+    return reply.code(202).send(data)
+  })
+  app.get('/v1/cases/OA-17',async req=>oaRoute(pool,await auth(req),'get'))
+  app.post('/v1/cases/OA-17/steps',async req=>oaRoute(pool,await auth(req),'step',req.body))
+  const dist=join(process.cwd(),'dist')
+  app.get('/cost',async(_req,reply)=>{
+    const original=await readFile(join(dist,'Nexus-Cost.html'),'utf8')
+    return reply.type('text/html; charset=utf-8').send(original.replace('</body>','<script src="/cost-active.js"></script></body>'))
+  })
+  if(existsSync(dist))await app.register(files,{root:dist,cacheControl:false,etag:false,dotfiles:'deny'})
+  return app
+}

@@ -1,0 +1,41 @@
+.bx .pol-track { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); padding:16px 22px; gap:14px }
+.bx .pol-track > div { display:flex; align-items:center; gap:10px; color:#667b76; font-size:13px; font-weight:550; white-space:nowrap }
+.bx .pol-track > div:not(:last-child)::after { content:''; height:1px; flex:1; background:var(--bx-line) }
+.bx .pol-track > div span { width:27px; height:27px; display:grid; place-items:center; border-radius:50%; background:#eff4f2 }
+.bx .pol-track > div[data-state=active] span { background:var(--bx-green); color:white }
+.bx .pol-track > div[data-state=passed] span { background:#e4f5ee; color:var(--bx-green) }
+.bx .pol-track > div:is([data-state=active],[data-state=passed]) { color:var(--bx-green) }
+.bx .pol-overview { align-items:stretch }
+.bx .pol-compare section { margin-top:16px }
+.bx .pol-compare p { margin-top:5px }
+.bx .pol-compare mark { color:#006448; background:#def4e9; padding:2px 4px; border-radius:4px }
+.bx .pol-compare mark.old { color:#974414; background:#ffebdc }
+.bx .pol-issues { margin-top:8px }
+.bx .pol-issues > div { padding:14px 0; border-bottom:1px solid var(--bx-line) }
+.bx .pol-issues .bx-link { color:var(--bx-ink); font-size:14px; font-weight:600 }
+.bx .pol-issues .bx-link svg { color:#829994; width:14px }
+.bx .pol-issues .btn { font-size:12px; min-height:31px; padding:6px 10px }
+.bx .pol-snapshots { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; margin-top:18px }
+.bx .pol-screen, .bx .pol-missing { padding:18px; background:var(--bx-surface); border-radius:12px }
+.bx .pol-missing { display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center; gap:10px; border:1px dashed #ccded6; background:transparent }
+.bx .pol-missing svg { width:25px; height:25px; color:var(--bx-green) }
+.bx .pol-missing p { font-size:13px; color:var(--bx-muted); max-width:24em }
+.bx .pol-page { padding:16px 18px; margin:14px 0; background:#fff; border:1px solid #d8e5e0; border-radius:10px; display:grid; gap:8px; font-size:13px }
+.bx .pol-tab { display:flex; gap:7px; align-items:center; font-weight:600; margin-bottom:5px }
+.bx .pol-total { border-top:1px solid var(--bx-line); padding-top:9px }
+.bx .pol-confirm { text-align:center; color:white; background:#25534b; padding:7px; border-radius:7px; margin-top:7px }
+.bx .pol-paid { color:#687b77; display:flex; align-items:center; gap:6px; font-size:11px; margin-block:5px }
+.bx .pol-paid::before,.bx .pol-paid::after { content:''; height:1px; flex:1; background:#dce4e0 }
+.bx .pol-badge { display:flex; align-items:center; gap:6px; color:#006c51; font-size:13px; margin-bottom:5px }
+.bx .pol-badge.bad { color:#ab4d18 }
+@container(max-width:720px){
+  .bx .pol-track { grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; padding:14px }
+  .bx .pol-track > div { gap:7px; font-size:12px }
+  .bx .pol-track > div span { width:22px;height:22px }
+  .bx .pol-track > div::after { display:none }
+  .bx .pol-snapshots { grid-template-columns:minmax(0,1fr) }
+}
+@container(max-width:390px){
+  .bx .pol-track { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .bx .pol-screen { padding:12px }
+}

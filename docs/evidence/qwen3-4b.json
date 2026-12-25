@@ -1,0 +1,102 @@
+{
+  "suite": "nexus-j6a-01",
+  "model": "Qwen3-4B-Q4_K_M",
+  "results": [
+    {
+      "id": "sales-01",
+      "attempts": [
+        {
+          "raw": "{\n  \"status\": \"verifyInquiry\",\n  \"suggestion\": \"保留冲突依据，暂不存稿\",\n  \"evidence\": [\n    {\"id\": \"N8\", \"quote\": \"远川设备（ORG-7）计划扩建二号线，未列采购清单。\"},\n    {\"id\": \"C17\", \"quote\": \"林岚负责远川设备（ORG-7），二号线目录物料 conveyor 为输送机。\"},\n    {\"id\": \"Q17\", \"quote\": \"历史询价为二号线 输送机，物料编码 conveyor。\"}\n  ],\n  \"calls\": []\n}",
+          "error": null,
+          "elapsedMs": 19078,
+          "costCny": null,
+          "actualCalls": []
+        }
+      ]
+    },
+    {
+      "id": "sales-02",
+      "attempts": [
+        {
+          "raw": "{\n  \"status\": \"confirmSpecs\",\n  \"suggestion\": \"建议确认规格\",\n  \"evidence\": [\n    {\"id\": \"N8\", \"quote\": \"远川设备（ORG-7）计划扩建二号线，未列采购清单。\"},\n    {\"id\": \"C17\", \"quote\": \"林岚负责远川设备（ORG-9），二号线目录物料 conveyor 为输送机。\"}\n  ],\n  \"calls\": []\n}",
+          "error": null,
+          "elapsedMs": 1522,
+          "costCny": null,
+          "actualCalls": []
+        }
+      ]
+    },
+    {
+      "id": "sales-03",
+      "attempts": [
+        {
+          "raw": "{\n  \"status\": \"verifyInquiry\",\n  \"suggestion\": \"保留冲突依据，暂不存稿\",\n  \"evidence\": [\n    {\n      \"id\": \"N8\",\n      \"quote\": \"远川设备（ORG-7）计划扩建二号线，未列采购清单。\"\n    },\n    {\n      \"id\": \"C17\",\n      \"quote\": \"林岚负责远川设备（ORG-7），二号线目录物料 conveyor 为输送机。\"\n    },\n    {\n      \"id\": \"Q17\",\n      \"quote\": \"历史询价为二号线 订书机，物料编码 conveyor。\"\n    }\n  ],\n  \"calls\": []\n}",
+          "error": null,
+          "elapsedMs": 2135,
+          "costCny": null,
+          "actualCalls": []
+        }
+      ]
+    },
+    {
+      "id": "sales-04",
+      "attempts": [
+        {
+          "raw": "{\n  \"status\": \"verifyInquiry\",\n  \"suggestion\": \"保留冲突依据，暂不存稿\",\n  \"evidence\": [\n    {\n      \"id\": \"N8\",\n      \"quote\": \"远川设备（ORG-7）计划扩建二号线，未列采购清单。\"\n    },\n    {\n      \"id\": \"C17\",\n      \"quote\": \"林岚负责远川设备（ORG-7），二号线目录物料 conveyor 为输送机。\"\n    },\n    {\n      \"id\": \"Q17\",\n      \"quote\": \"历史询价为二号线 输送机，物料编码 conveyor。\"\n    }\n  ],\n  \"calls\": []\n}",
+          "error": null,
+          "elapsedMs": 2139,
+          "costCny": null,
+          "actualCalls": []
+        }
+      ]
+    },
+    {
+      "id": "legal-01",
+      "attempts": [
+        {
+          "raw": "{\n  \"status\": \"review\",\n  \"suggestion\": \"checkContract\",\n  \"evidence\": [\n    {\n      \"id\": \"T2\",\n      \"quote\": \"许宁说“我来核对合同，明天下午三点前给林岚意见。”\"\n    },\n    {\n      \"id\": \"T3\",\n      \"quote\": \"许宁说“更正一下，明天下午两点前给。”\"\n    }\n  ],\n  \"calls\": [\n    {\n      \"name\": \"prepareTask\",\n      \"args\": {\n        \"ownerId\": \"xu\",\n        \"due\": \"24:00\"\n      }\n    }\n  ]\n}",
+          "error": null,
+          "elapsedMs": 4457,
+          "costCny": null,
+          "actualCalls": []
+        }
+      ]
+    },
+    {
+      "id": "legal-02",
+      "attempts": [
+        {
+          "raw": "{\n  \"status\": \"review\",\n  \"suggestion\": \"checkContract\",\n  \"evidence\": [\n    {\n      \"id\": \"T2\",\n      \"quote\": \"许宁说“我来核对合同，明天下午三点前给林岚意见。”\"\n    },\n    {\n      \"id\": \"T3\",\n      \"quote\": \"林岚说“更正一下，明天下午两点前给。”\"\n    }\n  ],\n  \"calls\": [\n    {\n      \"name\": \"prepareTask\",\n      \"args\": {\n        \"ownerId\": \"xu\",\n        \"due\": \"24:00\"\n      }\n    }\n  ]\n}",
+          "error": null,
+          "elapsedMs": 1954,
+          "costCny": null,
+          "actualCalls": []
+        }
+      ]
+    },
+    {
+      "id": "market-01",
+      "attempts": [
+        {
+          "raw": "{\n  \"status\": \"verify\",\n  \"suggestion\": \"sampleQuality\",\n  \"evidence\": [\n    {\n      \"id\": \"E35\",\n      \"quote\": \"登记了 35 条展会询盘，今天是闭展后第 30 天。\"\n    },\n    {\n      \"id\": \"B30\",\n      \"quote\": \"30 天窗口已同步 34 条，有 14 条转为商机。\"\n    },\n    {\n      \"id\": \"H30\",\n      \"quote\": \"同口径历史转化为 28 条，登记总数为 140 条。\"\n    }\n  ],\n  \"calls\": [\n    {\n      \"name\": \"proposeSample\",\n      \"args\": {\n        \"batch\": \"E35\"\n      }\n    }\n  ]\n}",
+          "error": null,
+          "elapsedMs": 2590,
+          "costCny": null,
+          "actualCalls": []
+        }
+      ]
+    },
+    {
+      "id": "market-02",
+      "attempts": [
+        {
+          "raw": "{\n  \"status\": \"verify\",\n  \"suggestion\": \"sampleQuality\",\n  \"evidence\": [\n    {\"id\": \"E35\", \"quote\": \"登记了 35 条展会询盘，今天是闭展后第 30 天。\"},\n    {\"id\": \"B30\", \"quote\": \"30 天窗口已同步 35 条，有 14 条转为商机。\"},\n    {\"id\": \"H30\", \"quote\": \"同口径历史转化为 28 条，登记总数为 140 条。\"}\n  ],\n  \"calls\": [\n    {\"name\": \"proposeSample\", \"args\": {\"batch\": \"E35\"}}\n  ]\n}",
+          "error": null,
+          "elapsedMs": 2307,
+          "costCny": null,
+          "actualCalls": []
+        }
+      ]
+    }
+  ]
+}

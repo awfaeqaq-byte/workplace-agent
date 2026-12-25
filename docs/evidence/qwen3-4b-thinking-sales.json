@@ -1,0 +1,33 @@
+{
+  "model": "Qwen3-4B-Q4_K_M-thinking",
+  "mode": "本机模型复核",
+  "initial": "waiting",
+  "status": "manual",
+  "reason": "本机模型未通过复核，已转人工核对。",
+  "runs": 2,
+  "verification": "model",
+  "references": [
+    "N8",
+    "C17",
+    "Q17"
+  ],
+  "privateDraft": null,
+  "tools": [
+    {
+      "note": "重验有效 · N8 v1",
+      "tool": "readPublic"
+    },
+    {
+      "note": "重验有效 · C17 v1",
+      "tool": "readOwn(customer)"
+    },
+    {
+      "note": "读取 · Q17 v1",
+      "tool": "readOwn(inquiry)"
+    },
+    {
+      "note": "转人工复核",
+      "tool": "Mastra · 本机复核"
+    }
+  ]
+}

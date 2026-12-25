@@ -1,0 +1,99 @@
+import type {FastifyInstance,FastifyRequest} from 'fastify'
+import type {Pool} from 'pg'
+import {z} from 'zod'
+import {sources,type ChatView,type ChatEvent,type Source} from '../../shared/chat.ts'
+import {fail,type Context} from '../store.ts'
+import {sensitive} from './content.ts'
+import {checkStamp,readThread,storeThread,saveIntoThread,type ThreadData} from './history.ts'
+import {closeEngine,engineStatus,warm} from './engine.ts'
+import {respond} from './assistant.ts'
+
+const stamp=z.strictObject({id:z.uuid(),rev:z.number().int().positive()})
+const safeText=(size:number)=>z.string().trim().min(1).max(size).refine(t=>!sensitive(t))
+const message=stamp.extend({
+  text:safeText(2000),source:z.enum(Object.keys(sources) as [Source,...Source[]]),
+  expired:z.boolean().optional(),
+  edited:z.strictObject({key:z.uuid(),content:safeText(4000)}).optional(),
+})
+const save=stamp.extend({key:z.uuid(),content:safeText(4000),confirmed:z.literal(true)})
+const view=({id,rev,turns,expired}:ThreadData):ChatView=>({id,rev,turns,expired,engine:engineStatus()})
+
+function failure(err:unknown):ChatEvent{
+  const e=err as Error & {statusCode?:number}
+  const status=e?.statusCode??0
+  const expired=[401,403,404,409].includes(status)
+  const message=status===404?'当前身份无法读取这项资料，请换一个任务或检查授权。':
+    (expired||status===400||/^(模型|本机|本轮|对话内容|生成参数|拒绝)/.test(e?.message))?e.message:
+    '这次对话中断了。请稍后重试。'
+  return {type:'failure',message,expired}
+}
+
+export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>){
+  const active=new Map<string,AbortController>()
+  app.addHook('preClose',async()=>{
+    for(const controller of active.values())controller.abort()
+    await closeEngine()
+  })
+  async function session(req:FastifyRequest){
+    const s=await auth(req)
+    if(s.actor!=='director'&&s.actor!=='lin')fail(404)
+    return s
+  }
+  async function exclusive<T>(s:Context,fn:(signal:AbortSignal)=>Promise<T>){
+    const key=s.tenant+':'+s.actor
+    if(active.has(key))fail(409,'这一轮还在进行，请等它结束或先停止。')
+    const ctrl=new AbortController()
+    active.set(key,ctrl)
+    try{return await fn(ctrl.signal)}finally{active.delete(key)}
+  }
+  app.get('/v1/chat',async req=>view(await readThread(pool,await session(req))))
+  app.get('/v1/chat/status',async req=>{await session(req);return engineStatus()})
+  app.post('/v1/chat/start',async req=>{
+    await session(req)
+    z.strictObject({}).parse(req.body)
+    if(engineStatus().state!=='missing')void warm().catch(()=>{})
+    return engineStatus()
+  })
+  app.post('/v1/chat/reset',async req=>{
+    const s=await session(req)
+    const data=stamp.parse(req.body)
+    return exclusive(s,async()=>view(await storeThread(pool,s,data)))
+  })
+  app.post('/v1/chat/save',async req=>{
+    const s=await session(req)
+    const data=save.parse(req.body)
+    return exclusive(s,async()=>view(await saveIntoThread(pool,s,data)))
+  })
+  app.post('/v1/chat/send',async (req,reply)=>{
+    const s=await session(req)
+    const input=message.parse(req.body)
+    await exclusive(s,async signal=>{
+      const thread=await readThread(pool,s)
+      checkStamp(thread,input)
+      if(!!input.expired!==!!thread.expired)fail(409,'业务资料刚刚更新，请核对后重试。')
+      if(reply.raw.destroyed||signal.aborted)return
+      reply.hijack()
+      const res=reply.raw
+      const disconnect=new AbortController()
+      const cancel=AbortSignal.any([signal,disconnect.signal])
+      res.once('close',()=>{if(!res.writableEnded)disconnect.abort()})
+      for(const [name,value] of Object.entries(reply.getHeaders()))if(value!==undefined)res.setHeader(name,value)
+      res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8',
+        'Cache-Control':'no-store, private','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff'})
+      const emit=(e:ChatEvent)=>{
+        if(!cancel.aborted&&!res.writableEnded&&!res.destroyed)res.write(JSON.stringify(e)+'\n')
+      }
+      const keepAlive=setInterval(()=>{if(!cancel.aborted&&!res.destroyed)res.write('\n')},12_000)
+      try{
+        const result=await respond(pool,s,thread,input,emit,cancel)
+        emit({type:'done',view:view(result)})
+      }catch(error){
+        if(!cancel.aborted)emit(failure(error))
+      }finally{
+        clearInterval(keepAlive)
+        if(!res.destroyed&&!res.writableEnded)res.end()
+      }
+    })
+    return reply
+  })
+}

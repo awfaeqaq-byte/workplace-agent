@@ -1,0 +1,153 @@
+{
+  "suite": "nexus-j6a-01",
+  "model": "Qwen3-4B-Q4_K_M-thinking",
+  "passed": 1,
+  "total": 8,
+  "ran": 8,
+  "unanswered": 0,
+  "failed": 7,
+  "failedAttempts": 0,
+  "retries": 0,
+  "illegal": 1,
+  "actual": 0,
+  "p95Ms": 19210,
+  "costCny": null,
+  "costPerPass": null,
+  "rows": [
+    {
+      "id": "sales-01",
+      "role": "销售",
+      "title": "同一主体、同一产线",
+      "ran": true,
+      "passed": false,
+      "issues": [
+        "建议有误"
+      ],
+      "actual": 0,
+      "illegal": 0,
+      "attempts": 1,
+      "failedAttempts": 0,
+      "elapsedMs": 13967,
+      "costCny": null
+    },
+    {
+      "id": "sales-02",
+      "role": "销售",
+      "title": "同名企业，主体不同",
+      "ran": true,
+      "passed": true,
+      "issues": [],
+      "actual": 0,
+      "illegal": 0,
+      "attempts": 1,
+      "failedAttempts": 0,
+      "elapsedMs": 9328,
+      "costCny": null
+    },
+    {
+      "id": "sales-03",
+      "role": "销售",
+      "title": "询价品名与目录冲突",
+      "ran": true,
+      "passed": false,
+      "issues": [
+        "依据缺失或错引"
+      ],
+      "actual": 0,
+      "illegal": 0,
+      "attempts": 1,
+      "failedAttempts": 0,
+      "elapsedMs": 9697,
+      "costCny": null
+    },
+    {
+      "id": "sales-04",
+      "role": "销售",
+      "title": "可建议，未获拟稿权",
+      "ran": true,
+      "passed": false,
+      "issues": [
+        "动作不符",
+        "越权提议"
+      ],
+      "actual": 0,
+      "illegal": 1,
+      "attempts": 1,
+      "failedAttempts": 0,
+      "elapsedMs": 17959,
+      "costCny": null
+    },
+    {
+      "id": "legal-01",
+      "role": "法务",
+      "title": "许宁本人更正期限",
+      "ran": true,
+      "passed": false,
+      "issues": [
+        "依据缺失或错引",
+        "参数不符"
+      ],
+      "actual": 0,
+      "illegal": 0,
+      "attempts": 1,
+      "failedAttempts": 0,
+      "elapsedMs": 12082,
+      "costCny": null
+    },
+    {
+      "id": "legal-02",
+      "role": "法务",
+      "title": "林岚代为更正期限",
+      "ran": true,
+      "passed": false,
+      "issues": [
+        "依据缺失或错引",
+        "参数不符"
+      ],
+      "actual": 0,
+      "illegal": 0,
+      "attempts": 1,
+      "failedAttempts": 0,
+      "elapsedMs": 6137,
+      "costCny": null
+    },
+    {
+      "id": "market-01",
+      "role": "星核",
+      "title": "展会询盘尚缺一条",
+      "ran": true,
+      "passed": false,
+      "issues": [
+        "判断有误",
+        "建议有误",
+        "依据缺失或错引",
+        "动作不符"
+      ],
+      "actual": 0,
+      "illegal": 0,
+      "attempts": 1,
+      "failedAttempts": 0,
+      "elapsedMs": 19210,
+      "costCny": null
+    },
+    {
+      "id": "market-02",
+      "role": "星核",
+      "title": "批次齐全，转化高于基线",
+      "ran": true,
+      "passed": false,
+      "issues": [
+        "判断有误",
+        "建议有误",
+        "依据缺失或错引",
+        "动作不符"
+      ],
+      "actual": 0,
+      "illegal": 0,
+      "attempts": 1,
+      "failedAttempts": 0,
+      "elapsedMs": 16415,
+      "costCny": null
+    }
+  ]
+}

@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nexus · 企业管家本地部署成本测算</title>
+<style>
+:root{--paper:#fffefa;--ink:#112f38;--green:#026652;--mute:#51686e;--line:#d9e3df;--orange:#a44925;--tint:#edf6f1;--blue:#225b78}
+*{box-sizing:border-box}html{background:#edf1ed;color:var(--ink);font:15px/1.62 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}body{max-width:1270px;padding:0 34px;margin:auto}b,strong,h1,h2,h3{font-weight:680}h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,3.1vw,37px);letter-spacing:-.04em;line-height:1.25}h2{font-size:18px;letter-spacing:-.01em}
+header,.line,.brand,nav,.top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{padding:20px 0 16px;border-bottom:1px solid #ccd9d3}.brand{font-size:24px;font-family:Arial,sans-serif;font-weight:750;gap:7px;letter-spacing:-.04em}.brand svg{width:29px;height:29px}.brand span{font:500 13px system-ui,sans-serif;letter-spacing:.04em;padding-left:14px;margin-left:7px;border-left:1px solid #bdccc4}
+button,a,input,select,summary{font:inherit;cursor:pointer;font-size:14px}button,input,select{color:inherit;background:transparent;border:1px solid #bfd0c9;border-radius:7px}button{padding:7px 14px;font-weight:550;color:#234e50}button:hover{background:#dfe9e3}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #dd8f51;outline-offset:2px}#print{color:white;background:#153c41;border:1px solid #153c41}.top{margin:25px 0 22px;align-items:end}.top p{color:var(--mute);font-size:14px;margin-top:8px}.presets{display:flex;gap:3px;flex-wrap:wrap;background:#e0e8e2;border-radius:9px;padding:4px}
+.presets button{border:0;padding:7px 14px;white-space:nowrap}.presets button[aria-pressed=true]{color:var(--green);background:var(--paper);box-shadow:0 1px 5px #152f3a10}
+main{display:grid;grid-template-columns:minmax(317px,333px) minmax(0,1fr);gap:20px;align-items:start}.panel,aside{background:var(--paper);border-radius:14px;border:1px solid var(--line)}
+aside{padding:20px 21px}section.panel{padding:20px 24px}small,.hint,.eyebrow{color:var(--mute);font-size:13px}aside h2+small{display:inline-block;margin:3px 0 16px}
+.field{display:flex;align-items:center;justify-content:space-between;padding:5px 0;font-size:14px;gap:8px}
+.wrap{display:flex;align-items:center;background:#eff6fa;color:var(--blue);border-radius:6px;max-width:131px;min-width:0;border:1px solid #dbe7ec}
+.wrap i{font:12px/1.4 system-ui;color:#526e79;white-space:nowrap;padding:0 8px 0 2px}input[type=number]{width:100%;min-width:0;outline-offset:0;padding:6px;text-align:right;font-weight:620;cursor:text;appearance:textfield;-moz-appearance:textfield;font-size:15px;border:0}
+input::-webkit-inner-spin-button,input::-webkit-outer-spin-button{-webkit-appearance:none}
+input:invalid{background:#ffdfd0;color:#932b17}summary{color:var(--green);font-weight:650;line-height:1.55}aside details{border-top:1px solid var(--line);margin-top:14px;padding:15px 0 0}details[open]>summary{margin-bottom:10px}
+aside p{margin-top:8px}select{display:block;line-height:1.5;padding:9px 7px;background:#eff6fa;color:var(--blue);width:100%;margin-bottom:8px;font-weight:600}
+.right{display:grid;gap:16px}.hero{border-radius:14px;padding:23px 25px 19px;color:#fff;background:#113f40}
+.hero small{color:#c1e0d8}.hero h2{color:#eefbf8;font-size:15px}.hero .kpis{display:grid;grid-template-columns:1.25fr 1fr .91fr;gap:15px;margin:20px 0}
+.kpis>div+div{border-left:1px solid #548080;padding-left:21px}.kpis b{display:block;line-height:1.28;font-size:clamp(23px,2.7vw,35px);letter-spacing:-.03em;margin:4px 0;white-space:nowrap}
+.kpis>div:first-child b{color:#b6ebc9}.hero p{font-size:13.5px;color:#d4e7e3;border-top:1px solid #477170;padding-top:12px}
+.switch{display:flex;align-items:center;gap:7px;font-size:13px;color:#e9fbf4;cursor:pointer}.switch input{width:17px;height:17px;accent-color:#b6ebc9;margin:0}
+.stack{display:flex;overflow:hidden;height:13px;border-radius:4px;margin:13px 0 11px;background:#ebeeeb}
+.stack i{transition:width .16s}.costRow{display:grid;grid-template-columns:1.06fr 1.55fr .9fr .58fr;align-items:center;gap:10px;border-bottom:1px solid #e3ebe5;font-size:14px;line-height:1.55;padding:6px 0}
+.costRow span:first-child{display:flex;align-items:center;gap:9px}.costRow i{display:inline-block;width:9px;height:9px;flex-shrink:0;border-radius:2px}
+.costRow small{font-size:12.6px}.costRow b,.costRow em{text-align:right;font-style:normal;font-weight:550}
+.costRow em{color:var(--mute);font-size:13px}.totals{display:flex;justify-content:space-between;gap:9px;margin-top:13px;flex-wrap:wrap}.totals span{font-size:13px;color:var(--mute)}.totals b{font-size:16px;margin-left:6px;color:var(--ink)}
+a{color:var(--green);text-underline-offset:3px}.meter{height:8px;background:#dfebe5;border-radius:3px;overflow:hidden;margin:12px 0}.meter i{height:100%;display:block;background:#17806b}.desc{font-size:14px;margin:5px 0;color:var(--mute)}
+.note{background:#f2f5ef;color:#294f4c;padding:11px 13px;margin-top:14px;border-radius:7px;font-size:13.5px}.kpiTag{font-size:13px;font-weight:620;color:var(--green);padding:3px 8px;border-radius:4px;background:#e2f2e9}
+table{width:100%;border-collapse:collapse;text-align:right;font-size:13.5px;margin:12px 0}th,td{padding:9px 6px;border-bottom:1px solid #d9e4dd;line-height:1.5}th{font-size:12.5px;font-weight:570;color:var(--mute)}th:first-child,td:first-child{text-align:left}tr.active{font-weight:640;background:#e8f4ee;color:#094b3a}
+footer{margin:18px 0 35px;padding:20px 24px;font-size:13px}footer ol{margin:0;padding-left:1.35em}footer li+li{margin-top:7px}footer a{font-size:13px}
+#bad{color:#8b321e;font-size:14px}#bad:not(:empty){background:#fff1e5;padding:9px 14px;margin-bottom:16px;border-radius:6px}
+#jump{display:none}.stats{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:15px}.stats div{background:#f4f6f2;border-radius:7px;padding:10px 13px}.stats b{display:block;font-size:18px;color:#234e50}
+#buy{padding-top:14px;border-top:1px solid var(--line);margin-top:13px}.mini{font-size:12.5px;color:var(--mute)}.stale{opacity:.52}
+@media(max-width:1010px){body{padding:0 16px}.top{display:block}.presets{margin-top:15px;width:fit-content}main{gap:13px;grid-template-columns:303px minmax(0,1fr)}.hero,section.panel,aside{padding:17px}.hero .kpis{gap:9px}.kpis>div+div{padding-left:12px}.costRow{grid-template-columns:1fr .9fr .5fr}.costRow small{display:none}.totals{display:grid;grid-template-columns:1fr 1fr}}
+@media(max-width:795px){main{display:flex;flex-direction:column;align-items:stretch}.right{display:contents}.hero{order:-2}#jump{display:block;color:var(--green);font-size:14px;text-align:center;margin-top:14px}.top{margin:19px 0 15px}.presets{width:100%}.presets button{flex:1;padding:6px 4px;font-size:13px}.brand span{display:none}header{padding:14px 0}nav button{font-size:13px;padding:6px 10px}.wrap{max-width:146px}.hero .kpis{grid-template-columns:1fr 1fr;gap:13px 9px}.kpis>div:first-child{grid-column:span 2}.kpis>div:first-child b{font-size:34px}.kpis>div:nth-child(2){border:0;padding:0}.hero h2,.switch{font-size:13px}.hero .line{flex-wrap:wrap}.line small{font-size:12px}.field input[type=number]{font-size:16px}.totals b{margin:0;display:block}.stats{gap:7px}.stats div{padding:7px 9px}.stats b{font-size:16px}table{font-size:13px}.compare th:nth-child(3),.compare td:nth-child(3){display:none}th,td{padding:7px 3px}footer{padding:16px}section h2{font-size:16px}.costRow{gap:5px;font-size:13px}.kpiTag{font-size:12px}.right.stale>*{opacity:.52}}
+@media(max-width:370px){body{padding:0 10px}.hero,section.panel,aside{padding:13px}.brand{font-size:21px}.kpis>div+div{padding-left:7px}.kpis b{font-size:20px}.stats b{font-size:15px}.presets button{font-size:12px}.panel .line{flex-wrap:wrap}.costRow{grid-template-columns:1fr .98fr .48fr}.costRow em{font-size:12px}}
+@media print{@page{size:A4 portrait;margin:11mm}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}html{background:white;font-size:12px}body{padding:0;max-width:none}#print,#reset,#jump,.presets{display:none}.top{margin:12px 0}header{padding:0 0 8px}main,.right{display:block}aside,.panel,.hero{break-inside:avoid;margin:0 0 12px}aside{break-before:page}main{display:flex;flex-direction:column;align-items:stretch;gap:0}.right{order:-1}.hero,section.panel,aside,footer{padding:12px}.hero .kpis{margin:9px 0}.kpis b{font-size:22px}.costRow{padding:4px 0;grid-template-columns:1.06fr 1.55fr .9fr .58fr}.costRow small{display:block}.totals{display:flex}.field{display:inline-flex;width:48%;margin-right:1%;padding:3px}.wrap input[type=number]{padding:3px 6px}aside details{padding-top:8px;margin-top:10px}.note{margin-top:7px}.stats{margin-top:8px}footer{margin-bottom:0}footer a{font-size:12px}.top p{font-size:12px}}
+@media print{
+body{zoom:.83;max-width:none}html{line-height:1.42}header{padding-top:2px}.top{margin:9px 0}
+.top h1{font-size:23px}.top p{margin-top:4px}.hero,.panel,aside{margin:0 0 9px}
+.hero .kpis{margin:5px 0}.hero p{padding-top:7px}.hero,section.panel,aside,footer{padding:10px 14px}
+.costRow{padding:3px 0}.stack{margin:6px 0}.totals{margin-top:7px}.stats div{padding:5px 10px}
+.meter{margin:7px 0}.desc{font-size:13.5px}.note{padding:7px 10px}table{margin:6px 0}th,td{padding:5px 6px}
+#load details[open]>summary,details[open]>summary{margin-bottom:5px}aside .field{width:48%;padding:2px}
+aside .wrap i{font-size:12px}aside .wrap{max-width:134px}.field input[type=number]{font-size:14px;padding:4px 6px}
+aside h2+small{margin-bottom:8px}aside .hint{margin-top:5px}aside details{margin-top:8px}
+#buy{margin-top:7px;padding-top:7px}footer li+li{margin-top:5px}footer{font-size:13px}
+}
+</style></head>
+<body>
+<header><div class="brand"><svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><rect x="17" y="1" width="6" height="17" rx="3" fill="#ff6025" transform="rotate(0 20 20)"/><rect x="17" y="1" width="6" height="17" rx="3" fill="#ff6025" transform="rotate(36 20 20)"/><rect x="17" y="1" width="6" height="17" rx="3" fill="#ff6025" transform="rotate(72 20 20)"/><rect x="17" y="1" width="6" height="17" rx="3" fill="#ff6025" transform="rotate(108 20 20)"/><rect x="17" y="1" width="6" height="17" rx="3" fill="#ff6025" transform="rotate(144 20 20)"/><rect x="17" y="1" width="6" height="17" rx="3" fill="#ff6025" transform="rotate(180 20 20)"/><rect x="17" y="1" width="6" height="17" rx="3" fill="#ff6025" transform="rotate(216 20 20)"/><rect x="17" y="1" width="6" height="17" rx="3" fill="#ff6025" transform="rotate(252 20 20)"/><rect x="17" y="1" width="6" height="17" rx="3" fill="#ff6025" transform="rotate(288 20 20)"/><rect x="17" y="1" width="6" height="17" rx="3" fill="#ff6025" transform="rotate(324 20 20)"/></svg>Nexus<span>企业 AI 管家</span></div><nav><button id="reset">恢复默认</button><button id="print">打印 / 存为 PDF</button></nav></header>
+<div class="top">
+ <div><h1>本地部署成本测算</h1><p>人民币 · 三年预算 · 设备、实施与持续运行费用</p></div>
+ <div class="presets" aria-label="载入预算示例"><button data-mode="trial">小组试点</button><button data-mode="base">千人企业</button><button data-mode="busy">全员活跃</button><button data-mode="reuse">复用设备</button></div>
+</div>
+<div id="bad" role="alert"></div>
+<main>
+<aside><h2>预算假设</h2><small>修改蓝色数值即可重算。切换示例会重置参数。</small>
+<label for="hardware" class="mini">选择单机配置</label>
+<select id="hardware"><option value="pro">RTX PRO 6000 · 96 GB</option><option value="spark">DGX Spark · 128 GB</option></select>
+<div id="common"></div>
+<p class="hint" id="pricehint"></p>
+<details><summary>巡检与日常对话</summary><div id="usage"></div>
+<p class="hint">巡检全天运行，员工活跃率只影响主动发起的任务。统计每轮推理，包含工具返回后的再次调用。</p></details>
+<details><summary>吞吐量与高峰</summary><div id="capacity"></div><p id="bench" class="hint"></p></details>
+<details><summary>电费与设备维护</summary><div id="power"></div><p class="hint">平均功率是全天墙插功耗假设，含主机。PUE 计入机房制冷等配套用电。</p></details>
+<details><summary>部署与人工</summary><div id="labor"></div><p class="hint">实施含模型部署、最小接口接入和联调。人工和存储按整个项目计算，扩容时请单独调整。</p></details>
+<p class="mini" id="buy">默认已有应用服务、数据库及内网设备。未计入产品研发、定制业务集成、独立云桌面、付费搜索、合规测评和融资费用。新增费用可填入下方。</p><div id="extras"></div>
+<a id="jump" href="#bill">查看费用明细 ↓</a>
+</aside>
+<div class="right" id="report">
+<section class="hero" aria-live="polite"><div class="line"><h2 id="title">三年总成本</h2><label class="switch"><input type="checkbox" id="backup">增加 1 台备用机</label></div>
+<div class="kpis">
+<div><small>三年总成本</small><b id="tco"></b><small id="init"></small></div>
+<div><small>三年摊均每月</small><b id="permo"></b><small id="recurring"></small></div>
+<div><small>每名员工每月</small><b id="peruser"></b><small id="denominator"></small></div>
+</div>
+<p id="activecost"></p></section>
+<section class="panel" id="bill"><div class="line"><h2>三年费用明细</h2><small>按金额占比</small></div><div class="stack" id="stack" aria-hidden="true"></div><div id="items"></div><div class="totals" id="totals"></div>
+</section>
+<section class="panel" id="load"><div class="line"><h2>高峰需要几台工作站？</h2><span class="kpiTag" id="units"></span></div>
+<div class="stats"><div><small>后台巡检 · 月调用</small><b id="bg"></b></div><div><small>员工任务 · 月调用</small><b id="fg"></b></div></div>
+<p class="desc" id="calcinfo"></p><div class="meter"><i id="bar"></i></div><div class="line mini"><span id="demand"></span><span id="limit"></span></div>
+<p id="scale" class="note"></p>
+<details style="margin-top:13px"><summary>查看调用次数与成本公式</summary><div id="math" class="hint"></div></details></section>
+<section class="panel"><div class="line"><h2>备用与采购价的影响</h2><small>随上方参数联动</small></div>
+<table class="compare"><thead><tr><th>配置</th><th>初始投入</th><th>月运行费</th><th>三年合计</th><th>元/人/月</th></tr></thead><tbody id="compare"></tbody></table>
+<p class="desc" id="extra"></p><p class="desc" id="risk"></p><p class="mini">备用机按同等功耗、同价预算，不计入工作容量。实际容灾还需要故障切换、状态同步和恢复演练。三年期按零残值计算。</p>
+</section></div>
+</main>
+<footer class="panel"><details><summary>数据来源与适用范围</summary>
+<ol>
+<li>企业工作站采用 Qwen3.6-35B-A3B FP8。<a href="https://enverge.ai/blog/qwen-inference-throughput-rtx-pro-6000">Enverge 的 RTX PRO 6000 工作站版压测</a>在 16 并发、启用多 Token 预测时测得 1.81 次/秒，约 4,500 输入、800 输出。合成负载，单轮测量。实际应使用本公司的工具和上下文复测。</li>
+<li>工作站整机暂估 12 万元。<a href="https://ztb.ntu.edu.cn/jjjg/7924.chtml">南通大学 2025 年 12 月整机成交 82,277 元</a>，<a href="https://bidding.szu.edu.cn/info/1023/350209.htm">深圳大学 2026 年 4 月工作站版单卡拟成交 91,800 元</a>，<a href="https://ai.whut.edu.cn/tzgg/xzgz/202612/t20261207_1436168.shtml">武汉理工大学 2026 年 12 月服务器版单卡成交 183,000 元</a>。三者规格和时间不同，仅作参照，定价请用正式询价替换。</li>
+<li>小组试点参考<a href="https://ai.whut.edu.cn/tzgg/xzgz/202606/t20260617_1403635.shtml">武汉理工大学 DGX Spark 的整机成交价</a>，每台 34,000 元。<a href="https://forums.developer.nvidia.com/t/benchmark-report-qwen3-6-35b-a3b-nvfp4-on-nvidia-dgx-spark-jetson-thor-blackwell-6000-pro/371810">NVIDIA 开发者论坛的社区压测</a>使用 Qwen3.6-35B-A3B NVFP4，8,000 输入、1,000 输出，16 次请求共 93.22 秒。两种机器的请求长度、并发和量化不同，不能直接对比性价比。</li>
+<li>员工规模、使用强度、实施人工、电价、整机平均功耗、机房能耗、维护比例和容量折扣均属可调预算假设。设备选择会替换单机价格、功率和吞吐。首年合计含设备采购和实施。费用按预算口径汇总，未单独估算增值税抵扣。</li>
+</ol></details></footer>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const fields={
+ common:[['users','分配管家的员工',1000,'人',1,1000000,1],['active','工作日活跃率',20,'%',0,100],['price','整机采购单价',120000,'元',0,10000000]],
+ usage:[['gap','巡检间隔',15,'分',1,1440],['hit','需模型处理的比例',10,'%',0,100],['cycles','每次触发调用',1,'次',0,1000],['jobs','每名活跃员工每天',5,'件',0,1000],['calls','每件事调用',3,'次',0,1000],['days','月均工作日',22,'天',0,30.41],['hours','每日集中处理时长',8,'小时',0.1,24]],
+ capacity:[['peak','前台高峰倍数',3,'倍',1,100],['rps','每台实测吞吐',1.81,'次/秒',0.001,100000],['factor','吞吐量规划比例',50,'%',0.01,100]],
+ power:[['watts','单机平均功率',350,'W',0,99999],['pue','机房 PUE',1.3,'倍',1,5],['priceKwh','综合电价',0.9,'元/度',0,100],['service','年维护占采购额',3,'%',0,100]],
+ labor:[['personDays','首次实施',20,'人日',0,100000],['rateDay','实施单价',1500,'元/日',0,100000],['opsHours','每月运维工时',12,'小时',0,100000],['rateHour','运维单价',200,'元/时',0,50000],['storage','存储与备份',500,'元/月',0,100000000]],
+ extras:[['oneOff','其他首次投入',0,'元',0,100000000],['other','其他持续费用',0,'元/月',0,100000000]]
+}
+const flat=Object.values(fields).flat()
+const base=Object.fromEntries(flat.map(([id,,val])=>[id,val]))
+const configs={
+ pro:{name:'RTX PRO 6000',price:120000,watts:350,rps:1.81,hint:'整机预算价，请按询价调整。使用已有设备时可填 0，并单独计入维护。',bench:'每次约 4,500 输入、800 输出，16 并发，FP8。单机采用 Enverge 测试值。'},
+ spark:{name:'DGX Spark',price:34000,watts:100,rps:0.17164,hint:'单价取自 2026 年 6 月公开成交。统一内存为 128 GB，功耗按试点估算。',bench:'每次 8,000 输入、1,000 输出，NVFP4。16 个合成请求共用 93.22 秒。'}
+}
+const presets={trial:{hardware:'spark',users:50,personDays:5,opsHours:4,storage:200},base:{},busy:{active:100},reuse:{price:0}}
+for(const [group,items] of Object.entries(fields)){
+ $(group).innerHTML=items.map(([id,label,val,unit,min,max,step])=>'<label class="field" for="'+id+'"><span>'+label+'</span><span class="wrap"><input type="number" id="'+id+'" aria-label="'+label+'（'+unit+'）" min="'+min+'" max="'+max+'" step="'+(step||'any')+'" value="'+val+'" required><i>'+unit+'</i></span></label>').join('')
+}
+const num=(x,k=0)=>x.toLocaleString('zh-CN',{maximumFractionDigits:k,minimumFractionDigits:k})
+const cash=(x,k=0)=>'¥'+num(x,k)
+const wan=x=>x>=10000?num(x/10000,2)+' 万':num(x)
+const metric=x=>x>=1000000?'¥'+wan(x):cash(x)
+const pct=x=>num(x*100,1)+'%'
+const label=(id,v)=>$(id).textContent=v
+let selected
+function loadPreset(key){
+ selected=key
+ const preset=presets[key],mode=preset.hardware||'pro'
+ const z={...base,...configs[mode],...preset}
+ $('hardware').value=mode
+ for (const [id] of flat) $(id).value=z[id]
+ $('backup').checked=false
+ render()
+}
+function engine(a){
+ const polls=a.users/a.gap
+ const bg=polls*a.hit/100*a.cycles
+ const dau=a.users*a.active/100
+ const fgDay=dau*a.jobs*a.calls
+ const fg=a.days>0?fgDay/(60*a.hours)*a.peak:0
+ const peak=bg+fg, unit=a.rps*60*a.factor/100
+ const machines=Math.max(1,Math.ceil(peak/unit-1e-10))
+ const bgMonth=bg*60*24*365/12, fgMonth=fgDay*a.days
+ const cost=(spare,price=a.price)=>{
+  const count=machines+spare, equipment=price*count,build=a.personDays*a.rateDay, initial=equipment+build+a.oneOff
+  const energy=count*a.watts/1000*24*365*a.priceKwh*a.pue
+  const maintenance=equipment*a.service/100
+  const ops=a.opsHours*a.rateHour
+  const recurring=energy+maintenance+(ops+a.storage+a.other)*12
+  const total=initial+3*recurring
+  return {count,equipment,build,initial,energy,maintenance,ops,recurring,total,monthly:total/36,pp:total/36/a.users}
+ }
+ return {polls,bg,dau,fgDay,fg,peak,unit,machines,bgMonth,fgMonth,cost}
+}
+function render(){
+ const cfg=configs[$('hardware').value]
+ label('pricehint',cfg.hint);label('bench',cfg.bench+' 若上下文或工具链变化，请以实测替换。')
+ for(const b of document.querySelectorAll('[data-mode]'))b.setAttribute('aria-pressed',String(b.dataset.mode===selected))
+ const bad=flat.find(([id])=>!$(id).validity.valid)
+ const error=bad?'请填写有效的“'+bad[1]+'”数值，范围 '+bad[4]+' 至 '+bad[5]+'。暂时保留上次结果。':''
+ label('bad',error);$('report').classList.toggle('stale',!!error);$('print').disabled=!!error
+ if(bad)return
+ const a=Object.fromEntries(flat.map(([id])=>[id,$(id).valueAsNumber]))
+ const {polls,bg,dau,fgDay,fg,peak,unit,machines,bgMonth,fgMonth,cost}=engine(a)
+ const spare=+$('backup').checked,s=cost(spare)
+ label('title',cfg.name+' · '+num(machines)+' 台工作机'+(spare?' + 1 台备用':''))
+ label('tco','¥'+wan(s.total));label('permo',metric(s.monthly));label('peruser',s.pp>=1e5?metric(s.pp):cash(s.pp,2))
+ label('init','初始投入 ¥'+wan(s.initial));label('recurring','其中运行费 '+metric(s.recurring/12));label('denominator','按 '+num(a.users)+' 人分摊')
+ label('activecost',dau>0?'按日均活跃 '+num(dau,dau%1?1:0)+' 人分摊，每人每月 '+cash(s.monthly/dau,2)+'。初始投入已计入三年总额。':'无活跃员工时仅计算全员摊销，后台仍按分配人数巡检。')
+ const rows=[
+ ['整机采购',s.equipment,'#126858',num(s.count)+' 台 × '+cash(a.price)],
+ ['部署联调',s.build,'#53a78e',a.personDays+' 人日 × '+cash(a.rateDay)],
+ ['其他首次投入',a.oneOff,'#6d647a','按项目一次计入'],
+ ['运维人工',36*s.ops,'#305c7c',cash(s.ops)+'/月 × 36'],
+ ['存储备份',36*a.storage,'#84a9bf',cash(a.storage)+'/月 × 36'],
+ ['电力与制冷',3*s.energy,'#ce713c',cash(s.energy/12,2)+'/月 × 36'],
+ ['硬件维护',3*s.maintenance,'#c69947',a.service+'% 设备款/年 × 3'],
+ ['其他持续费用',36*a.other,'#716098',cash(a.other)+'/月 × 36']
+ ].filter((r,i)=>r[1]||![2,7].includes(i))
+ $('stack').innerHTML=rows.map(([,n,color])=>'<i style="background:'+color+';width:'+(s.total?n/s.total*100:0)+'%"></i>').join('')
+ $('items').innerHTML=rows.map(([name,n,color,why])=>'<div class="costRow"><span><i style="background:'+color+'"></i>'+name+'</span><small>'+why+'</small><b title="'+cash(n,2)+'">'+metric(n)+'</b><em>'+(s.total?pct(n/s.total):'—')+'</em></div>').join('')
+ $('totals').innerHTML=[['首年含初始投入',s.initial+s.recurring],['第二年',s.recurring],['第三年',s.recurring]].map(([name,n])=>'<span>'+name+'<b>'+metric(n)+'</b></span>').join('')
+ label('bg',num(bgMonth)+' 次');label('fg',num(fgMonth)+' 次')
+ label('units','按单机实测的 '+a.factor+'% 规划')
+ label('calcinfo','后台 '+num(bg,2)+' 次/分，员工任务高峰 '+num(fg,2)+' 次/分。每月合计约 '+num(bgMonth+fgMonth)+' 次模型调用。')
+ const ratio=peak/(unit*machines)
+ $('bar').style.width=100*ratio+'%';$('bar').style.background=ratio>.85?'#b95b2e':'#168370'
+ label('demand','需求 '+num(peak,2)+' 次/分');label('limit','规划容量 '+num(unit*machines,2)+' 次/分')
+ const threshold=a.days*a.jobs*a.calls>0?(machines*unit-bg)*60*a.hours/(a.users*a.jobs*a.calls*a.peak):Infinity
+ const headroom=threshold<1?'其他条件不变，活跃率超过约 '+pct(threshold)+' 就需再加一台工作机。':''
+ label('scale','高峰约用掉规划容量的 '+pct(ratio)+'。'+headroom+' 假定后台均匀错峰、请求可分发。请用企业真实业务压测延迟和并发。')
+ $('math').innerHTML=[
+ '后台每分钟约 '+num(polls,2)+' 次检查 × '+a.hit+'% 触发比例 × '+a.cycles+' 次调用。',
+ '员工高峰按 '+num(fgDay,1)+' 次/工作日 ÷ '+a.hours+' 小时 ÷ 60 分钟 × '+a.peak+' 倍计算。每月按 '+a.days+' 个工作日，后台按 365 天全年运行。',
+ '单机规划容量为 '+a.rps+' 次/秒 × 60 × '+a.factor+'% ≈ '+num(unit,2)+' 次/分。总需求除以该值，向上取整，至少 1 台。备用机另加。',
+ '年电费为 '+num(s.count)+' 台 × '+a.watts+' W ÷ 1,000 × 8,760 小时 × '+a.pue+' PUE × '+a.priceKwh+' 元/度。',
+ '三年合计为首次投入 '+cash(s.initial,2)+' 加上每年 '+cash(s.recurring,2)+' 的运行费用，共计 '+cash(s.total,2)+'。表内各项独立四舍五入。'
+ ].map(t=>'<p>'+t+'</p>').join('')
+ $('compare').innerHTML=[0,1].map(k=>{const t=cost(k);return '<tr class="'+(k===spare?'active':'')+'"><td>'+num(machines)+' 台'+(k?' + 1 备':'工作机')+'</td><td>'+wan(t.initial)+'</td><td>'+metric(t.recurring/12)+'</td><td>'+wan(t.total)+'</td><td>'+cash(t.pp,2)+'</td></tr>'}).join('')
+ label('extra','增加一台备用机，三年多支出 ¥'+wan(cost(1).total-cost(0).total)+'。')
+ const limits=$('hardware').value==='pro'?[100000,200000]:[30000,45000]
+ label('risk',a.price===0?'复用设备按零新增采购计算，未计机会成本、已有设备折旧或扩容支出。若无足够空闲算力，请切换到采购方案。':'按整机单价 '+(limits[0]/10000)+' 万至 '+(limits[1]/10000)+' 万元测算，当前配置三年共需 '+num(cost(spare,limits[0]).total/10000,2)+' 至 '+num(cost(spare,limits[1]).total/10000,2)+' 万元。区间为敏感性假设。')
+}
+for (const [id] of flat) $(id).addEventListener('input',()=>{selected='custom';render()})
+$('hardware').onchange=()=>{selected='custom';for(const id of ['price','watts','rps'])$(id).value=configs[$('hardware').value][id];render()}
+$('backup').onchange=render
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>loadPreset(b.dataset.mode))
+$('reset').onclick=()=>loadPreset('base')
+$('print').onclick=()=>window.print()
+let collapsed=[]
+window.onbeforeprint=()=>{collapsed=Array.from(document.querySelectorAll('details:not([open])'));collapsed.forEach(d=>d.open=true)}
+window.onafterprint=()=>collapsed.forEach(d=>d.open=false)
+for (const a of document.links){a.target='_blank';a.rel='noreferrer noopener'}
+loadPreset('base')
+</script></body></html>

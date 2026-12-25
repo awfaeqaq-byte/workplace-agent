@@ -1,0 +1,27 @@
+export const sources={
+  auto:'自动选择资料',general:'仅对话',sales:'客户跟进',meeting:'交期评审',pricing:'运价核算',
+  market:'经营分析',oa:'账期协作',supply:'库存核验',bid:'投标跟踪',policy:'政策复核',discovery:'商机发现',
+} as const
+export type Source=keyof typeof sources
+export type Desk=Exclude<Source,'auto'>
+export type Ref={id:string;title:string;quote:string}
+export type Step={title:string;detail:string}
+export type Engine={state:'cold'|'starting'|'ready'|'generating'|'error'|'missing';model:string;detail:string}
+export type Artifact='mail'|'document'|'answer'
+export type EditedText={key:string;content:string}
+export type Turn={
+  key:string; text:string; output:string; desk:Desk; kind:Artifact; title:string;
+  refs:Ref[];steps:Step[];elapsed:number;model:string;created:string
+  proposal?:{generation:string;rev:number;replaces:boolean}
+  saved?:{version:number;content:string}
+  workspace?:string
+}
+export type Thread={id:string;rev:number;turns:Turn[];expired?:boolean}
+export type ChatView=Thread&{engine:Engine}
+export type ChatEvent=
+ | {type:'step';step:Step}
+ | {type:'refs';desk:Desk;refs:Ref[]}
+ | {type:'start';kind:Artifact;title:string}
+ | {type:'token';text:string}
+ | {type:'done';view:ChatView}
+ | {type:'failure';message:string;expired:boolean}

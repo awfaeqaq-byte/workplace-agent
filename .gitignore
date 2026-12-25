@@ -1,0 +1,17 @@
+node_modules/
+dist/
+release/
+.runtime/
+.local/
+.private/
+.cache/
+.logs/
+artifacts/
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+*.log
+coverage/
+test-results/
+Thumbs.db
