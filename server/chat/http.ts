@@ -4,10 +4,12 @@ import {z} from 'zod'
 import {sources,type ChatView,type ChatEvent,type Source} from '../../shared/chat.ts'
 import {fail,type Context} from '../store.ts'
 import {sensitive} from './content.ts'
-import {checkStamp,readThread,storeThread,saveIntoThread,type ThreadData} from './history.ts'
+import {checkPins,checkStamp,readThread,storeThread,saveIntoThread,type ThreadData} from './history.ts'
 import {closeEngine,engineStatus,warm} from './engine.ts'
 import {respond} from './assistant.ts'
+import {localBrowserMode} from '../agent/sandbox.ts'
 import {registerWorkspaces} from '../agent/http.ts'
+import {recordCompanionTurn} from '../companion/chat.ts'
 import {respondComputer} from '../agent/loop.ts'
 
 const stamp=z.strictObject({id:z.uuid(),rev:z.number().int().positive()})
@@ -39,10 +41,10 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
   })
   async function session(req:FastifyRequest){
     const s=await auth(req)
-    if(s.actor!=='director'&&s.actor!=='lin')fail(404)
+    if(!s.device&&s.actor!=='director'&&s.actor!=='lin')fail(404)
     return s
   }
-  const workspaces=registerWorkspaces(app,session)
+  const workspaces=registerWorkspaces(app,localBrowserMode?auth:session,pool)
   async function exclusive<T>(s:Context,fn:(signal:AbortSignal)=>Promise<T>){
     const key=s.tenant+':'+s.actor
     if(active.has(key))fail(409,'这一轮还在进行，请等它结束或先停止。')
@@ -71,10 +73,15 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
   app.post('/v1/chat/send',async (req,reply)=>{
     const s=await session(req)
     const input=message.parse(req.body)
+    if(s.device&&!input.computer){
+      if(input.source!=='auto'&&input.source!=='general')fail(404)
+      input.source='general'
+    }
     if(input.computer&&(input.edited||input.source!=='auto'||req.headers['x-session-revision']!==String(s.rev)))fail(409,'电脑工作区的身份或资料来源有变化，请重试。')
     await exclusive(s,async signal=>{
       const thread=await readThread(pool,s)
       checkStamp(thread,input)
+      if(input.computer&&thread.pins.companion)fail(409,'这段对话引用了本人记忆。请新开对话后再使用电脑。')
       if(!!input.expired!==!!thread.expired)fail(409,'业务资料刚刚更新，请核对后重试。')
       if(reply.raw.destroyed||signal.aborted)return
       reply.hijack()
@@ -93,6 +100,9 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
         const result=input.computer?
           await respondComputer(pool,s,thread,input.text,workspaces.ensure(s,input.computer.id),emit,cancel):
           await respond(pool,s,thread,input,emit,cancel)
+        const last=result.turns.at(-1)
+        if(!input.computer&&last&&!cancel.aborted)await recordCompanionTurn(pool,s,last).catch(()=>{})
+        await checkPins(pool,s,result.pins)
         emit({type:'done',view:view(result)})
       }catch(error){
         if(!cancel.aborted)emit(failure(error))

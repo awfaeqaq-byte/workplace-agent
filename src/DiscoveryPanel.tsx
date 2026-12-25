@@ -1,0 +1,48 @@
+import {ChevronDown, ScanLine} from 'lucide-react'
+import type {Discovery} from '../shared/discovery.ts'
+import {CrmPanel} from './ResearchCrm.tsx'
+import './discovery.css'
+
+const number=(v:number)=>v.toLocaleString('zh-CN',{maximumFractionDigits:2})
+const tag={urgent:'优先核查',review:'建议复核',quiet:'继续观察'}
+
+export function DiscoveryPanel({data,hideSummary=false}:{data:Discovery;hideSummary?:boolean}){
+  const econ=data.economics
+  const rows=data.signals.filter(s=>s.state!=='missing').slice(0,3)
+  const amount=(n:number)=>number(n)+econ!.currency
+  return <section className={'nx-find nx-find-'+data.priority} aria-label="主动发现">
+    <header><span><ScanLine aria-hidden size={17}/>主动发现</span><strong>{tag[data.priority]}</strong></header>
+    {!hideSummary&&<p className="nx-find-summary">{data.summary}</p>}
+    {data.crm&&<CrmPanel crm={data.crm}/>}
+    {!!rows.length&&<div className="nx-find-values">
+      {rows.map((s,i)=><div key={i} data-state={s.state}>
+        <small>{s.group&&s.group+' · '}{s.field}</small>
+        <span><span>{number(s.baseline)}{s.unit}</span> → <b>{number(s.value)}{s.unit}</b></span>
+        <small>{s.state==='recovered'?'先前参照 → 最新值':(s.basis==='rows'?'前 '+s.count+' 条':'前 '+s.count+' 批')+'中位数 → 最新值'}</small>
+      </div>)}
+    </div>}
+    {econ&&<div className="nx-find-cost">
+      <strong>{econ.group&&econ.group+' · '}换新试算</strong>
+      {!!(econ.netInvestment!=null||econ.monthlySavings!=null)&&<div className="nx-find-math">
+        {econ.netInvestment!=null&&<span>净投入 <b>{amount(econ.netInvestment)}</b></span>}
+        {econ.monthlySavings!=null&&<span>月净节省 <b>{amount(econ.monthlySavings)}</b></span>}
+        {econ.paybackMonths!=null&&<span>静态回本 <b>{number(econ.paybackMonths)} 个月</b></span>}
+      </div>}
+      {!data.summary.endsWith(econ.conclusion)&&<p>{econ.conclusion}</p>}
+      {!!econ.missing.length&&<p className="nx-find-missing">待补充　{econ.missing.join('、')}</p>}
+      {!!econ.workings.length&&<details><summary>查看金额来源与计算过程 <ChevronDown size={14}/></summary>
+        <ul>{econ.workings.map((s,i)=><li key={i}>{s}</li>)}</ul>
+      </details>}
+    </div>}
+    <div className="nx-find-actions">
+      <strong>下一步</strong>{data.next.map((s,i)=><p key={i}>{s}</p>)}
+    </div>
+    <details>
+      <summary>查看依据与反证 <ChevronDown size={14}/></summary>
+      <ul>{data.evidence.map((s,i)=><li key={i}>{s}</li>)}</ul>
+      {data.counter.map((s,i)=><p key={i}>{s}</p>)}
+      {!data.crm&&<p className="nx-find-note">按输入顺序比较同对象、同单位最近 3 至 10 个历史数值。筛查幅度取中位数的 8% 与 4.45 倍中位绝对偏差中较大值。百分比指标将 8% 换成 1.5%，至少相差 0.5 个百分点。连续三次同向变化时只检查幅度。该方法用于筛查，不能证明因果关系。</p>}
+    </details>
+    {data.search&&<p className="nx-find-topic">建议公开检索词　<strong>{data.search}</strong></p>}
+  </section>
+}

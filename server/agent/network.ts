@@ -27,31 +27,56 @@ export function publicAddress(raw:string){
     isIP(u.hostname)&&!publicIp(u.hostname)||u.hostname.includes(':')||sensitive(decode(raw)))throw Error(addressError)
   // Apply to both the initial URL and each resolved Location header, including
   // same-origin subresource redirects followed by fetchOnce without Playwright.
-  if(/(?:^|[/?&=_-])(?:log(?:in|out)|sign(?:in|out)|delete|unsubscribe|checkout|purchase|oauth|authorize|sendmail|payment|transfer|confirmorder)(?:[/?&=_.-]|$)/i.test(decode(u.pathname+u.search)))
+  if(/(?:^|[/?&=_.-])(?:log-?(?:in|out)|sign-?(?:in|out|up)|delete|unsubscribe|checkout|purchase|oauth|authorize|sendmail|payment|transfer|confirmorder)(?:[/?&=_.-]|$)/i.test(decode(u.pathname+u.search)))
     throw Error('未开放账户和交易操作。')
   return u.href
 }
 function decode(s:string){try{return decodeURIComponent(s)}catch{return s}}
 
-export async function resolvePublic(hostname:string){
+export function readOnlyAddress(raw:string){
+  return new URL(publicAddress(raw))
+}
+
+export async function resolvePublicAddresses(hostname:string){
   if(isIP(hostname)){
-    if(publicIp(hostname))return hostname
+    if(publicIp(hostname))return [hostname]
     throw Error(addressError)
   }
   const answers=await lookup(hostname,{family:4,all:true,verbatim:true})
   if(!answers.length||answers.some(a=>!publicIp(a.address)))throw Error(addressError)
-  return answers[0].address
+  return [...new Set(answers.map(a=>a.address))]
+}
+export async function resolvePublic(hostname:string){
+  return (await resolvePublicAddresses(hostname))[0]
 }
 
 // The OS resolver cannot be cancelled. Stop this request's wait immediately
 // on takeover/timeout without cancelling a lookup shared by other resources.
-function awaitAddress(pending:Promise<string>,signal:AbortSignal){
+function awaitAddress(pending:Promise<string[]>,signal:AbortSignal){
   signal.throwIfAborted()
-  return new Promise<string>((resolve,reject)=>{
+  return new Promise<string[]>((resolve,reject)=>{
     const abort=()=>reject(signal.reason)
     signal.addEventListener('abort',abort,{once:true})
     pending.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort))
   })
+}
+
+// Keep a single DNS snapshot for both attempts. If one CDN endpoint cannot
+// be reached, allow one other validated IP within the same total budget.
+export async function withPublicAddress<T>(resolved:string|string[],signal:AbortSignal,
+  request:(ip:string,attempt:AbortSignal)=>Promise<T>){
+  signal.throwIfAborted()
+  const addresses=typeof resolved==='string'?[resolved]:resolved
+  if(!addresses.length||!addresses.every(publicIp))throw Error(addressError)
+  if(addresses.length===1)return request(addresses[0],signal)
+  const first=AbortSignal.any([signal,AbortSignal.timeout(4200)])
+  try{return await request(addresses[0],first)}
+  catch(err){
+    signal.throwIfAborted()
+    const code=(err as NodeJS.ErrnoException)?.code||''
+    if(!first.aborted&&!['ETIMEDOUT','ECONNRESET','EHOSTUNREACH','ENETUNREACH','ECONNREFUSED'].includes(code))throw err
+    return request(addresses[1],signal)
+  }
 }
 
 type Result={status:number;headers:Record<string,string>;body:Buffer}
@@ -59,7 +84,7 @@ const subset=['content-type','content-language','content-security-policy','refer
   'access-control-allow-origin','access-control-allow-methods','cross-origin-resource-policy','cross-origin-opener-policy',
   'permissions-policy','x-frame-options','content-disposition','location']
 const redirect=(s:number)=>[301,302,303,307,308].includes(s)
-async function fetchOnce(url:URL,ip:string,method:string,accept:string,signal:AbortSignal,consume:(n:number)=>void){
+export async function fetchOnce(url:URL,ip:string,method:string,accept:string,signal:AbortSignal,consume?:(n:number)=>void){
   signal.throwIfAborted()
   const request=url.protocol==='https:'?https:http
   // Only the public IP validated here can receive this exact GET. Neither a
@@ -95,7 +120,7 @@ async function fetchOnce(url:URL,ip:string,method:string,accept:string,signal:Ab
     let n=0
     for await(const part of stream){
       signal.throwIfAborted()
-      consume(part.length)
+      consume?.(part.length)
       n+=part.length
       if(n>max)throw Error('单个资源超过 8 MB。')
       parts.push(part)
@@ -113,9 +138,14 @@ function downloadName(url:URL,header='',mime=''){
   if(/text\/csv/.test(mime))return 'download.csv'
   return ''
 }
-type Hooks={download:(name:string,bytes:Buffer)=>Promise<void>;status:(s:string)=>void;operationSignal?:()=>AbortSignal|undefined}
+type Hooks={
+  download:(name:string,bytes:Buffer)=>Promise<void>
+  status:(s:string)=>void
+  taskOrigin?:()=>string|undefined
+  operationSignal?:()=>AbortSignal|undefined
+}
 export async function connectNetwork(context:BrowserContext,hooks:Hooks,signal:AbortSignal){
-  const resolutions=new Map<string,Promise<string>>()
+  const resolutions=new Map<string,Promise<string[]>>()
   let current=0,started=Date.now(),requests=0,bytes=0
   const consume=(size:number)=>{
     // Account across concurrent responses before retaining their next chunk.
@@ -143,35 +173,50 @@ export async function connectNetwork(context:BrowserContext,hooks:Hooks,signal:A
     }
     current++
     try{
-      const url=new URL(publicAddress(req.url()))
+      const scope=hooks.taskOrigin?.()
+      const check=(url:URL)=>{
+        if(hooks.taskOrigin?.()!==scope||scope&&url.origin!==scope)throw Error('访问地址超出本轮任务的授权站点。')
+        return url
+      }
+      const url=check(readOnlyAddress(req.url()))
       const timeout=AbortSignal.any([owner,AbortSignal.timeout(navigation?15500:8200)])
       const host=url.hostname
       let target=resolutions.get(host)
       if(!target){
-        target=resolvePublic(host)
+        target=resolvePublicAddresses(host)
         resolutions.set(host,target)
-        target.catch(()=>resolutions.delete(host))
+        target.catch(()=>{if(resolutions.get(host)===target)resolutions.delete(host)})
       }
-      const ip=await awaitAddress(target,timeout)
+      const addresses=await awaitAddress(target,timeout)
       const accept=req.headers().accept||'*/*'
-      let res:Result=await fetchOnce(url,ip,req.method(),accept,timeout,consume)
+      const read=(address:URL)=>withPublicAddress(addresses,timeout,async(ip,attempt)=>{
+        if(ip!==addresses[0]&&++requests>480)throw Error('本分钟页面资源较多，请稍后再试。')
+        const data=await fetchOnce(check(address),ip,req.method(),accept,attempt,consume)
+        attempt.throwIfAborted()
+        // Subsequent page resources should prefer the reachable endpoint.
+        if(ip!==addresses[0]&&resolutions.get(host)===target)
+          resolutions.set(host,Promise.resolve([ip,...addresses.filter(x=>x!==ip)]))
+        return data
+      })
+      let res:Result=await read(url)
       timeout.throwIfAborted()
       // Playwright routes only the first leg of a 30x response. The browser
-      // has no direct NIC. Re-enter interception on a fresh navigation so the
+      // must re-enter interception on a fresh navigation so the
       // destination keeps its own origin, TLS checks, history and address bar.
       if(redirect(res.status)&&navigation){
-        const dest=res.headers.location.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;')
+        const dest=check(readOnlyAddress(res.headers.location)).href.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;')
         return await route.fulfill({status:200,contentType:'text/html; charset=utf-8',
           body:'<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url='+dest+'"><title>正在跳转</title>'})
       }
       for(let hop=0;redirect(res.status);hop++){
         if(hop>=4)throw Error('资源重定向次数过多。')
         if(++requests>480)throw Error('本分钟页面资源较多，请稍后再试。')
-        const next=new URL(res.headers.location)
+        const next=check(readOnlyAddress(res.headers.location))
         if(next.origin!==url.origin)throw Error('不在原站点提供脚本。')
-        res=await fetchOnce(next,ip,req.method(),accept,timeout,consume)
+        res=await read(next)
         timeout.throwIfAborted()
       }
+      check(url)
       const disposition=res.headers['content-disposition']||''
       const mime=res.headers['content-type']||''
       if(navigation&&req.method()==='GET'&&res.status===200&&(/attachment/i.test(disposition)||/^(application\/(?:pdf|zip|octet-stream|vnd\.|msword)|text\/csv)/i.test(mime))){

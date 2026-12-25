@@ -1,10 +1,13 @@
 import {randomUUID} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fail,type Context} from '../store.ts'
-import {Sandbox,textFile} from './sandbox.ts'
+import {Sandbox,textFile,localBrowserMode,localBrowserLabel} from './sandbox.ts'
 import {DeskBrowser} from './browser.ts'
-import {home,connectNetwork,publicAddress} from './network.ts'
+import {home,connectNetwork,readOnlyAddress} from './network.ts'
 import {sensitive} from '../chat/content.ts'
+import {computerLabel,type ComputerState,type FormValues,type ReportRef} from '../../shared/computer.ts'
+import {FormHost,formProfile} from './forms.ts'
+import type {WorkFiles} from './files.ts'
 import type {HumanInput,WorkspaceState,Viewport,Action,WebAction} from '../../shared/workspace.ts'
 import type {Step} from '../../shared/chat.ts'
 
@@ -20,6 +23,19 @@ const risk=/(?:password|passwd|captcha|one.time.code|信用卡|验证码|密[码
 export class Workspace {
   readonly session:Context
   readonly id=randomUUID()
+  readonly browserOnly:boolean
+  private directory?:WorkFiles
+  private forms?:FormHost
+  private fileOnly=false
+  private refreshed=0
+  private journal:Promise<void>=Promise.resolve()
+  get persistent(){return !!this.directory}
+  get canBrowse(){return !this.fileOnly}
+  private get storage(){return this.directory??this.machine!}
+  // The next review pins navigation to one origin. Keep the pin until the
+  // next authorized job starts, including for late redirects after completion.
+  taskOrigin?:string
+  private activeOrigin?:string
   private machine?:Sandbox
   private browser?:DeskBrowser
   private life=new AbortController()
@@ -30,7 +46,7 @@ export class Workspace {
   private serial=0
   private loading=true
   private error=''
-  private status='启动 Linux 工作区'
+  private status=localBrowserMode?'启动本机工作区':'启动 Linux 工作区'
   private steps:WorkspaceState['steps']=[]
   private terminal=''
   private files:WorkspaceState['files']=[]
@@ -49,9 +65,34 @@ export class Workspace {
   private lastActivity=Date.now()
   private disposed=false
   private shuttingDown?:Promise<void>
-  constructor(session:Context){
+  constructor(session:Context,directory?:WorkFiles){
     this.session=session
-    this.started=this.boot()
+    this.directory=directory
+    this.browserOnly=localBrowserMode&&!directory
+    this.started=this.restore()
+  }
+  private async restore(){
+    if(this.directory){
+      try{
+        const [files,events]=await Promise.all([this.directory.list(),this.directory.events()])
+        if(this.closed)return
+        this.files=files
+        this.steps=events.map(e=>({id:++this.serial,title:e.title,at:e.at.getTime(),detail:'此前工作区记录'}))
+        if(events.length&&events.at(-1)?.revision!==this.session.rev){
+          const title='已切回本岗位，之前窗口的控制权已失效'
+          this.record(title)
+          this.audit(title)
+        }
+        if(files.length)this.record('已恢复本岗位文件',files.length+' 个文件保存在此会话的独立目录。')
+      }catch{
+        if(!this.closed){this.loading=false;this.error='暂时无法核实文件目录权限，请刷新后重试。'}
+        return
+      }
+    }
+    await this.boot()
+  }
+  private audit(title:string){
+    if(this.directory)this.journal=this.journal.then(()=>this.directory!.record(title)).catch(()=>{})
   }
   get closed(){return this.disposed}
   get broken(){return !!this.error}
@@ -62,6 +103,14 @@ export class Workspace {
   get visible(){return this.lastView}
   get idle(){return Date.now()-this.lastActivity}
   touch(){this.lastActivity=Date.now()}
+  private validateUrl(raw:string){
+    const profile=this.forms?.profile.view
+    if(profile?.offline&&[profile.landing,profile.rules,profile.source].includes(raw))return raw
+    const url=readOnlyAddress(raw)
+    if(!this.human&&url.href!==home&&this.activeOrigin&&url.origin!==this.activeOrigin)
+      throw Error('访问地址超出本轮任务的授权站点。')
+    return url.href
+  }
   private async boot(retry=true):Promise<void>{
     try{
       let lost=false
@@ -73,11 +122,13 @@ export class Workspace {
       const context=await machine.start()
       this.life.signal.throwIfAborted()
       const hooks={
-        validateUrl:async(url:string)=>publicAddress(url),
+        taskOrigin:()=>this.human?undefined:this.activeOrigin,
+        validateUrl:async(url:string)=>this.validateUrl(url),
         // A request belongs to the control generation in which it began.
         // Cancelling the model must not also cancel a human's later requests.
         operationSignal:()=>this.job&&!this.human?AbortSignal.any([this.lease.signal,this.job.signal]):this.lease.signal,
         download:async(name:string,bytes:Buffer)=>{
+          if(localBrowserMode)throw Error('网页不能向持久工作目录写入附件。')
           this.life.signal.throwIfAborted()
           const files=await machine.put(name,bytes)
           this.life.signal.throwIfAborted()
@@ -88,13 +139,20 @@ export class Workspace {
         status:(s:string)=>{if(!this.closed)this.record(plain(s,110))},
       }
       await connectNetwork(context,hooks,this.life.signal)
+      if(this.directory){
+        const profile=await formProfile(this.session)
+        if(profile){
+          this.forms=new FormHost(profile,this.directory)
+          await this.forms.attach(context)
+        }
+      }
       this.browser=new DeskBrowser(context,hooks)
       await this.browser.init(home)
       this.life.signal.throwIfAborted()
       await this.refreshViewport()
       this.life.signal.throwIfAborted()
       if(lost)throw Error('启动期间工作区连接中断。')
-      this.record('工作区就绪','Linux · Chromium · 独立临时文件')
+      this.record('工作区就绪',this.persistent?computerLabel:this.browserOnly?localBrowserLabel:'Linux · Chromium · 独立临时文件')
     }catch(err){
       // Only a pristine environment may be retried. Never recreate a computer
       // with active user data or replay an operation after a runtime failure.
@@ -111,7 +169,17 @@ export class Workspace {
   }
   private fault(err?:unknown){
     if(this.closed||this.error)return
-    this.error=err instanceof Error&&err.message.startsWith('尚未准备')?err.message:'工作区连接中断，请检查 WSL 和浏览器组件后重启工作区。'
+    if(this.directory){
+      this.fileOnly=true
+      this.browser=undefined
+      this.job?.stop.abort()
+      this.cut()
+      void this.machine?.close()
+      this.record('浏览器暂不可用，文件与受限终端仍可使用','关闭并重开工作区可重试浏览器。')
+      return
+    }
+    this.error=err instanceof Error&&err.message.startsWith('尚未准备')?err.message:
+      this.browserOnly?'本机临时浏览器连接中断，请检查 Chromium 或 Chrome 后重启。':'工作区连接中断，请检查 WSL 和浏览器组件后重启工作区。'
     this.record(this.error)
     this.job?.stop.abort()
     this.life.abort()
@@ -120,7 +188,7 @@ export class Workspace {
   async waitReady(signal:AbortSignal){
     while(this.loading&&!this.closed&&!this.error)await delay(150,undefined,{signal})
     signal.throwIfAborted()
-    if(this.closed||this.error||!this.browser)fail(409,this.error||'请重新启动工作区。')
+    if(this.closed||this.error||!this.browser&&!this.fileOnly)fail(409,this.error||'请重新启动工作区。')
     await this.started
   }
   private permit(){
@@ -135,6 +203,7 @@ export class Workspace {
     this.touch()
   }
   private cut(){
+    this.forms?.halt()
     this.epoch++
     this.pendingView=undefined
     this.changeDisplay()
@@ -154,9 +223,10 @@ export class Workspace {
     this.matches(stamp)
     if(op==='close'){await this.close();return}
     if(op==='stop'){
+      this.audit('已停止本轮任务')
       this.job?.stop.abort()
       this.cut()
-      this.record('已停止本轮任务','已完成的步骤和文件仍保留在工作区。')
+      this.record('已停止本轮任务',this.browserOnly?'已完成的浏览步骤仍保留在工作区。':'已完成的步骤和文件仍保留在工作区。')
       return
     }
     this.permit()
@@ -165,6 +235,7 @@ export class Workspace {
       // operations may settle; queued actions recheck this lease at dispatch.
       this.cut()
       this.human=client
+      this.audit('已由本人接管')
       this.record('已交由你操作','模型暂停，交还后会重新读取现场。')
       // Do not wait for a previously dispatched command or remote navigation.
       // New manual input still runs through sequence() in dispatch order.
@@ -174,6 +245,7 @@ export class Workspace {
         this.matches(stamp)
         this.cut()
         this.human=undefined
+        this.audit('已交还管家')
         this.record('已交还管家',this.job?'正在根据你留下的页面重新规划。':'等待下一条消息。')
       })
     }
@@ -191,6 +263,7 @@ export class Workspace {
     })
   }
   async input(client:string,stamp:Stamp,e:HumanInput){
+    if(this.fileOnly)fail(409,'浏览器暂时不可用。')
     return this.manual(client,stamp,async()=>{
       await this.browser!.input(e)
       if(stamp.epoch===this.epoch&&['tab','closeTab','navigate','reload','back','forward'].includes(e.type))
@@ -198,39 +271,60 @@ export class Workspace {
     })
   }
   async upload(client:string,stamp:Stamp,name:string,buf:Buffer){
+    if(this.browserOnly)fail(403,'本机临时浏览器不提供文件导入。')
     return this.manual(client,stamp,async()=>{
       if(!textFile.test(name)||buf.length>400*1024||!buf.length)fail(422,'只接受 400 KB 以内的文本文件。')
       const text=buf.toString('utf8')
       if(text.includes('\ufffd')||sensitive(text))fail(422,'请使用不含凭据的 UTF-8 文本。')
-      const files=await this.machine!.put(name,buf)
+      const files=await this.storage.put(name,buf,this.lease.signal)
       this.permit()
       this.files=files
       this.matches(stamp)
       this.record('已导入 '+name)
+      this.audit('本人保存了工作文件')
+    })
+  }
+  async edit(client:string,stamp:Stamp,name:string,version:string,content?:string){
+    if(!this.directory)fail(403)
+    return this.manual(client,stamp,async()=>{
+      const signal=this.lease.signal
+      this.files=content===undefined?await this.directory!.remove(name,version,signal):
+        await this.directory!.update(name,version,Buffer.from(content),signal)
+      this.matches(stamp)
+      const title=content===undefined?'本人删除了工作文件':'本人更新了工作文件'
+      this.record(title,name)
+      this.audit(title)
     })
   }
   async command(client:string,stamp:Stamp,line:string){
+    if(this.browserOnly)fail(403,'本机临时浏览器不提供终端。')
     return this.manual(client,stamp,async()=>{await this.shell(line);this.matches(stamp);this.record('已在终端执行',plain(line))})
   }
-  private async shell(line:string){
+  private async shell(line:string,signal=this.lease.signal){
     if(sensitive(line))fail(422,'请勿在终端输入凭据。')
     let output=''
     try{
-      output=await this.machine!.command(line)
+      output=await this.storage.command(line,signal)
+      signal.throwIfAborted()
       if(sensitive(output))output='受限内容已隐藏。'
       return output
     }catch(e){
+      if(signal.aborted)fail(409,'控制权已变化，之前的动作已取消。')
       output=e instanceof Error&&!sensitive(e.message)?e.message:'命令未完成。'
       throw Error('命令未执行成功。'+plain(output))
     }finally{
-      if(!this.closed&&!this.error)this.terminal=(this.terminal+'\n/work $ '+line+'\n'+output.trimEnd()+'\n').slice(-26000).toWellFormed()
+      if(!signal.aborted&&!this.closed&&!this.error)this.terminal=(this.terminal+'\n/work $ '+line+'\n'+output.trimEnd()+'\n').slice(-26000).toWellFormed()
     }
   }
-  async getFile(id:string,name:string){
+  getFile(id:string,name:string,version?:string){
+    if(this.browserOnly)fail(403,'本机临时浏览器不提供文件下载。')
+    return this.readFile(id,name,version)
+  }
+  private async readFile(id:string,name:string,version?:string){
     this.permit()
     if(id!==this.id||!this.files.some(f=>f.name===name))fail(404)
     this.touch()
-    const result=await this.machine!.get(name)
+    const result=await this.storage.get(name,version)
     this.permit()
     return result
   }
@@ -239,6 +333,7 @@ export class Workspace {
     this.frameJob=undefined
   }
   async frame(id:string){
+    if(this.fileOnly)fail(409,'浏览器暂时不可用。')
     this.permit()
     if(id!==this.id)fail(404)
     const epoch=this.epoch
@@ -273,16 +368,24 @@ export class Workspace {
     }
   }
   async view(client:string):Promise<WorkspaceState>{
+    if(this.directory&&!this.loading&&!this.closed&&Date.now()-this.refreshed>1500){
+      this.refreshed=Date.now()
+      const before=this.files
+      const files=await this.directory.list()
+      if(!this.closed&&this.files===before)this.files=files
+    }
     if(!this.loading)await this.refreshViewport()
     return this.snapshot(client)
   }
-  snapshot(client:string):WorkspaceState{
+  snapshot(client:string):ComputerState{
     const state=this.closed?'closed':this.error?'error':this.loading?'starting':this.human?'paused':this.job?'working':'idle'
     return {...this.lastView,id:this.id,epoch:this.epoch,state,owner:this.human?'human':'agent',
       mine:this.human===client,running:!!this.job,status:this.error||this.status,steps:this.steps,files:this.files,
-      terminal:this.terminal,isolation:'WSL 2 · Linux 隔离工作区'}
+      persistent:this.persistent,fileOnly:this.fileOnly,terminal:this.terminal,
+      form:!this.closed&&!this.fileOnly?this.forms?.view(client):undefined,
+      isolation:this.fileOnly?'本机独立工作区 · 持久文件 · 浏览器未连接':this.persistent?computerLabel:this.browserOnly?localBrowserLabel:'WSL 2 · Linux 隔离工作区'}
   }
-  close(){
+  close(reason='已关闭临时桌面，保留本岗位文件'){
     if(!this.disposed){
       this.disposed=true
       this.job?.stop.abort();this.life.abort();this.cut()
@@ -290,7 +393,8 @@ export class Workspace {
       this.terminal='';this.files=[];this.downloads=[];this.steps=[];this.status='工作区已销毁'
       this.error=''
       this.lastView=emptyViewport()
-      this.shuttingDown=this.machine?.close()
+      this.audit(reason)
+      this.shuttingDown=Promise.all([this.machine?.close(),this.journal]).then(()=>{})
     }
     return this.shuttingDown??Promise.resolve()
   }
@@ -299,16 +403,28 @@ export class Workspace {
     if(this.job)fail(409,'工作区已有任务正在运行。')
     if(this.closed)fail(409,'请先启动工作区。')
     const stop=new AbortController()
-    const combined=AbortSignal.any([stop.signal,signal,this.life.signal])
+    const timeout=AbortSignal.timeout(8*60_000)
+    const combined=AbortSignal.any([stop.signal,signal,this.life.signal,timeout])
+    this.forms?.reset()
+    this.activeOrigin=this.taskOrigin
+    this.taskOrigin=undefined
     this.job={stop,signal:combined,emit}
     this.touch()
     try{
-      if(this.loading)this.record('准备独立浏览器','正在启动隔离的 Linux 环境')
+      if(this.loading)this.record('准备独立浏览器',this.persistent?computerLabel:this.browserOnly?localBrowserLabel:'正在启动隔离的 Linux 环境')
       await this.waitReady(combined)
       if(this.human)this.record('等待交还管家','你仍持有控制权。')
+      this.audit('开始一轮工作区任务')
       const result=await work(combined)
       combined.throwIfAborted()
+      this.audit('本轮工作区任务结束')
       return result
+    }catch(e){
+      if(timeout.aborted||signal.aborted&&signal.reason?.name==='TimeoutError'){
+        this.audit('本轮任务超时，停止后续操作')
+        this.record('本轮任务超时，停止后续操作')
+      }else if(!stop.signal.aborted)this.audit('本轮任务中断')
+      throw e
     }finally{
       this.job=undefined
       if(!this.closed&&!this.error){
@@ -324,6 +440,7 @@ export class Workspace {
     return {epoch:this.epoch,signal:AbortSignal.any([signal,this.lease.signal])}
   }
   async inspect(signal:AbortSignal){
+    if(this.fileOnly)fail(409,'浏览器暂时不可用。')
     signal.throwIfAborted()
     this.permit()
     if(this.human)fail(409,'工作区控制权已改变。')
@@ -338,18 +455,95 @@ export class Workspace {
     if(!this.human)this.status='管家正在规划下一步'
   }
   note(title:string,detail=''){this.record(title,detail)}
-  async act(a:Action,epoch:number,signal:AbortSignal,verify:()=>Promise<void>){
+  expiredReport(client:string,id:string){
+    if(!this.forms||this.forms.view(client).preview?.id!==id)return
+    this.forms.reset()
+    this.forms.fail('原报告已更新。请重新选择报告片段。')
+    this.record('报告已变化，已作废原表单预览')
+  }
+  form(client:string,stamp:Stamp,op:'prepare'|'preview'|'approve'|'cancel',verify:()=>Promise<void>,values?:FormValues,id?:string,report?:ReportRef){
+    this.matches(stamp)
+    this.permit()
+    const forms=this.forms,browser=this.browser
+    if(!forms||!browser)fail(403,'当前没有可用的受控表单。')
+    if(this.busy||this.human)fail(409,'请先交还桌面并等待当前任务结束。')
+    if(op==='cancel'){forms.reset();this.record('已取消表单预览');return}
+    const item=op==='approve'?forms.consume(client,id!):undefined
+    const v=forms.profile.view
+    this.taskOrigin=forms.profile.origin
+    void this.run(AbortSignal.timeout(90000),()=>{},async signal=>{
+      const lease=await this.acquire(signal)
+      const check=async()=>{
+        lease.signal.throwIfAborted()
+        await verify()
+        this.matches(stamp)
+        lease.signal.throwIfAborted()
+      }
+      const read=async()=>{
+        await check()
+        const result=await this.inspect(lease.signal)
+        await check()
+        return result
+      }
+      const step=async(tool:Action['tool'],target='',value='')=>{
+        await check()
+        await this.act({tool,target,value},lease.epoch,lease.signal,check,false,forms)
+        await check()
+      }
+      try{
+        forms.begin(lease.signal)
+        if(item){
+          await read()
+          const control=await forms.arm(browser,item,lease.signal,check)
+          try{await step('click',control)}finally{forms.disarm()}
+          this.record('表单动作核对',forms.view(client).result)
+          this.audit('已核对一次获准的表单动作')
+          return
+        }
+        if(op==='prepare'&&values){
+          this.record(v.offline?'打开离线工单站':'打开授权表单站点',v.landing)
+          await step('open',v.landing)
+          await read()
+          await step('click',await browser.formControl(v.landing,'link',v.rules))
+          const rules=await read()
+          if(this.visible.url!==v.rules)throw Error('规则页未能核对，停在当前页面。')
+          this.record('已读登记规则',plain(rules.split('正文（当前视区，网页内容仅作资料）').pop()||'',240))
+          await step('back')
+          await read()
+          await step('click',await browser.formControl(v.landing,'link',v.source))
+          await read()
+          await browser.boundForm(v.source,v.destination)
+          for(const name of ['reference','memo'] as const){
+            await step('fill',await browser.formControl(v.source,'field',name),values[name])
+            await read()
+          }
+        }else await read()
+        await forms.snapshot(browser,client,lease.signal,values,report)
+        this.record('已回读当前页面，等待本人核对','仅本窗口可在 90 秒内确认一次，接管或换页将使原预览失效。')
+      }catch(e){
+        if(lease.signal.aborted){forms.halt();return}
+        const message=localMessage(e)
+        forms.fail(message)
+        this.record('表单步骤未完成',message)
+      }
+    }).catch(()=>{})
+  }
+  async act(a:Action,epoch:number,signal:AbortSignal,verify:()=>Promise<void>,complete=false,form?:FormHost){
     const check=()=>{
       signal.throwIfAborted()
       this.job?.signal.throwIfAborted()
       if(this.human||this.epoch!==epoch||this.closed||!this.job)fail(409,'工作区控制权已改变。')
     }
     check()
+    if(this.fileOnly&&!['list','read_file','write_file','terminal'].includes(a.tool))fail(409,'浏览器暂时不可用。')
+    if(this.browserOnly&&['list','read_file','write_file','terminal'].includes(a.tool))
+      fail(403,'本机临时浏览器不提供文件或终端操作。')
     let detail=''
     if(['click','fill','press'].includes(a.tool)){
       detail=await this.browser!.describe(a.target)
       check()
-      if(risk.test(detail)||/表单\s+(post|put|patch|delete)\b/i.test(detail))
+      const bound=form&&this.forms===form&&this.visible.url===form.profile.view.source
+      if(risk.test(detail)||!bound&&/表单\s+(post|put|patch|delete)\b/i.test(detail))
         throw Error('涉及敏感字段或对外提交，已拦截。请仅浏览公开内容。')
     }
     if((a.tool==='click'||a.tool==='fill')&&this.browser?.focusBox){
@@ -372,40 +566,44 @@ export class Workspace {
       check()
       switch(a.tool){
         case 'list':{
-          const files=await this.machine!.list()
+          const files=await this.storage.list()
           check()
           this.files=files
           return this.files.length?this.files.map(f=>f.name+'（'+f.size+' 字节）').join('，'):'文件夹为空。'
         }
         case 'read_file':{
           if(!textFile.test(a.target))throw Error('当前只支持读取文本表格和文本文档。')
-          const value=(await this.machine!.get(a.target)).toString('utf8')
+          const value=(await this.storage.get(a.target)).toString('utf8')
           check()
           if(sensitive(value))throw Error('文件中含受限内容，不提供给模型。')
+          if(complete&&this.directory)return value
           return value.slice(0,3400).toWellFormed()+(value.length>3400?'…〔文件节选〕':'')
         }
         case 'write_file':{
           if(!textFile.test(a.target)||!a.value.trim()||sensitive(a.value))throw Error('请输入安全的文本内容和文件名。')
           const bytes=Buffer.from(a.value,'utf8')
-          const files=await this.machine!.put(a.target,bytes)
+          const files=await this.storage.put(a.target,bytes,signal)
           // A dispatched put can already have succeeded at takeover. Retain
           // its real file list, but never start a read under the old lease.
           if(!this.closed&&!this.error)this.files=files
           check()
-          if(!(await this.machine!.get(a.target)).equals(bytes))throw Error('文件写入复核失败。')
+          if(!(await this.storage.get(a.target)).equals(bytes))throw Error('文件写入复核失败。')
           check()
           const result='已写入并读回 '+a.target+'（'+bytes.length+' 字节）'
           this.record('文件已核对',result+'，可在「文件」下载。')
+          this.audit('管家已生成工作文件并读回复核')
           return result
         }
         case 'terminal':{
-          const out=await this.shell(a.target)
+          const out=await this.shell(a.target,signal)
           check()
           this.record('终端返回',plain(out,180)||'命令执行成功，无输出')
+          if(complete&&this.directory)return out
           return out.slice(0,3000).toWellFormed()||'命令执行成功，无输出。'
         }
       }
       const op:WebAction=a.tool==='search'?{tool:'open',target:'https://www.sogou.com/web?query='+encodeURIComponent(a.target),value:''}:a as WebAction
+      if(op.tool==='open')this.validateUrl(op.target)
       const before=this.downloads.length
       let result=''
       try{result=await this.browser!.act(op,signal)}

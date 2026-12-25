@@ -1,7 +1,6 @@
 import { test, before, after } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
-import { setTimeout as delay } from 'node:timers/promises'
 import type { Pool } from 'pg'
 import { initSchema, tx, setScope, scoped, type Context } from '../server/store.ts'
 import { fresh, insertTask, load, execute, project, getDraft, type Task } from '../server/sales.ts'
@@ -13,7 +12,7 @@ import { answerProgress } from '../server/progress.ts'
 import { permitted } from '../server/upstream/radar/review.ts'
 import { createDefaultProactiveJob,claimSlot } from '../server/upstream/openclaw/schedule.ts'
 import { investigate } from '../server/harness.ts'
-import { configure, sourceData } from '../server/samples.ts'
+import { configure } from '../server/samples.ts'
 
 process.env.NEXUS_DATA_DIR='.local/runtime-tests'
 delete process.env.NEXUS_LOCAL_REVIEW

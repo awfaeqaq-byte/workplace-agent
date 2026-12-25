@@ -1,0 +1,16 @@
+.nx-bid-config,.nx-bid{min-width:0;overflow-wrap:anywhere;border:1px solid var(--line,#dbe5e2);border-radius:14px;padding:13px 16px;line-height:1.65;color:var(--ink,#203937);font-size:14px}
+.nx-bid-config summary,.nx-bid summary{cursor:pointer;font-weight:600}
+.nx-bid-config[open] summary,.nx-bid-config p,.nx-bid p,.nx-bid-config label{margin:0 0 9px}
+.nx-bid-config code,.nx-bid-draft{display:block;white-space:pre-wrap;margin:10px 0;padding:12px;background:#f0f7f5;color:#195048;border-radius:10px}
+.nx-bid-config>label:not(.live-feed-toggle),.nx-bid-fields label{display:grid;gap:5px;min-width:0}
+.nx-bid-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:0 12px}
+.nx-bid-fields input[readonly]{background:#f6f7f8}
+.nx-bid header,.nx-bid-counts{display:flex;flex-wrap:wrap;gap:7px 12px;justify-content:space-between;align-items:baseline}
+.nx-bid header strong,.nx-bid-counts b{font-size:17px;color:#156451}
+.nx-bid[data-phase="review"] header strong,.nx-bid[data-phase="withdrawn"] header strong{color:#a05412}
+.nx-bid small,.nx-bid header span,.nx-bid-counts span{display:block;color:var(--muted,#56665f);font-size:12px}
+.nx-bid-counts{margin:10px 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.nx-bid-counts b{display:block;font-variant-numeric:tabular-nums}
+.nx-bid details,.nx-bid article{border-top:1px solid var(--line,#dbe5e2);padding-top:8px;margin:10px 0}
+.nx-bid blockquote{margin:7px 0 5px;padding-left:9px;white-space:pre-wrap;border-left:3px solid #bbd5cc}
+.nx-bid-draft p{margin-top:8px}

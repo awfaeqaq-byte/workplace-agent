@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import type {Pool} from 'pg'
-import type {Action,Tool,FileInfo} from '../../shared/workspace.ts'
+import type {Tool,FileInfo} from '../../shared/workspace.ts'
 import type {Context} from '../store.ts'
 import type {Step,Turn,Ref,ChatEvent} from '../../shared/chat.ts'
 import {engineStatus} from '../chat/engine.ts'
@@ -9,6 +9,7 @@ import {checkPins,storeThread,type ThreadData} from '../chat/history.ts'
 import {decide,availableFiles,commandChoices,directUrl,namedOutputs,positiveClauses,userLinks,type PlanInput} from './planner.ts'
 import {Workspace,localMessage,plain} from './workspace.ts'
 import {home} from './network.ts'
+import {work,localIntent} from './work.ts'
 
 type RecordStep=PlanInput['history'][number]
 const fileIntent=/(?:保存|存成|存为|存到|写到|写入|另存|放入|放到|新建|导出|创建|建立|做成|整理成|整理到|记到|记下|记录成|(?:生成|给我一份|做一份|输出|写一?份?).{0,24}(?:文件|文档|表格|\.(?:md|txt|csv|tsv|json|log)\b)|\b(?:save|write|create|export)\b)/i
@@ -132,6 +133,18 @@ function terminalReceipt(steps:RecordStep[],text:string){
 export async function drive(desk:Workspace,goal:string,previous:PlanInput['previous'],signal:AbortSignal,
   verify:()=>Promise<void>,planner:typeof decide=decide):Promise<RunResult>{
   const history:RecordStep[]=[],refs:Ref[]=[]
+  if(localIntent(desk,goal)){
+    try{
+      const text=await work(desk,goal,signal,verify)
+      return {text,refs,history,question:false}
+    }catch(e){
+      signal.throwIfAborted()
+      if((e as {statusCode?:number}).statusCode===409)throw e
+      const text='本机文件任务未完成。'+localMessage(e)
+      desk.note('需要核对操作',text)
+      return {text,refs,history,question:true}
+    }
+  }
   const deadline=Date.now()+8*60_000
   let count=0,failures=0,lastEpoch=desk.version
   let mustReview=false
@@ -187,7 +200,13 @@ export async function drive(desk:Workspace,goal:string,previous:PlanInput['previ
         if(lastPage&&changed(lastPage)===changed(page)&&!['fill','read','open'].includes(prior.action.tool)&&!prior.result.startsWith('失败')&&!prior.result.includes('下载'))prior.result='页面未变化。'+prior.result
       }
       lastPage=page
-      const allowed=allowedTools(goal,url,desk.documents,history,remaining)
+      const proposed=allowedTools(goal,url,desk.documents,history,remaining)
+      const allowed=desk.browserOnly?proposed.filter(t=>!['list','read_file','write_file','terminal'].includes(t)):proposed
+      if(allowed.length<proposed.length&&allowed.every(t=>t==='finish'||t==='ask')){
+        const text='本机临时浏览器仅支持公开网页核阅，文件和终端操作未执行。'
+        desk.note('本机能力限制',text)
+        return {text,refs,history,question:true}
+      }
       const input:PlanInput={goal,previous,history,page,files:allowed.some(t=>['list','read_file','write_file','terminal'].includes(t))?desk.documents:[],allowed,remaining}
       stepSignal.throwIfAborted()
       desk.thinking()

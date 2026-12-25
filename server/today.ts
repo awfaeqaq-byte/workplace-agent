@@ -1,0 +1,105 @@
+import type {Pool} from 'pg'
+import type {Attention,Snapshot} from '../shared/today.ts'
+import {people,type Actor} from '../shared/flows.ts'
+import {canRun} from './kernel/catalog.ts'
+import {fail,scoped,setScope,type Context} from './store.ts'
+import {snapshot} from './companion/store.ts'
+import {inQuiet} from './companion/derive.ts'
+import type {Mission} from '../shared/live.ts'
+
+// A reader in the current role. No "manager" bypass. SQL projections exclude
+// worksheets, model responses, source excerpts, approval parameters and PII.
+export async function today(pool:Pool,s:Context):Promise<Snapshot>{
+  if(!canRun(s.actor))fail(403,'这个身份不能读取个人工作台。')
+  return scoped(pool,s,'live-'+s.actor,async c=>{
+    const date=new Date(),at=date.toISOString()
+    const view:Snapshot={actor:s.actor,at,focus:[],history:[],next:[],quiet:false,
+      metrics:{checks:0,silent:0,live:0,tracking:0,tools:0,files:0},counts:{waiting:0,working:0}}
+    const {metrics,counts,focus,next,history}=view
+    const entries=await c.query<{
+      id:string;title:string;status:string;checked:string|null;next:string|null;due:string|null;flag:string|null;cases:Mission[]
+      checks:number;silent:number;changed:boolean
+    }>(`SELECT id,body->>'goal' title,body->>'status' status,body#>>'{runs,0,at}' checked,body->>'nextAt' next,
+      body#>>'{pendingDue,at}' due,body#>>'{runs,0,attention,at}' flag,body#>'{book,cases}' cases,
+      coalesce((body#>>'{book,checks}')::int,0) checks,coalesce((body#>>'{book,silent}')::int,0) silent,
+      coalesce(jsonb_array_length(body#>'{runs,0,changes}'),0)>0 changed
+      FROM live_jobs WHERE body->>'status' NOT IN ('paused','revoked')`)
+    const last=(a:{at:string},b:{at:string})=>Date.parse(b.at)-Date.parse(a.at)
+    for(const r of entries.rows){
+      const href='#/live?job='+r.id
+      metrics.checks+=r.checks;metrics.silent+=r.silent;metrics.live++
+      const busy=r.status==='running'||r.status==='queued'
+      if(busy)counts.working++
+      const cases=r.cases??[]
+      const pending=cases.filter(m=>m.state==='suggested'&&m.expiresAt>at)
+      const overdue=cases.filter(m=>m.state==='tracking'&&m.followAt&&m.followAt<=at)
+      if(r.next||busy)next.push({kind:'调查',href,busy,title:r.title,at:r.next??at})
+      for(const m of cases)if(m.state==='tracking'&&m.followAt&&m.followAt>at)next.push({kind:'到期核实',href,busy:false,title:m.title,at:m.followAt})
+      const reason=r.status==='failed'?'调查未完成，请检查来源':r.due||overdue.length?'约定期限已到，待核实':
+        pending.length?pending.length+' 项后续建议待确认':r.flag?'有新提醒，请核对依据':''
+      const data={id:r.id,area:'live' as const,title:r.title,href,at:r.due??r.flag??r.checked??at}
+      if(reason)focus.push({...data,reason,level:r.due||overdue.length||r.status==='failed'?'verify':'reply'})
+      if(r.checked)history.push({...data,at:r.checked,reason:r.changed?'发现新的变化':'已完成一轮检查',level:'info'})
+    }
+    const tickets=await c.query<{id:string;status:string;sender:Actor;recipient:Actor;updated:Date}>(`SELECT id,status,sender,recipient,updated
+      FROM live_handoffs WHERE expires>clock_timestamp() AND
+      ((recipient=$1 AND status IN ('pending','accepted')) OR (sender=$1 AND status IN ('pending','accepted','answered','declined','sealed')))`,[s.actor])
+    for(const v of tickets.rows){
+      const inbound=v.recipient===s.actor
+      const role=people[inbound?v.sender:v.recipient]?.[1]??'同事'
+      const data={id:v.id,area:'handoff' as const,href:'#/handoff',at:v.updated.toISOString()}
+      if(inbound)focus.push({...data,title:role+'的协作请求',reason:v.status==='pending'?'请确认是否受理':'已受理，等待你的回复',level:'reply'})
+      else if(['pending','accepted'].includes(v.status))counts.waiting++
+      else history.push({...data,title:role+'更新了协作状态',reason:v.status==='answered'?'已答复':v.status==='declined'?'已拒绝':'已收回答复',level:'info'})
+    }
+    const actions=await c.query<{id:string;status:string;updated:Date;expires:Date}>(`SELECT id,status,updated,expires FROM bridge_out
+      WHERE message<>'' AND status NOT IN ('cancelled','rejected') ORDER BY updated DESC`)
+    for(const v of actions.rows){
+      const data={id:v.id,area:'bridge' as const,href:'#/bridge',at:v.updated.toISOString()}
+      if(v.status==='unknown')focus.push({...data,title:'一项企业操作尚未核实',reason:'先查原动作号，避免重复办理',level:'verify'})
+      else if(v.status==='preview'&&v.expires>date)focus.push({...data,title:'有一份业务预览待批准',reason:'核对对象和发送内容',level:'reply'})
+      else if(v.status==='confirmed')history.push({...data,title:'企业端返回匹配的回执',reason:'请另行核实业务办结条件',level:'info'})
+      else if(['sending','pending'].includes(v.status))counts.waiting++
+    }
+    await setScope(c,s.tenant,'studio-'+s.actor)
+    metrics.tools=+(await c.query("SELECT count(*) FROM studio_skills WHERE body->>'enabled'='true'")).rows[0].count
+    const runs=await c.query<{id:string;status:string;updated:string;title:string|null;expires:string|null}>(`SELECT id,body->>'status' status,body->>'updated' updated,
+      body#>>'{approval,expires}' expires,
+      CASE WHEN ref IS NULL THEN body->>'goal' END AS title FROM studio_runs WHERE body->>'status' NOT IN ('cancelled')`)
+    for(const v of runs.rows){
+      const data={id:v.id,area:'studio' as const,title:v.title||'基于已有资料的委托',href:'#/studio?run='+v.id,at:v.updated}
+      if(v.status==='approval'){
+        if(v.expires&&Date.parse(v.expires)>date.getTime())focus.push({...data,level:'reply',reason:'先核对工具参数，再确认调用'})
+      }
+      else if(v.status==='unknown')focus.push({...data,level:'verify',reason:'没有收到可靠回执，请先到原服务核实'})
+      else if(['running','queued'].includes(v.status))counts.working++
+      else if(v.status==='failed')focus.push({...data,level:'verify',reason:'未完成，请查看中断原因'})
+      else if(v.status==='reviewed')history.push({...data,level:'info',reason:'人工核实记录已保存，可回看依据'})
+      else history.push({...data,level:'info',reason:'已产生结果，可查看执行记录'})
+    }
+    const watches=await c.query<{id:string;status:string;title:string;next:string|null;updated:string;unread:boolean;checked:number;quiet:number}>(`SELECT id,body->>'status' status,
+      coalesce((body->>'checked')::int,0) checked,coalesce((body->>'quiet')::int,0) quiet,
+      body->>'skillName' title,body->>'next' next,body->>'updated' updated,(body->>'unread')::boolean unread FROM studio_watches`)
+    for(const v of watches.rows){
+      const href='#/studio?watch='+v.id
+      metrics.checks+=v.checked
+      metrics.silent+=v.quiet
+      if(v.status==='running')counts.working++
+      if(v.next){metrics.tracking++;next.push({title:v.title,href,at:v.next,busy:v.status==='running',kind:'复算'})}
+      if(v.unread)focus.push({id:v.id,area:'studio',level:'verify',href,title:v.title,at:v.updated,
+        reason:v.status==='stopped'?'持续复算已停止，不会再读取文件':v.next?'计算结果变化或已到复核时间':'持续复算已暂停，请检查输入和授权'})
+    }
+    await setScope(c,s.tenant,'computer-'+s.actor)
+    metrics.files=+(await c.query('SELECT count(*) FROM work_files')).rows[0].count
+    const {book}=await snapshot(c,s,date.getTime())
+    view.quiet=inQuiet(book.settings,date)
+    const count=book.entries.filter(e=>e.status==='pending').length
+    if(count&&!view.quiet)focus.push({id:'companion',title:count+' 条个人建议等待核对',reason:'只有确认后才会记住',href:'#/companion',
+      area:'companion',at:book.lastAt??at,level:'reply'})
+    const order:Record<Attention['level'],number>={verify:0,reply:1,info:2}
+    focus.sort((a,b)=>order[a.level]-order[b.level]||last(a,b))
+    next.sort((a,b)=>Number(b.busy)-Number(a.busy)||last(b,a))
+    view.history=history.sort(last).slice(0,8)
+    return view
+  })
+}

@@ -1,0 +1,34 @@
+.br-page{display:grid;gap:16px}
+.br-page .page-header{margin-bottom:0}
+.br-line,.br-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.br-line small,.br-panel small{color:#58716b;line-height:1.7;font-size:12px}
+.br-tabs{border-bottom:1px solid var(--rule);gap:22px}
+.br-tabs button{font-weight:550;font-size:14px;padding:8px 0 13px;color:#64766f;border-bottom:2px solid transparent}
+.br-tabs button[aria-pressed=true]{color:var(--green);border-color:var(--green)}
+.br-layout{display:grid;gap:18px;grid-template-columns:minmax(295px,0.95fr) minmax(0,1.28fr);align-items:start}
+.br-panel,.br-panel fieldset,.br-entry{display:grid;gap:12px;min-width:0}
+.br-panel{padding:20px 22px;font-size:14px;line-height:1.65;overflow-wrap:anywhere}
+.br-panel h2{font-size:16px;letter-spacing:0}
+.br-panel fieldset{border:0;margin:0;padding:0}
+.br-panel label{display:grid;gap:6px;font-size:13px;font-weight:550;min-width:0}
+.br-panel select,.br-panel input,.br-panel textarea{border-radius:9px;border:1px solid #cadbd4;padding:9px 11px;font-size:14px;font-weight:400;background:#fff;min-width:0;width:100%;color:var(--ink);resize:vertical}
+.br-panel .btn{justify-content:center}
+.br-panel code,.br-panel time{font-size:12px;font-variant-numeric:tabular-nums}
+.br-tip,.br-alert,.br-empty{border-radius:10px;padding:13px 16px;line-height:1.7;font-size:13px}
+.br-tip{background:#eef7f3;color:#215548;overflow-wrap:anywhere}
+.br-tip svg{vertical-align:middle;margin-right:6px}
+.br-alert{background:#fff0e7;color:#973a1f}
+.br-empty{background:#f6f8f7;color:#637a72}
+.br-entry{border-top:1px solid var(--rule);padding-top:15px;gap:7px}
+.br-entry p{white-space:pre-wrap}
+.br-badge{background:#edf5f1;color:var(--green);padding:2px 8px;border-radius:6px;font-size:12px;margin-left:auto}
+.br-badge.unknown,.br-badge.pending,.br-badge.preview{color:#8a520b;background:#fff3db}
+.br-badge.rejected,.br-badge.cancelled{color:#765047;background:#f8eeea}
+.br-audit{font-size:13px;display:grid;align-items:center;grid-template-columns:115px minmax(0,1.05fr) minmax(0,1fr);gap:12px;border-top:1px solid var(--rule);padding-top:10px}
+.br-audit time,.br-audit code{color:#58716b}
+@media(max-width:950px){
+.br-layout{grid-template-columns:minmax(0,1fr)}
+.br-panel{padding:16px}
+.br-audit{grid-template-columns:minmax(0,1fr);gap:3px}
+.br-tabs{gap:17px}
+}

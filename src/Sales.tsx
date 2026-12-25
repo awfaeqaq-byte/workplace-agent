@@ -1,12 +1,10 @@
 import {useEffect,useState} from 'react'
 import {
-  ArrowRight,ArrowUpRight,BookOpen, Building2, Check,CheckCircle2,ChevronDown, ChevronRight, CircleAlert, CircleCheck,
-  CircleDashed, Clock3, Copy, Ellipsis, FileSearch, FileText, FolderLock, Gauge, Globe2,
-  History, Inbox, Layers3, ListFilter, LoaderCircle, LockKeyhole, Mail, MailCheck, MessagesSquare, Pause, PencilLine, Play, RefreshCw,
-  RotateCcw, Save, ScanLine, Settings2, ShieldCheck, SlidersHorizontal, Timer, UserRound, Workflow,
-  type LucideIcon
+  ArrowRight,ArrowUpRight,Building2, Check,ChevronDown, ChevronRight, CircleAlert, CircleCheck,
+  CircleDashed, Clock3, Copy, FileSearch, FileText, Globe2,
+  ListFilter, LoaderCircle, LockKeyhole, Mail, MailCheck, MessagesSquare, Pause, Play, RotateCcw, Save, Settings2, ShieldCheck, SlidersHorizontal
 } from 'lucide-react'
-import { T,clock,hm,day,defaultSettings,scenarios,stateLabels,type Scenario,type Settings,type Evidence,type Entry,type SalesView } from '../shared/sales.ts'
+import { T,clock,defaultSettings,scenarios,stateLabels,type Scenario,type Settings,type Evidence,type SalesView } from '../shared/sales.ts'
 import type {FlowProps} from '../shared/flows.ts'
 import {Confirm,Overlay} from './ui.tsx'
 import {Ask} from './Ask.tsx'

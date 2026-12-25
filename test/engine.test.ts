@@ -60,7 +60,8 @@ test('聊天引擎 · 回环复用、流式答复、约束、重试与取消',as
   assert.ok(address&&typeof address!=='string')
   const port=String(address.port)
   const vars={
-    NEXUS_LOCAL_REVIEW:'1',NEXUS_LOCAL_BASE_URL:'http://127.0.0.1:'+port+'/v1',NEXUS_LOCAL_MODEL:model,
+    // The loopback peer above sends scripted SSE. There is no model executable.
+    NEXUS_DISABLE_LOCAL_MODEL:'0',NEXUS_LOCAL_REVIEW:'1',NEXUS_LOCAL_BASE_URL:'http://127.0.0.1:'+port+'/v1',NEXUS_LOCAL_MODEL:model,
     NEXUS_LOCAL_TIMEOUT_MS:'60000',NEXUS_MODEL_SESSION_KEY:key,NEXUS_MODEL_SESSION_PORT:port,
   }
   const prior=Object.keys(vars).map(k=>[k,process.env[k]] as const)

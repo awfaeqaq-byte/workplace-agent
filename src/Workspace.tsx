@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronRight, CircleAlert, CornerDownLeft,
   Download, FileText, FolderOpen, Globe2, Hand, History, Keyboard, ListChecks, LoaderCircle,
@@ -6,19 +6,28 @@ import {
 } from 'lucide-react'
 import { fileName, textFile, type HumanInput, type WorkspaceState } from '../shared/workspace.ts'
 import { Confirm } from './ui.tsx'
+import {ComputerFiles} from './ComputerFiles.tsx'
+import {ComputerForm} from './ComputerForm.tsx'
+import type {ComputerState} from '../shared/computer.ts'
 import './workspace.css'
 
+// One lease per tab. Both views use the same identity when switching routes.
+export const workspaceClient=crypto.randomUUID()
+export type WorkspaceTask={
+  state?:WorkspaceState; busy:boolean; offline:boolean; submit:(goal:string)=>Promise<boolean>
+}
 export type WorkspaceHandle={stop:()=>Promise<void>}
 type Props = {
   ref?:Ref<WorkspaceHandle>
   onUnavailable?:()=>void
-  sessionRev:number; client:string; onClose:()=>void; onStop:()=>void; onChange:(state:WorkspaceState)=>void
+  sessionRev:number; client:string; onClose?:()=>void; onStop?:()=>void; onChange?:(state:WorkspaceState)=>void
+  taskPanel?:(task:WorkspaceTask)=>ReactNode
 }
 type Request = (route:string,body?:object,signal?:AbortSignal)=>Promise<Response>
 type Input = (input:HumanInput)=>Promise<boolean>
 type Control = 'take'|'release'|'stop'|'close'
 const panels = [
-  ['web','浏览器',Globe2],['files','文件',FolderOpen],['terminal','终端',Terminal],['steps','过程',ListChecks],
+  ['web','浏览器',Globe2],['form','表单',FileText],['files','文件',FolderOpen],['terminal','终端',Terminal],['steps','过程',ListChecks],
 ] as const
 type Panel=typeof panels[number][0]
 const owns=(s:WorkspaceState)=>s.owner==='human' && s.mine
@@ -46,8 +55,8 @@ function Spinner({text}:{text:string}){
 export function Workspace(props:Props){
   return <Session key={props.sessionRev+'-'+props.client} {...props}/>
 }
-function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref}:Props){
-  const [s,setState]=useState<WorkspaceState>()
+function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,taskPanel}:Props){
+  const [s,setState]=useState<ComputerState>()
   const [panel,setPanel]=useState<Panel>('web')
   const [full,setFull]=useState(false)
   const [visible,setVisible]=useState(true)
@@ -84,14 +93,14 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref}:P
   const update=useCallback(async(route:string,body?:object)=>{
     const token=++serial.current
     const result=await clientRequest(route,body)
-    const next:WorkspaceState=await result.json()
+    const next:ComputerState=await result.json()
     if(token!==serial.current||lifetime.current.signal.aborted)return false
     const old=state.current
     if(!equalScope(old,next))setConfirm(undefined)
     state.current=next
     if(!old||JSON.stringify(old)!==JSON.stringify(next)){
       setState(next)
-      change.current(next)
+      change.current?.(next)
     }
     setOffline(false)
     return true
@@ -188,7 +197,7 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref}:P
     setConfirm(undefined)
     try{
       if(await mutate('control',{id:s.id,epoch:s.epoch,op},op)){
-        if(op==='stop')onStop()
+        if(op==='stop')onStop?.()
         if(op==='close'){setPanel('web');setFull(false)}
       }else await refresh()
     }finally{
@@ -201,19 +210,31 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref}:P
   const mine=s&&owns(s)
   const enabled=!!mine&&!busy&&!offline&&!broken
   const paused=s?.owner==='human'
-  const hide=()=>{setFull(false);onClose()}
-  const current=panel==='steps'?'执行过程':panel==='terminal'?'终端':panel==='files'?'文件':'浏览器'
-  return <aside className={'ws'+(full?' ws-full':'')} ref={host} aria-label="实时工作区">
+  const hide=()=>{setFull(false);onClose?.()}
+  const browserOnly=s?.isolation.startsWith('本机临时浏览器')
+  // Submit through the same lock and revision checks as human controls.
+  const submit=async(goal:string)=>{
+    if(!s||s.state!=='idle'||s.running||s.owner!=='agent'||offline)return false
+    const accepted=await mutate('task',{id:s.id,epoch:s.epoch,goal},'task')
+    if(accepted)setPanel('web')
+    else void refresh()
+    return accepted
+  }
+  const current=panel==='steps'?'执行过程':panel==='terminal'?'终端':panel==='files'?'文件':panel==='form'?'表单操作':'浏览器'
+  const closeText=s?.persistent?'关闭临时桌面':'销毁工作区'
+  return <>
+    {taskPanel?.({state:s,busy:!!busy,offline,submit})}
+    <aside className={'ws'+(full?' ws-full':'')} ref={host} aria-label="实时工作区">
     <div className="ws-head">
-      <button className="icon ws-back" onClick={hide} aria-label="返回对话" title="返回对话"><ArrowLeft size={18}/></button>
+      {onClose&&<button className="icon ws-back" onClick={hide} aria-label="返回对话" title="返回对话"><ArrowLeft size={18}/></button>}
       <h2><Monitor size={17}/>工作区</h2>
       {ready&&<span className={'ws-owner'+(mine?' human':'')}><i/>{s.state==='error'?'暂不可用':mine?'你已接管':paused?'其他窗口接管中':'管家控制'}</span>}
       <div className="ws-space"/>
-      {ready&&<button className="icon ws-destroy" onClick={()=>setConfirm('close')} disabled={!!busy} aria-label="销毁工作区" title="销毁工作区"><Trash2 size={15}/></button>}
+      {ready&&<button className="icon ws-destroy" onClick={()=>setConfirm('close')} disabled={!!busy} aria-label={closeText} title={closeText}><Trash2 size={15}/></button>}
       <button className="icon" aria-label={full?'退出全屏':'全屏查看'} title={full?'退出全屏':'全屏查看'} onClick={()=>setFull(!full)}>
         {full?<Minimize2 size={16}/>:<Maximize2 size={16}/>}
       </button>
-      <button className="icon ws-fold" onClick={hide} aria-label="收起工作区" title="收起工作区，保留现场"><X size={18}/></button>
+      {onClose&&<button className="icon ws-fold" onClick={hide} aria-label="收起工作区" title="收起工作区，保留现场"><X size={18}/></button>}
     </div>
     {s&&s.state!=='closed'&&<div className="ws-status">
       <button className="ws-now" title={s.status} onClick={()=>setPanel('steps')}>
@@ -234,20 +255,30 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref}:P
     </div>}
     {!s||s.state==='closed'||s.state==='starting'?
       busy==='start'||s?.state==='starting'?<Spinner text="正在准备独立工作区…"/>:
-      <div className="ws-empty"><Monitor size={28}/><strong>{s?'工作区已销毁':'工作区尚未启动'}</strong>
+      <div className="ws-empty"><Monitor size={28}/><strong>{s?.persistent?'已关闭桌面，本岗位文件仍可恢复':s?'工作区已销毁':'工作区尚未启动'}</strong>
         <button className="btn primary" onClick={start}>启动工作区</button>
       </div>:
       <>
         <nav className="ws-nav" aria-label="切换工作区视图">
-          {panels.map(([id,label,Icon])=><button key={id} aria-label={label} aria-pressed={panel===id} onClick={()=>setPanel(id)}>
+          {panels.filter(([id])=>id==='form'?!!s.form:!browserOnly||id==='web'||id==='steps').map(([id,label,Icon])=><button key={id} aria-label={label} aria-pressed={panel===id} onClick={()=>setPanel(id)}>
             <Icon size={16}/>{label}{id==='files'&&s.files.length>0&&<small>{s.files.length}</small>}
             {id==='steps'&&s.steps.length>0&&<small>{s.steps.length}</small>}
           </button>)}
         </nav>
-        <section className="ws-body" key={s.id+'-'+s.epoch+'-'+broken} aria-label={current}>
-          {panel==='web'&&broken?<div className="ws-empty"><CircleAlert size={24}/><strong>工作区暂不可用</strong><p>{s.status}</p>
+        <section className="ws-body" key={s.id+'-'+(panel==='files'&&s.persistent?'files':s.epoch)+'-'+broken} aria-label={current}>
+          {panel==='form'&&s.form&&!broken&&<ComputerForm sessionRev={sessionRev} form={s.form} idle={s.state==='idle'&&!busy&&!offline} human={!!paused}
+            run={body=>mutate('form',{id:s.id,epoch:s.epoch,...body},'form')}/>}
+          {(panel==='web'||panel==='form')&&s.fileOnly?<div className="ws-empty"><FolderOpen size={24}/><strong>浏览器暂不可用</strong><p>本岗位目录与受限终端仍可使用。关闭桌面后可重试。</p>
+            <button className="btn" onClick={()=>setPanel('files')}>打开文件</button></div>:
+            (panel==='web'||panel==='form')&&broken?<div className="ws-empty"><CircleAlert size={24}/><strong>工作区暂不可用</strong><p>{s.status}</p>
             <button className="btn" disabled={!!busy} onClick={()=>setConfirm('close')}>销毁当前环境</button></div>:
-            panel==='web'?<Viewer s={s} visible={visible} request={clientRequest} enabled={enabled} input={input} frames={frames.signal}/>:
+            panel==='web'||panel==='form'?<Viewer s={s} visible={visible} request={clientRequest} enabled={enabled} input={input} frames={frames.signal}/>:
+            panel==='files'&&s.persistent?<ComputerFiles s={s} request={clientRequest} enabled={enabled} ready={!busy&&!offline&&!broken}
+              error={setError} apply={async(route,body)=>{
+                const ok=await mutate(route,{id:s.id,epoch:s.epoch,...body},route)
+                if(ok&&route==='work')setPanel('steps')
+                return ok
+              }}/>:
             panel==='files'?<Files s={s} request={clientRequest} enabled={enabled} error={setError}
               upload={(name,base64)=>mutate('upload',{id:s.id,epoch:s.epoch,name,base64},'upload')}/>:
               panel==='terminal'?<ConsoleView s={s} enabled={enabled}
@@ -256,10 +287,12 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref}:P
         </section>
         <div className="ws-footer" title={s.isolation}><ShieldCheck size={14}/><span>{s.isolation}</span></div>
       </>}
-    {confirm&&<Confirm title={confirm==='take'?'在这里接管？':'销毁当前工作区？'}
-      copy={confirm==='take'?'另一个窗口正在操作。接管后，那个窗口将无法继续输入。':'当前浏览器和工作文件将被清除。需要保留的文件请先下载。若想稍后继续，可直接收起面板。'}
-      ok={confirm==='take'?'在这里接管':'确认销毁'} close={()=>setConfirm(undefined)} onConfirm={()=>void control(confirm)}/>}
-  </aside>
+    {confirm&&<Confirm title={confirm==='take'?'在这里接管？':s?.persistent?'关闭临时桌面？':'销毁当前工作区？'}
+      copy={confirm==='take'?'另一个窗口正在操作。接管后，那个窗口将无法继续输入。':s?.persistent
+        ?'将停止当前任务，清除浏览器和终端现场。工作文件与最近的操作类型会保留。需要删除文件，请先在文件页接管并删除。':browserOnly
+        ?'当前浏览器和本次核阅记录将被清除。':'当前浏览器和工作文件将被清除。需要保留的文件请先下载。若想稍后继续，可直接收起面板。'}
+      ok={confirm==='take'?'在这里接管':s?.persistent?'确认关闭':'确认销毁'} close={()=>setConfirm(undefined)} onConfirm={()=>void control(confirm)}/>}
+  </aside></>
 }
 
 const keys=new Set(['Enter','Tab','Escape','Backspace','Delete','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End'])
@@ -552,7 +585,7 @@ function ConsoleView({s,enabled,run}:{s:WorkspaceState;enabled:boolean;run:(comm
     {s.state==='error'?<p className="ws-note">连接中断，保留断开前的终端输出。</p>:owns(s)?<>
     <div className="ws-commands">
       <span>常用命令</span>
-      {['pwd','ls -l','date'].map(line=><button key={line} disabled={!enabled} title={'填入 '+line} onClick={()=>setCommand(line)}>{line}</button>)}
+      {['pwd','ls -l',(s as ComputerState).persistent?'help':'date'].map(line=><button key={line} disabled={!enabled} title={'填入 '+line} onClick={()=>setCommand(line)}>{line}</button>)}
     </div>
     <form onSubmit={e=>{e.preventDefault();void submit()}}>
       <ChevronRight size={16}/><input aria-label="输入终端命令" placeholder="输入获准的命令" autoComplete="off" spellCheck={false}

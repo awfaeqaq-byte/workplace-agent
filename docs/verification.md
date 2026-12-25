@@ -1,0 +1,103 @@
+# 技术方案与版本验收
+
+本页按 v0.18 的 Harness、Runtime、企业场景应用三方分工组织。参照代码用于解释实现来源，本工程用自己的数据、进程和浏览器验证。验收范围见 [条目表](acceptance.md)，版本为 0.15.0-rc.1。
+
+## 整体结构
+
+```mermaid
+flowchart TB
+    P[本人或获准设备] --> AUTH[身份校验 · 团队 / 岗位 / 设备]
+    AUTH --> T[本岗主页和收件箱]
+    T --> H[识别需求 · 本人确认范围]
+    H --> J[长期职责]
+    H --> R[一次委托]
+    I[岗位内资料 / 文件 / 业务回调] --> W[版本及时间触发]
+    E[授权公开资料] --> W
+    J --> W
+    W --> D[调查 · 主体与适用性 · 反证 · 差异]
+    D --> C[事项和下次复查]
+    C --> W
+    D --> F[静默 / 提醒 / 私稿]
+    R --> S[在权限范围选工具和材料]
+    S --> Q[QuickJS 试算和样例核对]
+    Q --> K[本人审核的版本化工具]
+    K --> V[绑定单份工作文件]
+    V --> X[独立复算租约]
+    X --> F
+    D -->|只引用授权摘要| S
+    S -->|参数和一次批准| M[MCP 服务]
+    M --> B[回执 / 待核实]
+    F --> O[本人选择必要的摘录]
+    O -->|受理与答复| A[接收方独立工作区]
+    O -->|核对版本和批准| G[企业连接发件箱]
+    G --> B
+    F --> T
+    B --> T
+```
+
+会议是授权材料来源之一。发起人提交已确认的字幕，受邀岗位接受后读取已同意的片段，各自核对承诺、责任人和改期。本人确认后的职责独立运行，撤回共享不替对方改动已经独立确认的职责。星核使用同一组入口，不能以管理身份直接读取部门底稿。
+
+## 一项功能同时看参考和实现
+
+| 设计问题 | 参考机制 | 本工程所做的决定 | 可复验证据 |
+|---|---|---|---|
+| Harness 如何从对话产生跟进 | [nanoMuse 对跟踪意图的识别](https://github.com/nano-muse/nanoMuse/blob/85b5b789224bc308ec37446fdecffdcc2afab07e/nanomuse/server/watch_discovery.py) | [意图入口](../src/watch-intent.ts)和[个人收件箱](../server/companion/derive.ts)区分本人、转述与临时偏好。确认后另选来源和范围 | [隔离与撤回](../test/codex-privacy-audit.mjs) |
+| Harness 应该继续查什么 | [nanoMuse 公开主题跟踪](https://github.com/nano-muse/nanoMuse/blob/85b5b789224bc308ec37446fdecffdcc2afab07e/nanomuse/server/public_watches.py)与[来源扩展](https://github.com/nano-muse/nanoMuse/blob/85b5b789224bc308ec37446fdecffdcc2afab07e/nanomuse/server/public_sources.py) | [调查计划](../server/live/plan.ts)只在授权范围补证。[同规格核验](../server/live/research-spec.ts)和[经营试算](../server/live/discovery.ts)可因成本、时效或撤销信息翻转 | [价格、反证与恢复](../test/codex-research-audit.mjs) |
+| Harness 应该保留什么 | [Orca 记忆整理](https://github.com/stablyai/orca/blob/315b321db2af8bf26c64c1b16fc60ebf19a47392/src/main/bots/bot-memory-tidy-up-ops-prompt.ts) | [职责记录](../server/live/notebook.ts)与[本人记忆](../server/companion/store.ts)分开。清除记忆时同步核查依赖的历史引用 | [记忆、时限和静默](../test/codex-privacy-audit.mjs) |
+| Runtime 怎样持续工作 | [Orca 轮巡](https://github.com/stablyai/orca/blob/315b321db2af8bf26c64c1b16fc60ebf19a47392/src/main/bots/bot-look-around-runner.ts)及[提示状态](https://github.com/stablyai/orca/blob/315b321db2af8bf26c64c1b16fc60ebf19a47392/src/main/bots/bot-look-around-state.ts) | [调查](../server/live/store.ts)与[复算](../server/kernel/watches.ts)各有期限与租约。来源没有新版本时也能到点复查。指标恢复后切断旧忽略期，接受的事项继续保留 | [真实时钟](../test/codex-interval-audit.mjs)、[进程中断](../test/codex-recovery-audit.mjs)、[再次恶化](../test/live-research-recovery.test.ts) |
+| Runtime 如何使用工具与电脑 | [Orca 的 Bot 入口](https://orca.dev/docs/bots)和[可配置执行程序](https://orca.dev/docs/agents/supported) | [执行中心](../server/kernel/agent.ts)记录实际动作。[工作目录](../server/agent/files.ts)和[工具目录](../server/kernel/catalog.ts)分开授权。试算程序没有宿主权限。点击导出时在同一事务写文件和登记版本 | [执行中心](../test/codex-studio-browser.mjs)、[事务故障](../test/kernel-flow.test.ts)、[电脑与工单](../test/codex-ops-audit.mjs) |
+| 多个岗位是否必须共享底稿 | v0.18 岗位权限和最小披露设计 | [同租户成员表](../server/team/roster.ts)同时约束[协作](../server/live/handoff.ts)和[会议](../server/meetings/http.ts)。发送前再次检查，未入组和最后一台设备失效的岗位不能接单 | [跨组织](../test/codex-team-audit.mjs)、[成员失效](../test/team-handoff-browser.mjs)、[会议邀请](../test/meeting-guests-browser.mjs) |
+| 脱离网页后怎样证明办妥 | v0.18 办理、接管和对账设计 | [企业连接](bridge.md)按唯一动作号核对业务端回执。[MCP](../server/kernel/mcp.ts)先登记尝试，只发一次。无法取得可靠结果时另记人工核实。业务是否结案还需满足该事项的完成条件 | [企业连接](../test/bridge.test.ts)、[待核实与设备撤销](../test/codex-recovery-audit.mjs) |
+
+## 企业场景应用如何验收
+
+| 路径 | 使用的材料 | 必须能改变结论的条件 |
+|---|---|---|
+| 设备更新 | 合成生产记录和两份独立检索响应 | 报价下调可改善首年差额，旧设备残值下调会抵消收益。任一来源撤销或型号、负载、币种不匹配时停止采用旧价 |
+| 销售跟进 | 两个完整 90 天窗口、去重询盘和公告摘录 | 同时看分母、总量与非展会记录。单看占比不可推出行业增长。两处转载只准备一份建议 |
+| 法务复核 | 政策文本、内部制度、实施页面和人工检查 | 区分草案与生效日期。遗漏一页、测试版本或存在反例均不能通过。版本变化后原有核验失效 |
+| [投标结果](research-bid.md) | 本人提供的投标凭据与授权公告档案 | 项目、标段、完整主体须一致。候选、正式结果、更正、撤销分开记录。准备私稿不能代表已提交确认函 |
+| 会议转职责 | 合成字幕和真实独立会话 | 邀请前无原文，同意后仅看选段，更正后旧时间不能继续触发。停止共享后不再读取 |
+| 受控办理 | 工作文件、已接受的事项与回环工单服务 | 修改底稿后旧批准作废。受控表单与业务工单分别批准，回执也分别保存 |
+
+### 技术方案中仍只供演练的部分
+
+| 方案条目 | 试用版实际提供 | 后续接入或业务验收 |
+|---|---|---|
+| A4、A5 经营判断 | 授权导入的 CRM 按项目去重，对比前后两个 90 天的询盘和总量，区分占比变化与绝对增量 | 五区三季汇总、展会后 30 天转化和渠道利润仍是演练 |
+| A8、R7a 责任与库存 | 当前责任人选择摘录，发出核查，接收岗位单独受理和答复 | 多人合并库存承诺、主管审批后转移业务责任依赖正式 OA 和库存系统 |
+| A10b 投标 | 读入投标凭据和有权使用的完整公告快照，复查新版本和更正，证据冲突停稿 | 真实采购平台分页游标、增量抓取、回函提交和回执验真尚未接通 |
+| H7、R9 会议 | 通过授权输入、字幕和受邀选段确认承诺、更正和到期事项 | 第三方会议账号、自动入会、音频收发和代替员工发言尚未现场验证 |
+
+### 断网和重连
+
+[设备与重连测试](../test/codex-reconnect-audit.mjs)模拟服务已受理但成功响应丢失。连接中断时暂时遮住工作台，核实同一身份后恢复当前页面。在执行中心，原样重试同一委托会沿用原操作号。管理员撤销设备后，重连将卸载原工作区。当前页面之外没有保存未提交表单，刷新或关闭浏览器不会恢复草稿。落库完成的事项与未提交的草稿分别处理。
+
+[主动调查的重连测试](../test/codex-live-reconnect.mjs)在第一次登记、弹窗新建和配对设备同时编辑时中断连接。服务已受理时按原操作号查询，只显示对应职责。未收到时保留目标和原资料，等本人核对后提交。另测删除、撤权和参数变化，旧请求不能恢复读取。详见[接口重试约定](live.md#断线时如何避免重复调查)。
+
+## 复测
+
+在全新的工程目录安装依赖。验收命令关闭本机模型并清除继承的业务配置。普通测试使用本机固定响应测试端，部分协议测试会启用指向临时回环地址的替身引擎。整个过程不要求模型权重或生产账号。
+
+```sh
+npm ci
+npm run acceptance
+
+# 可选，另花一个真实的 15 分钟周期
+node test/codex-interval-audit.mjs
+
+# 可选，用 8 个合成团队的 32 个岗位同时复测，见 .local/qa-codex-load-32.md
+node test/codex-load-audit.mjs --32-roles
+
+# 依赖公告需可访问软件包仓库
+npm audit
+```
+
+完整运行在 `.local/acceptance/summary.json` 记录每组状态及耗时，各组有独立日志。部分复测写入 `partial.json`，如 `npm run acceptance build codex-load-audit`。生成的截图和测试报告仅供试验，不随源码打包。覆盖率来自 Node 测试实际加载的源文件，排除依赖和测试目录。浏览器交互、模型能力和业务效果不计入该百分比。
+
+## 可部署范围
+
+- **单机已覆盖** 实际 React 界面、Fastify API、嵌入式 PostgreSQL、Chromium、QuickJS、真实关闭网页和服务重启。macOS / Linux 的虚拟工作目录保存在数据库，不能直接访问宿主桌面。Windows / WSL 的旧路径另测。
+- **受控服务已覆盖** 本地 HTTP、MCP 目录与调用、工单、模拟搜索材料及模型协议异常。无真实客户、发信、扣款、下单、生产控制或对外业务提交。受控服务回复的价格不能当成实时市场价格。
+- **仍需现场验证** 组织身份源、各平台 OAuth、正式 CRM、会议平台、企业网络、模型质量和规模上限。每岗一名成员，实际多人同岗位需要单独做员工目录和个人数据分区。普通重启会保留任务。离线恢复会让旧凭据失效，导入工具默认停用，执行和持续复算记录不随逻辑备份还原。
+- **运维和数据** 服务依赖受控系统账号。数据库连接口令保存在本机数据目录的 `connection.json`，服务运行时另有 `service.json`。保护目录、磁盘与离线备份。任何另存、下载或已被对方阅读的内容，都不能通过撤权自动追回。

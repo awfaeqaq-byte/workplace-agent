@@ -5,8 +5,10 @@ import {sources,type ChatView,type Engine,type Source,type Turn} from '../shared
 import {Overlay,Confirm} from './ui.tsx'
 import {ChatTurn,mark,type Live} from './ChatTurn.tsx'
 import {call,converse} from './chat-client.ts'
-import {Workspace,type WorkspaceHandle} from './Workspace.tsx'
+import {Workspace,workspaceClient as client,type WorkspaceHandle} from './Workspace.tsx'
 import type {WorkspaceState} from '../shared/workspace.ts'
+import {sendToStudio} from './studio-client.ts'
+import {offerWatch,watchDraft} from './watch-intent.ts'
 import './chat.css'
 
 const suggestions=[
@@ -18,6 +20,11 @@ const tasks=[
   {icon:Globe2,title:'打开网页并保存',label:'把 example.com 的标题和正文存成文件',prompt:'打开 https://example.com，读取网页标题和正文，保存为 example.txt'},
   {icon:Search,title:'搜索公开资料',label:'搜索 Playwright 并概括结果',prompt:'搜索 Playwright，告诉我看到了什么'},
   {icon:Terminal,title:'运行终端命令',label:'查看当前目录，计算 125 × 8',prompt:'在终端执行 pwd，再运行 calc 125*8'},
+]
+const browserTasks=[
+  {icon:Globe2,title:'核对网页内容',label:'读取 example.com 的标题和正文',prompt:'打开 https://example.com，读取网页标题和正文。'},
+  tasks[1],
+  {icon:FileCheck2,title:'查看版本信息',label:'核对 Python 官方下载页的版本信息',prompt:'打开 https://www.python.org/downloads/，核对页面列出的版本和发布日期。'},
 ]
 const computerLink=()=>new URLSearchParams(location.hash.split('?')[1]).get('computer')==='1'
 const wide=()=>matchMedia('(min-width: 1021px)').matches
@@ -33,9 +40,9 @@ function followUps(last?:Turn){
   return ['再具体一点','用一句话总结']
 }
 const errMsg=(e:unknown)=>e instanceof TypeError?'本机服务连接中断，请稍后重试。':e instanceof Error?e.message:'请稍后再试。'
-type Props={data:ChatView;sessionRev:number;actor:Actor;reload:()=>void}
+type Props={team?:boolean;data:ChatView;sessionRev:number;actor:Actor;reload:()=>void}
 type Review={turn:Turn;content:string;rev:number;id:string}
-export function Chat({data,sessionRev,actor,reload}:Props){
+export function Chat({team,data,sessionRev,actor,reload}:Props){
   const [override,setOverride]=useState<ChatView>()
   const view=override&&override.rev>data.rev?override:data
   const [engine,setEngine]=useState<Engine>(data.engine)
@@ -48,12 +55,20 @@ export function Chat({data,sessionRev,actor,reload}:Props){
   const [review,setReview]=useState<Review>()
   const [reset,setReset]=useState(false)
   const [notice,setNotice]=useState('')
-  const [client]=useState(()=>crypto.randomUUID())
   const [computer,setComputer]=useState(computerLink)
   const [mounted,setMounted]=useState(computerLink)
   const [pane,setPane]=useState(()=>computerLink()&&wide())
   // No id is required on first use. Once an id expires we need an explicit restart.
   const [workspace,setWorkspace]=useState<WorkspaceState|null>()
+  // Only offer file and shell operations after a capable environment is ready.
+  const persistent=workspace?.isolation?.includes('持久文件')
+  const browserOnly=!workspace?.isolation||workspace.isolation.startsWith('本机临时浏览器')
+  const examples=computer?browserOnly?browserTasks:tasks:team?[
+    {icon:FileCheck2,title:'整理我的记录',label:'从原文提取行动、时点与待核问题',prompt:'请从下面的记录中提取行动、时间和缺口。'},
+    {icon:Mail,title:'准备内部回复',label:'把已有信息整理成一份草稿',prompt:'整理成简短的内部回复，不直接发送。'},
+    {icon:Search,title:'核查依据',label:'列出已有依据和仍需补充的信息',prompt:'请逐条核查以下说法的依据。'},
+  ]:suggestions
+  const computerPrompts=browserOnly?['概括当前网页','向下滚动网页并读取正文']:['列出工作区里的文件','概括当前网页']
   const desk=useRef<WorkspaceHandle>(null)
   const active=useRef<AbortController|null>(null)
   const input=useRef<HTMLTextAreaElement>(null)
@@ -63,6 +78,7 @@ export function Chat({data,sessionRev,actor,reload}:Props){
   const edits=useRef(new Map<string,string>())
   const empty=!view.turns.length&&!live
   const last=view.turns.at(-1)
+  const watch=!computer?watchDraft(text||last?.text||''):undefined
   const latestMail=view.turns.findLast(t=>t.kind==='mail'&&t.desk==='sales')
   const pending=live&&sendRev===view.rev?live:undefined
   const doc=view.turns.findLast(t=>t.kind!=='answer')
@@ -164,7 +180,7 @@ export function Chat({data,sessionRev,actor,reload}:Props){
     }catch(e){
       if(active.current===req){
         setText(t=>t||q)
-        setNotice(req.signal.aborted?(computer?'已停止电脑任务。已完成的操作和文件会保留。':'已停止生成。已启动的后台核查仍可能完成，未保存私稿。'):errMsg(e))
+        setNotice(req.signal.aborted?(computer?browserOnly?'已停止电脑任务。已完成的操作会保留。':'已停止电脑任务。已完成的操作和文件会保留。':'已停止生成。已启动的后台核查仍可能完成，未保存私稿。'):errMsg(e))
         reload()
       }
     }finally{
@@ -196,14 +212,21 @@ export function Chat({data,sessionRev,actor,reload}:Props){
   const composer=<div className="nx-editor">
     {notice&&<div role="alert" className="nx-alert">{notice}<button aria-label="关闭提示" onClick={()=>setNotice('')}><X size={15}/></button></div>}
     {hasIssue&&<div className="nx-alert" role="status">{engine.detail}<button onClick={()=>setRetry(n=>n+1)}><RefreshCw size={14}/>重试</button></div>}
+    {modelMissing&&<div className="nx-switch-tip"><span>没有本机模型也可查看网页原文。</span>
+      <a href="#/desk" className="text-button">网页核阅<ArrowUpRight size={14}/></a>
+    </div>}
     {blocked&&<div className="nx-alert" role="status">{blocked}
       {!pane&&<button type="button" onClick={()=>setPane(true)}>查看工作区</button>}
     </div>}
-    {!computer&&!disabled&&mayNeedComputer(text)&&<div className="nx-switch-tip">
+    {watch&&!disabled&&<div className="nx-switch-tip">
+      <span>要定期跟进这件事吗？核对资料和周期后再开始。</span>
+      <button type="button" onClick={()=>offerWatch(watch,sessionRev,actor)}>转为长期职责<ArrowUpRight size={14}/></button>
+    </div>}
+    {!watch&&!computer&&!disabled&&mayNeedComputer(text)&&<div className="nx-switch-tip">
       <span>普通对话不会操作电脑。</span><button type="button" onClick={()=>mode(true)}>切换到电脑模式<ArrowUpRight size={14}/></button>
     </div>}
     <form className="nx-box" onSubmit={e=>{e.preventDefault();void send(text)}}>
-      <textarea aria-label="给管家发消息" placeholder={computer?'告诉我想访问的网页、要查的内容或要处理的文件…':empty?'交代一件事，或粘贴一段文字让我帮你改…':'继续追问，或告诉我要改哪里…'}
+      <textarea aria-label="给管家发消息" placeholder={computer?browserOnly?'告诉我公开网址或要查的内容…':'告诉我想访问的网页、要查的内容或要处理的文件…':empty?'交代一件事，或粘贴一段文字让我帮你改…':'继续追问，或告诉我要改哪里…'}
         ref={input} rows={1} value={text} maxLength={max} onChange={e=>setText(e.target.value)}
         onCompositionStart={()=>{composing.current=true}} onCompositionEnd={()=>{composing.current=false}}
         onKeyDown={e=>{
@@ -214,14 +237,14 @@ export function Chat({data,sessionRev,actor,reload}:Props){
       <div className="nx-controls">
         {computer?<button type="button" className="nx-mode" disabled={disabled} onClick={()=>mode(false)} title="切回普通对话，保留工作区" aria-label="切回普通对话">
           <Monitor size={15}/>电脑模式<X size={14}/>
-        </button>:<label className="nx-source" title="限制本轮使用的资料范围">
+        </button>:team?<span className="nx-source"><MessagesSquare size={15}/>仅当前对话</span>:<label className="nx-source" title="限制本轮使用的资料范围">
           {source==='general'?<MessagesSquare size={15}/>:<Database size={15}/>} {sources[source]} <ChevronDown size={13}/>
           <select aria-label="选择资料来源" value={source} onChange={e=>setSource(e.target.value as Source)} disabled={disabled}>
             {Object.entries(sources).map(([id,name])=><option key={id} value={id}>{name}</option>)}
           </select>
         </label>}
         <div className="nx-right">
-          {text.length>max-300?<small>{text.length} / {max}</small>:<small className="nx-shortcut">Shift + Enter 换行</small>}
+          {!computer&&text.trim().length>=2&&text.trim().length<=600?<button className="nx-studio-open" type="button" disabled={disabled} onClick={()=>sendToStudio(text.trim(),actor,sessionRev)}>转到执行中心<ArrowUpRight size={14}/></button>:text.length>max-300?<small>{text.length} / {max}</small>:<small className="nx-shortcut">Shift + Enter 换行</small>}
           {live?<button type="button" onClick={e=>{e.preventDefault();stop()}} className="nx-send nx-stop" aria-label="停止生成" title="停止生成"><Square size={14} fill="currentColor"/></button>:
             <button type="submit" className="nx-send" disabled={disabled||!text.trim()||modelMissing||!!blocked} aria-label="发送消息" title="发送消息"><ArrowUp size={21}/></button>}
         </div>
@@ -232,11 +255,11 @@ export function Chat({data,sessionRev,actor,reload}:Props){
   <section className={'nx-chat'+(empty?' nx-empty':'')} aria-label="Nexus 对话">
     <div className="nx-toolbar">
       <div className={'nx-engine '+engine.state} title={engine.model+' · '+engine.detail}>
-        <i/><b>Qwen3-4B</b><span>{warming?engine.state==='cold'?'按需加载':engine.detail:hasIssue?'暂不可用':live?'本机处理中':'本机就绪'}</span>
+        <i/><b>{engine.model.replace(/-Q\d[\w_]*$/,'')}</b><span>{warming?engine.state==='cold'?'按需加载':engine.detail:hasIssue?'暂不可用':live?'本机处理中':'本机就绪'}</span>
       </div>
       <div className="nx-actions">
         <button type="button" className="nx-computer-toggle" disabled={!computer&&disabled}
-          title={computer?pane?'收起面板，保留工作区和当前控制权':'查看工作区':'在独立的 Linux 工作区里访问网页和处理文件'}
+          title={computer?pane?'收起面板，保留工作区和当前控制权':'查看工作区':'在临时工作区里访问公开网页'}
           onClick={()=>computer?setPane(!pane):mode(true)}>
           {computer&&pane?<PanelRightClose size={15}/>:<Monitor size={16}/>}
           {computer?pane?'收起电脑':'查看电脑':'使用电脑'}
@@ -249,7 +272,7 @@ export function Chat({data,sessionRev,actor,reload}:Props){
         <div className="nx-hello">{mark(41)}<h1>{computer?'想让我用电脑做什么？':'今天想让我帮你做什么？'}</h1></div>
         {view.expired&&<p className="nx-expired">引用的资料或授权已更新，旧对话已隐藏。可以按最新资料重新提问。</p>}
         {composer}
-        <div className="nx-examples">{(computer?tasks:suggestions).map(({icon:Icon,prompt,label,title})=>
+        <div className="nx-examples">{examples.map(({icon:Icon,prompt,label,title})=>
           <button key={title} onClick={()=>fill(prompt,true)} title="填入输入框，可编辑后发送">
             <span><Icon size={18}/><b>{title}</b><ArrowUpRight size={15}/></span><small>{label}</small>
           </button>)}
@@ -263,7 +286,7 @@ export function Chat({data,sessionRev,actor,reload}:Props){
             save={(turn,content)=>setReview({turn,content,id:view.id,rev:view.rev})}/>)}
           {pending&&<ChatTurn turn={pending} key="active" disabled canSave={false} save={()=>{}}/>}
           {!live&&last&&<div className="nx-prompts">
-            {computer?['列出工作区里的文件','概括当前网页'].map(q=><button key={q} disabled={disabled} onClick={()=>fill(q)}>{q}</button>):
+            {computer?computerPrompts.map(q=><button key={q} disabled={disabled} onClick={()=>fill(q)}>{q}</button>):
               last.workspace?<button disabled={disabled} onClick={()=>mode(true)}>继续使用电脑</button>:
                 followUps(last).map(q=><button key={q} disabled={disabled} onClick={()=>fill(q)}>{q}</button>)}
           </div>}
@@ -272,8 +295,8 @@ export function Chat({data,sessionRev,actor,reload}:Props){
       <div className="nx-dock"><div className="nx-center">{composer}</div></div>
     </>}
     <p className="nx-foot"><ShieldCheck size={14}/>{computer?
-      <span>临时 Linux 工作区 · 只读访问公网。外部网站会收到访问的网址或搜索词。收起保留现场，销毁会清除文件。</span>:
-      <span>本机合成资料{actor==='director'?' · 跟进可推进演示时钟':''} · 确认才存私稿，不外发</span>}</p>
+      <span>{persistent?'本机独立工作区 · 持久文件':browserOnly?'本机临时浏览器':'临时 Linux 工作区'} · 只读访问公网。外部网站会收到访问的网址或搜索词。{persistent?'文件仅在当前身份的工作区保留。':browserOnly?'请勿输入敏感信息。':'收起保留现场，销毁会清除文件。'}</span>:
+      team?<span>本机对话 · 仅使用本岗位输入和获准的个人记忆</span>:<span>本机合成资料{actor==='director'?' · 跟进可推进演示时钟':''} · 确认才存私稿，不外发</span>}</p>
     {reset&&<Confirm title="开始新对话？" copy="将清空当前身份的对话记录。已保存的客户私稿和各工作台进度会保留。" ok="清空并开始" onConfirm={()=>void change('reset')} close={()=>setReset(false)}/>}
     {review&&!view.expired&&review.id===view.id&&review.rev===view.rev&&<Overlay title={review.turn.proposal?.replaces?'更新客户跟进里的私稿？':'保存到客户跟进？'} close={()=>setReview(undefined)} sub="远川设备 · 林岚的私有草稿箱">
       <p className="confirm-text">{review.turn.proposal?.replaces?'确认后将用以下内容更新现有私稿，并重新标记为待复核。':'确认后以下内容会成为待复核的私稿。'}不会发送给客户。</p>

@@ -13,7 +13,7 @@ const runFile=join(profile,'service.json')
 const lockFile=join(profile,'launcher.lock')
 const logFile=join(profile,'service.log')
 const url=port=>`http://127.0.0.1:${port}/`
-const entryUrl=run=>run.href+(process.argv.includes('--computer')?'#/assistant?computer=1':process.argv.includes('--assistant')?'#/assistant':'')
+const entryUrl=run=>run.href+(process.argv.includes('--studio')?'#/studio':process.argv.includes('--today')?'#/today':process.argv.includes('--demo')?'#/sales':process.argv.includes('--live')?'#/live':process.argv.includes('--computer')?'#/assistant?computer=1':process.argv.includes('--assistant')?'#/assistant':'')
 const validPort=p=>Number.isInteger(p)&&p>=1024&&p<=65535
 async function absent(dir,names){
   const missing=await Promise.all(names.map(async name=>{
@@ -24,8 +24,9 @@ async function absent(dir,names){
 }
 async function checkServerFiles(){
   const missing=await absent('node_modules',['fastify/fastify.js','playwright/index.mjs',
+    'quickjs-emscripten/package.json','@modelcontextprotocol/sdk/package.json','htmlparser2/package.json',
     'playwright-core/index.mjs','playwright-core/lib/coreBundle.js','ipaddr.js/lib/ipaddr.js'])
-  if(missing.length)throw Error('服务依赖不完整，请重新完整解压当前 Windows 包。缺少 '+missing.join('、'))
+  if(missing.length)throw Error('服务依赖不完整，请在源码目录运行 npm ci，或重新解压完整的工作台。缺少 '+missing.join('、'))
 }
 async function checkComputer(){
   // Listing installed distributions does not boot Ubuntu. Never start the
@@ -105,7 +106,7 @@ async function start(){
   let child,err
   if(!run){
     await access(join(root,'dist','index.html'))
-    if(!process.argv.includes('--computer'))await checkServerFiles()
+    if(!process.argv.includes('--computer')||process.platform!=='win32')await checkServerFiles()
     const port=await available()
     const log=await open(logFile,'a',0o600)
     try{
@@ -142,7 +143,7 @@ async function stop(){
 }
 async function main(){
   const computer=process.argv.includes('--computer')&&!process.argv.includes('--stop')
-  if(computer)await checkComputer()
+  if(computer&&process.platform==='win32')await checkComputer()
   if(process.argv.includes('--status')){
     const run=await current()
     console.log(run?`${entryUrl(run)}  PostgreSQL  Worker × ${run.workers}`:'当前未运行')
@@ -155,8 +156,8 @@ async function main(){
     console.log('正在启动 Nexus，首次初始化本地数据库可能需要一些时间…')
     const href=entryUrl(await start())
     console.log('Nexus 就绪  '+href+'  ·  两个后台进程在线')
-    if(!process.argv.includes('--no-open')&&process.platform==='win32'){
-      const openBrowser=spawn('explorer.exe',[href],{windowsHide:true,stdio:'ignore',detached:true})
+    if(!process.argv.includes('--no-open')&&['win32','darwin'].includes(process.platform)){
+      const openBrowser=spawn(process.platform==='darwin'?'open':'explorer.exe',[href],{windowsHide:true,stdio:'ignore',detached:true})
       openBrowser.on('error',()=>console.log('请在浏览器中打开 '+href))
       openBrowser.unref()
     }

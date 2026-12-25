@@ -1,0 +1,12 @@
+{
+  "name": "Nexus 企业管家",
+  "short_name": "Nexus",
+  "lang": "zh-CN",
+  "id": "/",
+  "start_url": "/#/today",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f5f7f6",
+  "theme_color": "#0b4b40",
+  "icons": [{"src":"/nexus.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]
+}

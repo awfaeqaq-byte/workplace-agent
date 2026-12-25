@@ -16,7 +16,7 @@ const assets=(Array.isArray(result)?result[0]:result).output
 const js=assets.find(f=>f.type==='chunk').code
 const css=assets.find(f=>f.type==='asset'&&f.fileName.endsWith('.css')).source
 const origin='https://nexus.invalid',start='https://start.nexus.test/'
-const browser=await chromium.launch({channel:'chrome',headless:true})
+const browser=await chromium.launch({channel:'chrome',headless:true}).catch(()=>chromium.launch({headless:true}))
 try{
   const remote=await browser.newContext({viewport:{width:1120,height:720},serviceWorkers:'block'})
   const host=await browser.newContext({viewport:{width:1330,height:810},locale:'zh-CN',hasTouch:true,serviceWorkers:'block'})
@@ -56,6 +56,8 @@ try{
     if(path==='/nexus.svg')return route.fulfill({contentType:'image/svg+xml',body:readFileSync('public/nexus.svg')})
     if(path==='/v1/session')return json({actor:'director',rev:41,workers:2})
     if(r.headers()['x-session-revision']!=='41')errors.push('session revision missing')
+    if(r.method()==='GET'&&path==='/v1/live/badges')return json([])
+    if(r.method()==='GET'&&['/v1/studio/count','/v1/companion/badge','/v1/live/handoffs/count'].includes(path))return json({count:0})
     if(path==='/v1/chat')return json(chat)
     if(path==='/v1/chat/start'||path==='/v1/chat/status')return json(chat.engine)
     if(path==='/v1/chat/reset'){chat.turns=[];chat.rev++;return json(chat)}

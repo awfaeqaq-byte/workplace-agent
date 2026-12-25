@@ -1,0 +1,172 @@
+import {createHash,randomUUID} from 'node:crypto'
+import {fail,type Client,type Context} from '../store.ts'
+import type {LiveJob} from '../../shared/live.ts'
+import {ownLocalJob} from '../../shared/meeting-guests.ts'
+import type {Sharing} from './guests.ts'
+import {roomLimits,statements,wall,type RoomInvite,type RoomView,type RoomNote,type Statement} from '../../shared/meeting-room.ts'
+
+type RecordRef={id:string;owner:string;subject:string;quote:string;due:string;stamp:string;rev:number;active:boolean}
+export type Room={
+  view:RoomView;events:Map<string,string>;holds:Set<string>;jobs:RecordRef[]
+  permit?:{value:string;expires:number}
+  sharing?:Sharing
+}
+const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const stamp=(j:LiveJob)=>hash([j.goal,j.notes,j.reviewAt,j.everyMinutes,j.feed,j.urls,j.query,j.research,j.crm,j.policy,j.bid,j.onFileChange,
+  j.onSignal,j.approved,j.book?.pinned||'',j.book?.cases.some(c=>c.state!=='suggested'&&c.state!=='expired')??false])
+const readable=(j?:LiveJob)=>ownLocalJob(j)
+const scope=(s:Context)=>'live-'+s.actor
+async function lock(c:Client,id:string){
+  const {rows}=await c.query<{body:LiveJob}>('SELECT body FROM live_jobs WHERE id=$1 FOR UPDATE',[id])
+  return rows[0]?.body
+}
+async function save(c:Client,job:LiveJob){
+  const rev=job.rev++
+  const {rowCount}=await c.query("UPDATE live_jobs SET ready_at=$1,body=$2 WHERE id=$3 AND body->>'rev'=$4",
+    [job.nextAt,job,job.id,String(rev)])
+  if(!rowCount)fail(409,'职责已更新，本段未处理。请刷新后重试。')
+}
+function start(job:LiveJob,at:string){
+  job.status='queued'
+  job.nextAt=at
+  delete job.error
+  delete job.fileCheckAt
+}
+// A participant can only rerun an already authorised local source. No
+// transcript, host status or other department data is passed to the job.
+export async function checkParticipantJob(c:Client,id:string,rev:number,expires:number){
+  const job=await lock(c,id)
+  if(!ownLocalJob(job)||job.rev!==rev)fail(409,'请选择当前岗位最新的、已启用且没有联网来源的职责。')
+  if(Date.now()>=expires)fail(409,'本次参会授权已过期。')
+  start(job,new Date().toISOString())
+  await save(c,job)
+}
+function push(r:Room,at:string,data:Omit<RoomNote,'id'|'at'>){
+  r.view.notes=[{...data,id:randomUUID(),at},...r.view.notes.slice(0,roomLimits.items-1)]
+}
+export async function openRoom(c:Client,grant:RoomInvite,now:number):Promise<Room>{
+  if(grant.link){
+    const target=await lock(c,grant.link.id)
+    if(!readable(target)||target.rev!==grant.link.rev)fail(409,'请选择当前岗位正在跟进、没有联网配置的本机职责，并核对最新版本。')
+  }
+  return {events:new Map(),holds:new Set(),jobs:[],view:{
+    id:randomUUID(),rev:1,started:new Date(now).toISOString(),expires:new Date(now+roomLimits.hours*3600_000).toISOString(),
+    state:'listening',auto:grant.auto,link:grant.link,batches:0,characters:0,created:0,notes:[]
+  }}
+}
+async function related(c:Client,r:Room,item:Statement,at:string){
+  const link=r.view.link!
+  const note={owner:item.owner,subject:link.alias,quote:item.quote,jobId:link.id}
+  const j=await lock(c,link.id)
+  if(!readable(j))return push(r,at,{...note,jobId:undefined,state:'blocked',detail:'职责已暂停、变更范围或不可读，未重新调查。'})
+  if(!item.changed||!link.recheck||r.view.checked)
+    return push(r,at,{...note,state:'linked',detail:r.view.checked?'已使用本场一次复查额度。':'仅关联已选职责，没有重新调查。'})
+  if(j.rev!==link.rev)return push(r,at,{...note,state:'conflict',detail:'原职责版本已改变，未沿用此前的读取授权。'})
+  start(j,at)
+  await save(c,j)
+  r.view.checked=true
+  push(r,at,{...note,state:'recheck',detail:'已安排重读该职责的本机资料。请在职责中核对本次实际读数。'})
+}
+function noteText(room:string,id:string,owner:string,quote:string,due:string,revision?:string){
+  return ['会议核查 '+room+'/'+id,'提醒时间（北京时间） '+wall(due),owner+'　'+quote,revision?owner+'　'+revision:''].filter(Boolean).join('\n')
+}
+async function create(c:Client,s:Context,r:Room,item:Statement,at:string){
+  const {owner,subject,quote}=item
+  const due=item.due!
+  const id=randomUUID()
+  const job:LiveJob={
+    id,goal:'会议后核对'+owner+'的'+subject+'事项。到约定时间提醒我核实进度和凭证。',urls:[],query:'',
+    notes:noteText(r.view.id,id,owner,quote,due),reviewAt:due,everyMinutes:1440,
+    status:'queued',createdAt:at,nextAt:at,runs:[],rev:1
+  }
+  await c.query('INSERT INTO live_jobs(id,tenant,scope,ready_at,body) VALUES($1,$2,$3,$4,$5)',[id,s.tenant,scope(s),at,job])
+  r.jobs.push({id,owner,subject,quote,due,rev:job.rev,stamp:stamp(job),active:true})
+  r.view.created++
+  push(r,at,{owner,subject,quote,due,state:'created',jobId:id,detail:'已建立本机核查提醒。未向发言人或第三方发送消息。'})
+}
+// The worker may have claimed and completed its first run (+1 or +2). Any
+// edit, re-approval, pin, accepted item, changed scope, or later generation
+// invalidates this permission. The conditional UPDATE also fences late work.
+async function adjust(c:Client,r:Room,entry:RecordRef,item:Statement,at:string,revoke=false){
+  const j=await lock(c,entry.id)
+  const note={jobId:entry.id,owner:entry.owner,subject:entry.subject,quote:item.quote}
+  const retired=!j||j.status==='revoked'||j.status==='paused'
+  if(retired||j.rev<entry.rev||j.rev>entry.rev+2||stamp(j)!==entry.stamp||j.pendingDue||j.reviewedAt){
+    if(retired)entry.active=false
+    return push(r,at,{...note,state:'conflict',detail:retired?'职责已暂停、撤销或删除。':'职责已由本人处理、发生变化或已到期，未覆盖原安排。请到职责中核对。'})
+  }
+  if(item.kind==='cancel'||revoke){
+    j.status='paused';j.nextAt=null
+    await save(c,j)
+    entry.active=false
+    return push(r,at,{...note,state:'paused',detail:'已暂停本场创建的提醒。原始业务没有被取消。'})
+  }
+  const due=item.due!
+  j.notes=noteText(r.view.id,j.id,entry.owner,entry.quote,due,item.quote)
+  j.reviewAt=due
+  start(j,at)
+  await save(c,j)
+  const previous=entry.due
+  Object.assign(entry,{due,stamp:stamp(j),rev:j.rev})
+  push(r,at,{...note,due,state:'changed',detail:'本机核查从 '+wall(previous)+' 改至 '+wall(due)+'，保留原话和更正。'})
+}
+
+async function handle(c:Client,s:Context,r:Room,item:Statement,at:string){
+  const {owner,subject,quote,due}=item
+  const note={owner,subject,quote,due}
+  if(item.kind==='reference')return related(c,r,item,at)
+  if(item.kind==='ask')return push(r,at,{...note,state:'uncertain',detail:item.reason})
+  const active=r.jobs.filter(j=>j.active)
+  const same=active.filter(j=>j.subject===subject||!subject&&item.kind==='adjust')
+  const own=same.filter(j=>j.owner===owner)
+  const collision=due&&active.find(j=>j.owner===owner&&j.subject!==subject&&j.due===due)
+  if(collision)return push(r,at,{...note,state:'conflict',detail:'同一时间已有「'+collision.subject+'」待核查，请确认优先顺序。'})
+  if(item.kind!=='create'){
+    const previous=own[0]
+    const ids=(t:string):string[]=>t.match(/[a-z]+[-_]?\d+|\d{4,}|[a-z]+/ig)??[]
+    if(own.length!==1||ids(quote).some(x=>!ids(previous.quote).includes(x)))
+      return push(r,at,{...note,state:'conflict',detail:'没有唯一匹配的原发言人和事项，未改动任何提醒。'})
+    return adjust(c,r,previous,item,at)
+  }
+  if(same.length){
+    if(own.length===1&&own[0].quote===quote&&own[0].due===due)return
+    return push(r,at,{...note,state:'conflict',detail:'同一事项已有安排，新时间或责任人未明确更正，保留原安排。'})
+  }
+  if(!r.view.auto)return push(r,at,{...note,state:'suggested',detail:'本场仅提出建议，未保存到职责。'})
+  if(r.view.created>=roomLimits.jobs)return push(r,at,{...note,state:'blocked',detail:'已到本场自动核查上限，请人工接续。'})
+  return create(c,s,r,item,at)
+}
+
+export async function ingest(c:Client,s:Context,r:Room,eventId:string,text:string,now:number){
+  const v=r.view
+  if(v.characters+text.length>roomLimits.characters||v.batches>=roomLimits.events)
+    fail(422,'已达本场处理上限，请结束后另开一场。')
+  const at=new Date(now).toISOString()
+  let lines:Statement[]
+  try{lines=statements(text,at,v.link?.alias,r.holds)}catch{fail(422,'本段候选过多，请拆成较短的字幕。')}
+  for(const item of lines)await handle(c,s,r,item,at)
+  r.events.set(eventId,hash(text))
+  v.characters+=text.length
+  v.batches++
+}
+export function duplicate(r:Room,eventId:string,text:string){
+  const prior=r.events.get(eventId)
+  if(prior&&prior!==hash(text))fail(409,'不能用同一字幕编号覆盖另一段内容。')
+  return !!prior
+}
+export async function closeRoom(c:Client,r:Room,now:number,revoke:boolean){
+  delete r.permit
+  delete r.sharing
+  r.events.clear()
+  r.holds.clear()
+  r.view.notes=[]
+  if(revoke){
+    for(const entry of r.jobs.filter(it=>it.active)){
+      await adjust(c,r,entry,{kind:'cancel',owner:entry.owner,subject:entry.subject,quote:'',reason:''},new Date(now).toISOString(),true)
+    }
+    r.jobs=[]
+  }
+  r.view.state=revoke?'revoked':'ended'
+  // Do not retain temporary transcript excerpts after the room is closed.
+  for(const j of r.jobs)j.quote=''
+}

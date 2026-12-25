@@ -1,5 +1,5 @@
 import type { Pool } from 'pg'
-import { setScope, tx, fail, type Client, notify } from './store.ts'
+import { setScope, tx, fail, type Client } from './store.ts'
 import { reviewTask, permitted } from './upstream/radar/review.ts'
 import { T, clock, nextNine, type Trace, type Evidence, type Decision } from '../shared/sales.ts'
 import { type Task, load, write, mark, hasScope, invalidate, advanceTime, stopTask, nextDraftId, sourceSignature } from './sales.ts'

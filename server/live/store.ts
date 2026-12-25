@@ -1,0 +1,338 @@
+import {isDeepStrictEqual} from 'node:util'
+import {finishBridgeEvents} from '../bridge/events.ts'
+import {randomUUID} from 'node:crypto'
+import type {Pool} from 'pg'
+import type {LiveCommand, LiveJob, LiveRun, LiveState} from '../../shared/live.ts'
+import {decideCase,refreshPending,rememberFailure,rememberRun,setMemory,watchDeadline} from './notebook.ts'
+import {type Client, type Context, fail, scoped, setScope, tx} from '../store.ts'
+import {applyProof,retireProofs,reviseReview,type Captured} from './policy-proof.ts'
+import {bidScope} from './bid.ts'
+
+// Live jobs use wall time. They never enter the sales simulator's clock or worker queue.
+// ready_at is the next check for an idle job, the lease deadline for a running job,
+// or NULL for a paused/revoked job. rev fences both user commands and late workers.
+const scopeOf=(s:Context)=>'live-'+s.actor
+export type Claim={tenant:string; scope:string; job:LiveJob; startedAt:number; fileChange?:boolean}
+export type Outcome={result:LiveRun}|{error:string}|{interrupted:true}
+
+export async function initLiveStore(pool:Pool) {
+  await tx(pool,async c=>{
+    await c.query(`
+      CREATE TABLE IF NOT EXISTS live_jobs (
+        id uuid PRIMARY KEY, tenant text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        scope text NOT NULL, ready_at timestamptz, body jsonb NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS live_owner ON live_jobs(tenant,scope);
+      CREATE INDEX IF NOT EXISTS live_due ON live_jobs(ready_at) WHERE ready_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS live_files ON live_jobs(id)
+        WHERE ready_at IS NOT NULL AND body @> '{"feed":true,"onFileChange":true}';
+      ALTER TABLE live_jobs ENABLE ROW LEVEL SECURITY;
+      DROP POLICY IF EXISTS live_owner ON live_jobs;
+      CREATE POLICY live_owner ON live_jobs FOR ALL TO nexus_desk
+        USING(tenant=current_setting('nexus.tenant',true) AND scope=current_setting('nexus.scope',true))
+        WITH CHECK(tenant=current_setting('nexus.tenant',true) AND scope=current_setting('nexus.scope',true));
+      GRANT SELECT,INSERT,UPDATE,DELETE ON live_jobs TO nexus_desk;
+      CREATE TABLE IF NOT EXISTS live_creates (
+        tenant text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        scope text NOT NULL, request_id uuid NOT NULL, job uuid NOT NULL,
+        fingerprint bytea, PRIMARY KEY(tenant,scope,request_id)
+      );
+      CREATE INDEX IF NOT EXISTS live_create_job ON live_creates(job);
+      ALTER TABLE live_creates ENABLE ROW LEVEL SECURITY;
+      DROP POLICY IF EXISTS live_create_owner ON live_creates;
+      CREATE POLICY live_create_owner ON live_creates FOR ALL TO nexus_desk
+        USING(tenant=current_setting('nexus.tenant',true) AND scope=current_setting('nexus.scope',true))
+        WITH CHECK(tenant=current_setting('nexus.tenant',true) AND scope=current_setting('nexus.scope',true));
+      GRANT SELECT,INSERT,UPDATE(fingerprint) ON live_creates TO nexus_desk;
+    `)
+  })
+}
+
+async function list(c:Client):Promise<LiveState> {
+  const {rows}=await c.query<{body:LiveJob}>("SELECT body FROM live_jobs ORDER BY body->>'createdAt' DESC,id")
+  return {jobs:rows.map(row=>row.body)}
+}
+// Query a receipt only within the authenticated role. A lookup cannot create a
+// job, authorize a read, or bring a paused, revoked or removed job back to life.
+export const readLive=(pool:Pool,s:Context,key?:string):Promise<LiveState>=>scoped(pool,s,scopeOf(s),async c=>{
+  const state=await list(c)
+  if(!key)return state
+  const {rows}=await c.query<{job:string}>('SELECT job FROM live_creates WHERE request_id=$1 AND fingerprint IS NOT NULL',[key])
+  const id=rows[0]?.job
+  return id&&state.jobs.some(j=>j.id===id)?{...state,createdId:id,replayed:true}:state
+})
+
+// Clients may repeat a request after the server commits but before a reply
+// arrives. The unique insert and the job creation share one transaction. Use
+// PostgreSQL's JSONB text so object key order does not change the request.
+async function claimCreate(c:Client,s:Context,cmd:Extract<LiveCommand,{op:'create'}>,id:string){
+  const args=[s.tenant,scopeOf(s),cmd.key,cmd.input]
+  const inserted=await c.query(
+    'INSERT INTO live_creates(tenant,scope,request_id,fingerprint,job) VALUES($1,$2,$3,sha256(convert_to($4::jsonb::text,\'UTF8\')),$5) ON CONFLICT DO NOTHING',
+    [...args,id])
+  if(inserted.rowCount)return
+  // This statement gets a fresh snapshot after waiting for a concurrent insert.
+  const {rows}=await c.query<{job:string;matches:boolean|null}>(
+    'SELECT job,fingerprint=sha256(convert_to($4::jsonb::text,\'UTF8\')) AS matches FROM live_creates WHERE tenant=$1 AND scope=$2 AND request_id=$3',args)
+  const receipt=rows[0]
+  if(!receipt||receipt.matches===null)fail(409,'原职责已删除，不会重复登记。')
+  if(!receipt.matches)fail(409,'本次材料和原操作不一致，请核对已登记的职责。')
+  const state=await list(c)
+  if(!state.jobs.some(j=>j.id===receipt.job))fail(409,'原职责已删除，不会重复登记。')
+  return {...state,createdId:receipt.job,replayed:true}
+}
+
+async function lockJob(c:Client,id:string):Promise<LiveJob|undefined> {
+  const {rows}=await c.query<{body:LiveJob}>('SELECT body FROM live_jobs WHERE id=$1 FOR UPDATE',[id])
+  return rows[0]?.body
+}
+async function write(c:Client,job:LiveJob,readyAt=job.nextAt) {
+  job.rev++
+  // JSONB rejects isolated surrogates and NUL, including those originating
+  // from a malformed remote document or a truncated model response.
+  const body=JSON.stringify(job,(_,v)=>typeof v==='string'?v.toWellFormed().replaceAll('\0',''):v)
+  await c.query('UPDATE live_jobs SET body=$1,ready_at=$2 WHERE id=$3',[body,readyAt,job.id])
+}
+function queue(job:LiveJob) {
+  delete job.fileCheckAt
+  job.status='queued'
+  job.nextAt=new Date().toISOString()
+  delete job.error
+}
+
+export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Captured):Promise<LiveState>{
+  return scoped(pool,s,scopeOf(s),async c=>{
+    if(cmd.op==='create'){
+      const now=new Date().toISOString()
+      const job:LiveJob={...cmd.input,id:randomUUID(),rev:1,status:'queued',createdAt:now,nextAt:now,runs:[]}
+      if(!job.reviewAt)delete job.reviewAt
+      if(cmd.key){
+        const existing=await claimCreate(c,s,cmd,job.id)
+        if(existing)return existing
+      }
+      await c.query('INSERT INTO live_jobs(id,tenant,scope,ready_at,body) VALUES($1,$2,$3,$4,$5)',
+        [job.id,s.tenant,scopeOf(s),now,job])
+      const state=await list(c)
+      return cmd.key?{...state,createdId:job.id,replayed:false}:state
+    }
+    const job=await lockJob(c,cmd.id)
+    if(!job)fail(404)
+    if(job.rev!==cmd.rev)fail(409,'任务状态已更新，请查看最新记录后再操作。')
+    if(cmd.op==='delete'){
+      // Keep only the spent operation number. An old retry cannot reauthorize
+      // this deleted job and the request fingerprint is no longer retained.
+      await c.query('UPDATE live_creates SET fingerprint=NULL WHERE job=$1',[job.id])
+      await c.query('DELETE FROM live_jobs WHERE id=$1',[job.id])
+      return list(c)
+    }
+    if(job.status==='revoked')fail(409,'已撤销的任务不能恢复，请重新创建。')
+    switch(cmd.op){
+      case 'policyProof':
+        applyProof(job,cmd.entry,s.actor,capture)
+        break
+      case 'policyReview': {
+        const p=job.runs[0]?.policy
+        if(job.status!=='active'||!job.policy||!p||p.version!==cmd.entry.version||!p.clauses.some(c=>c.id===cmd.entry.clause))
+          fail(409,'当前核查版本或条款已变化，请刷新后重新核对。')
+        const at=new Date().toISOString()
+        reviseReview(job,cmd.entry.clause,at)
+        job.policyReviews=[{...cmd.entry,at},...(job.policyReviews??[]).slice(0,119)]
+        break
+      }
+      case 'remember':
+        if(job.status==='running'||job.status==='queued')fail(409,'请等待本轮检查结束。')
+        setMemory(job,cmd.note)
+        if(job.status!=='paused')queue(job)
+        break
+      case 'case':
+        if(job.status==='running'||job.status==='queued')fail(409,'请等待本轮检查结束。')
+        decideCase(job,cmd)
+        if(job.nextAt){
+          // nextAt may already be shortened by the deadline being changed.
+          // Older jobs predate periodAt; recover the cycle from their last run.
+          const cycle=job.periodAt?Date.parse(job.periodAt):job.runs[0]?
+            Date.parse(job.runs[0].at)+job.everyMinutes*60_000:Date.parse(job.nextAt)
+          job.nextAt=new Date(watchDeadline(job,cycle)).toISOString()
+        }
+        break
+      case 'update': {
+        const input=cmd.input
+        if(job.bid&&(!input.bid||bidScope(input.bid)!==bidScope(job.bid)))fail(409,'投标核查绑定原项目、标段和主体。其他对象请单独建立职责。')
+        const changedResearch=!isDeepStrictEqual(job.research,input.research)||!isDeepStrictEqual(job.policy,input.policy)||!isDeepStrictEqual(job.crm,input.crm)||!isDeepStrictEqual(job.bid,input.bid)
+        const changedSource=changedResearch||!!job.feed!==!!input.feed||!!job.notes!==!!input.notes||JSON.stringify(job.urls)!==JSON.stringify(input.urls)
+        if(changedSource||job.goal!==input.goal||job.notes!==input.notes)retireProofs(job,new Date().toISOString(),'职责、资料或来源已调整，需重新验收。')
+        if(job.book&&(job.goal!==input.goal||changedSource)){
+          delete job.book.samples
+          delete job.book.lastSignal
+        }
+        if(changedResearch||job.goal!==input.goal||!!job.onSignal!==!!input.onSignal||job.query!==input.query||!!job.notes!==!!input.notes||!!job.feed!==!!input.feed||
+          JSON.stringify(job.urls)!==JSON.stringify(input.urls))
+          delete job.approved
+        // The editor submits the whole input. Omission must not leave an
+        // earlier file permission or a one-time reminder active.
+        if(input.reviewAt!==job.reviewAt){
+          delete job.reviewedAt
+          refreshPending(job)
+        }
+        Object.assign(job,input)
+        if(!input.crm)delete job.crm
+        if(!input.policy)delete job.policy
+        if(!input.reviewAt)delete job.reviewAt
+        if(input.feed===undefined)delete job.feed
+        if(input.onFileChange===undefined)delete job.onFileChange
+        delete job.fileCheckAt
+        if(input.onSignal===undefined)delete job.onSignal
+        if(!input.research)delete job.research
+        if(job.status!=='paused')queue(job)
+        break
+      }
+      case 'pause':
+      case 'revoke':
+        delete job.fileCheckAt
+        job.status=cmd.op==='pause'?'paused':'revoked'
+        job.nextAt=null
+        delete job.error
+        if(cmd.op==='revoke'){
+          retireProofs(job,new Date().toISOString(),'本职责已撤销。')
+          delete job.approved
+          delete job.research
+          delete job.pendingDue
+          delete job.periodAt
+        }
+        break
+      case 'resume':
+        if(job.status!=='paused')fail(409,'只能恢复暂停中的任务。')
+        queue(job)
+        break
+      case 'run':
+        if(job.status!=='active'&&job.status!=='failed')fail(409,'正在调查或已暂停，请核对当前状态。')
+        queue(job)
+        break
+      case 'approve': {
+        const version=job.runs[0]?.tool?.version
+        if(job.status!=='active'||!version)fail(409,'请先检查最新一轮的工具。')
+        if(job.approved===version)fail(409,'该版本已获准复用。')
+        job.approved=version
+        queue(job)
+        break
+      }
+    }
+    await write(c,job)
+    return list(c)
+  })
+}
+
+// The sampler never enumerates directories or receives job contents.
+export async function monitoredFiles(pool:Pool){
+  const {rows}=await pool.query<{id:string}>(`SELECT id FROM live_jobs
+    WHERE ready_at IS NOT NULL AND body @> '{"feed":true,"onFileChange":true}'`)
+  return rows.map(r=>r.id)
+}
+
+// A changed file stamp is only a hint. Resolve the owner, lock the visible row,
+// then re-check the explicit opt-in. File data is read by the normal worker.
+// Repeated events share one pending check. Never shorten a running lease.
+export async function wakeForFile(pool:Pool,id:string,now=Date.now(),firstSeenChange?:number){
+  return tx(pool,async c=>{
+    const {rows:[key]}=await c.query<{tenant:string;scope:string}>(
+      'SELECT tenant,scope FROM live_jobs WHERE id=$1 AND ready_at IS NOT NULL FOR UPDATE',[id])
+    if(!key)return false
+    await setScope(c,key.tenant,key.scope)
+    const job=await lockJob(c,id)
+    if(!job?.feed||!job.onFileChange||!['active','failed','running'].includes(job.status)||job.fileCheckAt)return false
+    if(firstSeenChange&&job.lastFileCheckAt&&firstSeenChange<=Date.parse(job.lastFileCheckAt))return false
+    const cooldown=job.lastFileCheckAt?Date.parse(job.lastFileCheckAt)+10000:0
+    const at=new Date(Math.max(now,cooldown)).toISOString()
+    if(job.status==='running'){
+      // Keep a dirty flag without changing the fence for the ongoing run.
+      await c.query("UPDATE live_jobs SET body=jsonb_set(body,'{fileCheckAt}',to_jsonb($1::text)) WHERE id=$2",[at,id])
+    }else{
+      // Keep a later file wake even when a nearer case is still open.
+      // If that case closes early, watchDeadline must be able to restore it.
+      job.fileCheckAt=at
+      if(!job.nextAt||Date.parse(at)<Date.parse(job.nextAt))job.nextAt=at
+      await write(c,job)
+    }
+    return true
+  })
+}
+
+// Unscoped lookups read only owner keys and due time, never business content.
+// A slow investigation holds no connection or row lock while it reads its sources.
+export async function claimLive(pool:Pool,leaseMs:number):Promise<Claim|null>{
+  return tx(pool,async c=>{
+    const {rows:[key]}=await c.query<{id:string;tenant:string;scope:string}>(`
+      SELECT id,tenant,scope FROM live_jobs WHERE ready_at<=clock_timestamp()
+      ORDER BY ready_at,id FOR UPDATE SKIP LOCKED LIMIT 1`)
+    if(!key)return null
+    await setScope(c,key.tenant,key.scope)
+    const job=await lockJob(c,key.id)
+    if(!job||job.status==='paused'||job.status==='revoked')return null
+    job.status='running'
+    job.nextAt=null
+    const startedAt=Date.now()
+    const fileChange=!!job.fileCheckAt
+    delete job.fileCheckAt
+    if(job.onFileChange&&job.feed)job.lastFileCheckAt=new Date(startedAt).toISOString()
+    await write(c,job,new Date(startedAt+leaseMs).toISOString())
+    return {tenant:key.tenant,scope:key.scope,job,startedAt,fileChange}
+  })
+}
+
+export async function renewLive(pool:Pool,claim:Claim,leaseMs:number):Promise<boolean>{
+  return tx(pool,async c=>{
+    await setScope(c,claim.tenant,claim.scope)
+    const ack=await c.query(`UPDATE live_jobs SET ready_at=clock_timestamp()+$1::int*interval '1 millisecond'
+      WHERE id=$2 AND body->>'rev'=$3 AND body->>'status'='running' AND ready_at>clock_timestamp()`,
+      [leaseMs,claim.job.id,String(claim.job.rev)])
+    return ack.rowCount===1
+  })
+}
+
+export async function finishLive(pool:Pool,claim:Claim,outcome:Outcome):Promise<boolean>{
+  return tx(pool,async c=>{
+    await setScope(c,claim.tenant,claim.scope)
+    const {rows:[current]}=await c.query<{body:LiveJob}>(`
+      SELECT body FROM live_jobs WHERE id=$1 AND ready_at>clock_timestamp() FOR UPDATE`,[claim.job.id])
+    const job=current?.body
+    if(!job||job.status!=='running'||job.rev!==claim.job.rev)return false
+    if('interrupted' in outcome){
+      queue(job)
+    }else{
+      const bridgePending=await finishBridgeEvents(c,job,'result' in outcome?outcome.result:undefined)
+      if('result' in outcome){
+        const run=outcome.result
+        if(claim.fileChange)run.trace.unshift('发现专属 CSV 文件变更，已合并重复事件并提前复查。')
+        if(job.approved!==run.tool?.version)delete job.approved
+        rememberRun(job,run)
+        job.runs=[run,...job.runs.slice(0,9)]
+        job.status='active'
+        delete job.error
+      }else{
+        job.status='failed'
+        retireProofs(job,new Date().toISOString(),'资料读取失败，需重新验收。')
+        job.error=outcome.error
+        rememberFailure(job,claim.startedAt)
+      }
+      // Coalesce missed intervals after sleep. If the reminder became due
+      // during this run, retry immediately once, including on read failure.
+      const now=Date.now()
+      const cycle=now+job.everyMinutes*60_000
+      job.periodAt=new Date(cycle).toISOString()
+      const deadline=bridgePending?now:watchDeadline(job,cycle,claim.startedAt)
+      job.nextAt=new Date(Math.max(now,deadline)).toISOString()
+    }
+    await write(c,job)
+    return true
+  })
+}
+
+
+// The other screens need change stamps only, never full evidence.
+export const liveBadges=(pool:Pool,s:Context)=>scoped(pool,s,scopeOf(s),async c=>{
+  const result=await c.query<{id:string;at:string}>(`
+    SELECT id, coalesce(body #>> '{pendingDue,at}',body #>> '{runs,0,attention,at}') AS at FROM live_jobs
+    WHERE (body->>'status' IN ('active','running','queued','failed') AND body #>> '{pendingDue,at}' IS NOT NULL)
+       OR (body->>'status' IN ('active','running','queued') AND body #>> '{runs,0,attention,at}' IS NOT NULL)`)
+  return result.rows
+})

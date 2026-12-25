@@ -133,7 +133,7 @@ function quotedFromGoal(value:string,goal:string){
   return true
 }
 export function userLinks(goal:string){
-  const pattern=/(?:https?:\/\/[^\s<>"'“”《》。，；！、）)]+|(?<![a-z0-9\/@._-])(?:[a-z0-9-]+\.)+(?:cn|com|org|net|edu|gov|hk|io|dev|app|ai|info|me|co|uk|jp|fr|de|us|tv|wiki)(?![a-z0-9_.-])(?:\/[^\s<>"'“”《》。，；！、）)]*)?)/ig
+  const pattern=/(?:https?:\/\/[^\s<>"'“”《》。，；！、）)]+|(?<![a-z0-9/@._-])(?:[a-z0-9-]+\.)+(?:cn|com|org|net|edu|gov|hk|io|dev|app|ai|info|me|co|uk|jp|fr|de|us|tv|wiki)(?![a-z0-9_.-])(?:\/[^\s<>"'“”《》。，；！、）)]*)?)/ig
   const out:string[]=[]
   for(const [token] of goal.matchAll(pattern)){
     const raw=token.replace(/[,.!?;]+$/,'')

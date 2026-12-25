@@ -14,7 +14,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--stage',type=Path,default=root/'.local/staging/Nexus')
 parser.add_argument('--node',type=Path,default=Path(shutil.which('node') or 'node.exe'))
 parser.add_argument('--dist',type=Path,default=root/'.local/ready')
-parser.add_argument('--out',type=Path,default=root/'release/Nexus-v0.14-Windows-x64.zip')
+parser.add_argument('--out',type=Path,default=root/'release/Nexus-v0.15-rc1-Windows-x64.zip')
 parser.add_argument('--extract',type=Path,help='an empty target for local verification')
 parser.add_argument('--reuse',type=Path,help='previous locally verified Windows zip with the same production lock')
 args=parser.parse_args()
@@ -73,6 +73,8 @@ required=[
     'node_modules/playwright-core/index.mjs','node_modules/playwright-core/index.js',
     'node_modules/playwright-core/lib/bootstrap.js','node_modules/playwright-core/lib/coreBundle.js',
     'node_modules/ipaddr.js/package.json','node_modules/ipaddr.js/lib/ipaddr.js',
+    'node_modules/@modelcontextprotocol/sdk/package.json','node_modules/quickjs-emscripten/package.json',
+    'server/kernel/quick-worker.mjs','server/team/store.ts','server/kernel/store.ts','server/live/store.ts',
     'dist/index.html','server/main.ts','server/agent/sandbox.ts','server/agent/linux/launch.py',
     'server/agent/linux/browser.py','server/agent/linux/files.py','scripts/setup-workspace.py',
 ]

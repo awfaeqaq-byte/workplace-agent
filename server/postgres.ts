@@ -2,7 +2,7 @@ import { promisify } from 'node:util'
 import { execFile, spawn } from 'node:child_process'
 import { mkdir, readFile, writeFile, access, unlink, mkdtemp, symlink, rmdir, rename } from 'node:fs/promises'
 import { join, resolve,dirname } from 'node:path'
-import { tmpdir } from 'node:os'
+import { devNull, tmpdir } from 'node:os'
 import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:net'
 import pg from 'pg'
@@ -63,7 +63,7 @@ export async function connection():Promise<pg.PoolConfig> {
   if (!Number.isSafeInteger(file.port) || file.port<1024 || file.port>65535 || !/^[a-f0-9]{64}$/.test(file.password)) throw Error('本地数据库配置无效')
   return { host:'127.0.0.1', user:'nexus_init', database:'postgres', password:file.password,
     port:file.port, connectionTimeoutMillis: 4000, idleTimeoutMillis: 8_000,
-    statement_timeout: 10_000, application_name: 'Nexus v0.14' }
+    statement_timeout: 10_000, application_name: 'Nexus workbench' }
 }
 
 // Use the platform binaries supplied by embedded-postgres. On Windows invoke pg_ctl
@@ -101,10 +101,11 @@ export async function openCluster() {
     const options = `-h 127.0.0.1 -p ${config.port} -c max_connections=36 -c shared_buffers=32MB -c timezone=UTC -c log_min_messages=warning`
     // No inherited pipe handles: Windows postmaster keeps pg_ctl's descriptors alive.
     await new Promise<void>((ok,fail)=>{
-      const ctl=spawn(pg_ctl,['start','-w','-t','35','-D',databaseDir,'-l',join(localRoot,'postgres.log'),'-o',options],
+      const privateLog=process.env.NEXUS_PRIVATE_LOG==='1'
+      const ctl=spawn(pg_ctl,['start','-w','-t','35','-D',databaseDir,'-l',privateLog?devNull:join(localRoot,'postgres.log'),'-o',options],
         {...exeOptions,stdio:'ignore'})
       ctl.once('error',fail)
-      ctl.once('exit',code=>code===0?ok():fail(Error('数据库未启动，详见 '+join(localRoot,'postgres.log'))))
+      ctl.once('exit',code=>code===0?ok():fail(Error(privateLog?'数据库未启动，请检查目录权限、磁盘空间和端口。':'数据库未启动，详见 '+join(localRoot,'postgres.log'))))
     })
   }
   const pool = new pg.Pool({...config, max:10})

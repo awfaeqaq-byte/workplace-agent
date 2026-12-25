@@ -1,5 +1,5 @@
 import {useState} from 'react'
-import {AlarmClock, Archive, ArrowRight, BrainCircuit, ChevronRight, CircleCheck, EyeOff, Files, History, Lightbulb, LockKeyhole, MessageSquare, Moon, Plus, RefreshCw, SendHorizontal, Settings2, ShieldCheck, Sparkles} from 'lucide-react'
+import {AlarmClock, BrainCircuit, ChevronRight, CircleCheck, EyeOff, Files, Lightbulb, MessageSquare, Moon, RefreshCw, SendHorizontal} from 'lucide-react'
 import type { FlowProps } from '../shared/flows.ts'
 import {Ask} from './Ask.tsx'
 import './memory.css'

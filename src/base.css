@@ -134,3 +134,19 @@ code,.mono{font-family:var(--mono);font-size:.94em;font-weight:400}
   .modal-head{padding:16px 18px}.modal-body{padding:18px}.modal.drawer{border-radius:0}.actor-list button{padding:8px 10px}
 }
 @media(prefers-reduced-motion:reduce){*,*:after,*:before{animation-duration:.001ms!important;transition:none!important;scroll-behavior:auto!important}}
+
+.demo-fold{margin-top:18px;padding-top:9px;border-top:1px solid var(--rule)}
+.demo-fold>summary{display:flex;align-items:center;gap:13px;cursor:pointer;color:#647973;font-size:13px;padding:10px 14px;list-style:none}
+.demo-fold>summary>svg:last-child{margin-left:auto}
+.demo-fold[open]>summary>svg:last-child{transform:rotate(180deg)}
+.demo-fold>summary:hover{color:var(--green)}
+.demo-fold>summary::-webkit-details-marker{display:none}
+.demo-fold .navset{margin-top:8px}
+.side-body nav{padding-bottom:10px}
+/* Shield the workspace and any previously open editor during session checks. */
+.app[inert]{visibility:hidden}
+.session-reconnect{width:min(410px,calc(100vw - 36px));margin:auto;padding:clamp(22px,5vw,32px);border:1px solid var(--rule);border-radius:20px;background:var(--paper);color:var(--ink);box-shadow:0 9px 36px #1631300a}
+.session-reconnect::backdrop{background:#eff4f1}
+.session-reconnect h2{font-size:19px;line-height:1.4}
+.session-reconnect p{margin:12px 0;color:var(--text);line-height:1.75}
+.session-reconnect button{margin-top:8px}

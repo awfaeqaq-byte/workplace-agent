@@ -2,9 +2,10 @@ import {randomUUID} from 'node:crypto'
 import type {Pool} from 'pg'
 import type {Desk,Thread,Turn} from '../../shared/chat.ts'
 import {scoped,notify,setScope,fail,type Context,type Client} from '../store.ts'
+import {companionPin} from '../companion/chat.ts'
 import {saveProposalTx} from './sales-tools.ts'
 
-type Body={id:string;turns:Turn[];pins:Partial<Record<Desk,string>>}
+type Body={id:string;turns:Turn[];pins:Partial<Record<Desk|'companion',string>>}
 export type ThreadData=Thread & {pins:Body['pins']}
 const fresh=():Body=>({id:randomUUID(),turns:[],pins:{}})
 const scope=(s:Context)=>'conversation-'+s.actor
@@ -35,7 +36,8 @@ async function pin(c:Client,desk:Desk,lockSales=false) {
   return v?String(v.rev):null
 }
 async function unchanged(c:Client,s:Context,pins:Body['pins'],lockSales=false){
-  for(const desk of Object.keys(pins).sort() as Desk[]){
+  for(const desk of Object.keys(pins).sort() as (Desk|'companion')[]){
+    if(desk==='companion'){if(pins[desk]!==await companionPin(c,s))return false;continue}
     await setScope(c,s.tenant,desk)
     if(pins[desk]!==await pin(c,desk,lockSales))return false
   }
@@ -70,6 +72,37 @@ async function writeThread(c:Client,s:Context,rev:number,body:Body):Promise<Thre
   if(!result.rowCount)fail(409)
   await notify(c,s.tenant,scope(s))
   return {...body,rev:result.rows[0].rev}
+}
+
+// The inbox receives a change stamp only. Load the actual turns, including
+// inaccessible past versions, only after explicit consent to delete them.
+export async function historyForRemoval(c:Client,s:Context,expected?:number):Promise<{rev:number;thread?:ThreadData}>{
+  await setScope(c,s.tenant,scope(s))
+  if(expected===undefined){
+    const result=await c.query<{rev:number}>('SELECT rev FROM flows WHERE scope=$1',[scope(s)])
+    return {rev:result.rows[0]?.rev??0}
+  }
+  const row=(await c.query<{body:Body;rev:number}>('SELECT body,rev FROM flows WHERE scope=$1 FOR UPDATE',[scope(s)])).rows[0]
+  if((row?.rev??0)!==expected)fail(409,'对话已在其他窗口更新，请刷新后重新确认清除范围。')
+  return {rev:expected,thread:row?{...row.body,rev:row.rev}:undefined}
+}
+
+// Delete whole question/answer pairs and their trace. Text coincidence is
+// never enough to delete a turn. Leave independent business pins untouched.
+export async function eraseMemoryTurns(c:Client,s:Context,thread:ThreadData,itemId:string|undefined,
+  before:string,after:string,approved:ReadonlyMap<string,string>){
+  const personal=(id:string)=>id.startsWith('personal-')
+  const turns=thread.turns.filter(t=>!t.refs.some(r=>itemId?r.id==='personal-'+itemId:personal(r.id)))
+  const removedTurns=thread.turns.length-turns.length
+  const pins={...thread.pins}
+  const keep=turns.flatMap(t=>t.refs.filter(r=>personal(r.id)))
+  if(!keep.length)delete pins.companion
+  else if(before&&after&&thread.pins.companion===before&&keep.every(r=>approved.get(r.id)===r.quote))
+    pins.companion=after
+  if(!removedTurns&&pins.companion===thread.pins.companion)return {historyRev:thread.rev,removedTurns}
+  await setScope(c,s.tenant,scope(s))
+  const updated=await writeThread(c,s,thread.rev,{id:thread.id,turns,pins})
+  return {historyRev:updated.rev,removedTurns}
 }
 
 // Select the proposal from the role's persisted conversation. The client

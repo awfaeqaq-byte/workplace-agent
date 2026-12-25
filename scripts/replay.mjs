@@ -114,7 +114,7 @@ async function withServer(run) {
       // is closed and the private cluster's postmaster has exited.
       assert.equal(dirname(folder),parent)
       assert.match(basename(folder),/^nexus-replay-[A-Za-z0-9]{6}$/)
-      if(existsSync(join(folder,'pgdata','postmaster.pid')))throw Error('临时库仍在运行，已保留 '+folder)
+      assert.ok(!existsSync(join(folder,'pgdata','postmaster.pid')),'临时库仍在运行，已保留 '+folder)
       await rm(folder,{recursive:true,maxRetries:5,retryDelay:200})
     } finally {
       for(const signal of ['SIGINT','SIGTERM'])process.off(signal,cancel)

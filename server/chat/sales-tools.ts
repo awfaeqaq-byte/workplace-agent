@@ -96,6 +96,7 @@ export async function saveProposalTx(c:Client,s:Context,expected:Expected,conten
     const v=await personal(c,s)
     if(!canCompose(v)||t.expires_at)changed()
     if(typeof content!=='string'||!content.trim()||content.length>4000||!content.isWellFormed()||
+      // oxlint-disable-next-line no-control-regex -- Reject or strip control bytes at the input boundary.
       /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/u.test(content))fail(400,'私稿正文应为 1 至 4000 字。')
     const text=content.trim()
     if(containsSecretLike(text)||/(?:密码|口令|令牌|密钥|password|api[_ -]?key|token)\s*[:：=]\s*\S/i.test(text))

@@ -1,0 +1,167 @@
+import {useEffect,useRef,useState} from 'react'
+import {ArrowRight,Braces,ChevronDown,FileUp,Globe2,LockKeyhole,Play,Plus,Search,Trash2} from 'lucide-react'
+import {modes,type Intent,type Mode,type StudioState,type ToolSpec} from '../shared/kernel.ts'
+import {type Draft,engineFor,makeIntent,studioApi} from './studio-client.ts'
+import {StudioFiles} from './StudioFiles.tsx'
+import {Overlay} from './ui.tsx'
+
+type Props={reload:()=>Promise<void>;state:StudioState;rev:number;d:Draft;set:(d:Draft)=>void;busy:boolean;start:(i:Intent)=>void;warn:(s:string)=>void}
+const help:Record<Mode,string>={
+  agent:'根据目标检查资料、调用可用工具并复核结果。',
+  author:'把一次分析变成可重复使用的程序。可添加独立样例检验计算口径。',
+  skill:'把已检查的程序用在另一份资料上，沿用保存时的核对样例。',
+  summarize:'提取事实、疑点和下一步。请对照原文核实模型意见。',
+  custom:'在隔离环境里处理数据。每次运行都有时间和内存上限。',
+  mcp:'读取管理员授权的工具目录。只有再次确认后，指定服务才会收到参数。'
+}
+function Remote({state,d,rev,set,warn}:Props){
+  const [tools,setTools]=useState<ToolSpec[]>([])
+  const [reading,setReading]=useState(false)
+  const abort=useRef<AbortController|null>(null)
+  useEffect(()=>()=>abort.current?.abort(),[])
+  const inspect=async()=>{
+    abort.current?.abort()
+    const ctrl=abort.current=new AbortController()
+    setReading(true);warn('')
+    try{
+      const {tools}=await studioApi<{tools:ToolSpec[]}>(rev,ctrl.signal,{op:'inspect',service:d.service})
+      if(ctrl.signal.aborted)return
+      setTools(tools)
+      if(!tools.length)warn('没有当前岗位可用的工具。')
+    }catch(e){if(!ctrl.signal.aborted)warn((e as Error).message)}
+    finally{if(!ctrl.signal.aborted)setReading(false)}
+  }
+  if(!state.servers.length)return <div className="st-note">
+    <b>当前岗位还没有可用的 MCP 服务</b><p>由管理员在服务端配置 NEXUS_INTEGRATIONS，指定团队、岗位、地址及允许的工具。凭据仅保存在服务端。</p>
+    <a href="#/bridge">查看企业事件与业务办理 <ArrowRight size={14}/></a></div>
+  return <div className="st-stack">
+    <div className="st-actions"><label className="st-fill">服务
+      <select disabled={reading} value={d.service} onChange={e=>{setTools([]);set({...d,service:e.target.value,remote:undefined,params:''})}}>
+        <option value="">选择已连接的服务</option>{state.servers.map(s=><option key={s.id} value={s.id} disabled={!s.ready}>{s.title} · {s.host}{s.ready?'':' · 暂不可用'}</option>)}
+      </select></label>
+      <button type="button" className="btn" onClick={inspect} disabled={!d.service||reading}><Search size={14}/>{reading?'读取中':'读取工具'}</button>
+    </div>
+    {(tools.length>0||d.remote)&&<label>工具<select value={d.remote?.fingerprint??''} onChange={e=>{
+      const tool=tools.find(t=>t.fingerprint===e.target.value)
+      set({...d,remote:tool,params:tool?.example??''})
+    }}><option value="">选择授权范围内的工具</option>
+      {(tools.length?tools:d.remote?[d.remote]:[]).map(t=><option key={t.name} value={t.fingerprint}>{t.name} · {t.description}</option>)}</select></label>}
+    {d.remote&&<>
+      <details><summary>查看服务提供的参数说明</summary><p>{d.remote.description}</p><pre>{JSON.stringify(JSON.parse(d.remote.schema),null,2)}</pre></details>
+      <label>发送的参数 · JSON<textarea className="st-script" value={d.params} onChange={e=>set({...d,params:e.target.value})} rows={5} maxLength={16000}/></label>
+    </>}
+  </div>
+}
+export function StudioForm(props:Props){
+  const {d,set,state,busy,start,warn}=props
+  const engine=engineFor(d,state)
+  const remote=d.mode==='mcp'
+  const scripted=['custom','skill'].includes(d.mode)
+  const supportsWeb=['agent','summarize'].includes(d.mode)
+  const [preview,previewSet]=useState<Intent>()
+  const file=useRef<HTMLInputElement>(null)
+  const enabled=state.skills.filter(s=>s.enabled)
+  const choose=(mode:Mode)=>{
+    const selected=mode==='summarize'&&engine.id==='rules'?state.models.find(m=>m.available&&m.location==='local')?.id:d.model
+    set({...d,mode,model:selected??''})
+  }
+  const importFile=async(f?:File)=>{
+    if(!f)return
+    try{
+      if(!/\.(csv|json|tsv|txt|log|md)$/i.test(f.name)||f.size>400000)throw Error('请上传 400 KB 以内的 CSV、TSV、JSON 或纯文本。')
+      const text=new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer())
+      if(text.length>100000)throw Error('资料超过十万字，请先截取需要的部分。')
+      set({...d,text})
+    }catch(e){warn(e instanceof TypeError?'请先将文件转为 UTF-8 编码。':(e as Error).message)}
+  }
+  return <form className="panel st-new" onSubmit={e=>{
+    e.preventDefault()
+    try{
+      const input=makeIntent(d,state)
+      if(input.public||input.external)previewSet(input)
+      else start(input)
+    }catch(e){warn((e as Error).message)}
+  }}>
+    <div className="st-line"><h2>新委托</h2><label className="st-mode">
+      <select aria-label="执行方式" value={d.mode} onChange={e=>choose(e.target.value as Mode)}>
+        {Object.entries(modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+      </select><ChevronDown size={14}/></label></div>
+    <textarea className="st-goal" maxLength={600} required aria-label="委托目标" value={d.goal} autoComplete="off" rows={2}
+      onChange={e=>set({...d,goal:e.target.value})} placeholder={remote?'用一句话记录调用目的':'想让管家完成什么？'}/>
+    <p className="st-muted">{help[d.mode]}</p>
+    {remote?<Remote {...props}/>:<>
+      {d.mode==='skill'&&<div>
+        <label>选择已保存的工具<select value={d.skill} onChange={e=>set({...d,skill:e.target.value})} required>
+          <option value="">{enabled.length?'请选择':'还没有启用的工具'}</option>
+          {enabled.map(s=><option key={s.id} value={s.id+'@'+s.rev}>{s.title}{s.columns.length?' · '+s.columns.join('、'):''}</option>)}
+        </select></label>
+        {!enabled.length&&<button type="button" className="st-link" onClick={()=>choose('author')}>先生成一个工具 <ArrowRight size={13}/></button>}
+      </div>}
+      <div className="st-source">
+        <div className="st-line">
+          <div className="st-tabs" aria-label="资料来源">{(['note','file','job'] as const).map((k,i)=>
+            <button key={k} type="button" aria-pressed={d.kind===k} onClick={()=>set({...d,kind:k})}>{['本次输入','工作区文件','调查结果'][i]}</button>)}</div>
+          {d.kind==='note'&&<>
+            <input hidden type="file" ref={file} accept=".csv,.tsv,.txt,.log,.md,.json" onChange={e=>{
+              void importFile(e.target.files?.[0]);e.target.value=''
+            }}/>
+            <button type="button" className="st-link" onClick={()=>file.current?.click()}><FileUp size={15}/>选文件</button></>}
+        </div>
+        {d.kind==='note'?<textarea className="st-data" aria-label="本次资料" value={d.text} rows={5} maxLength={100000}
+          onChange={e=>set({...d,text:e.target.value})} placeholder={'粘贴原始记录、CSV 或 JSON，也可以导入本机文件。'+(supportsWeb&&d.lookup?'仅查公开资料时可留空。':'')}/>:
+          d.kind==='file'?state.files.length?<label>文件版本<select required value={d.file} onChange={e=>set({...d,file:e.target.value})}><option value="">从我的电脑中选择</option>
+            {state.files.map(f=><option key={f.version} value={f.version}>{f.name} · {Math.ceil(f.size/1024)} KB</option>)}</select></label>:
+            <p>暂无文件。<a href="#/assistant?computer=1">打开管家电脑 <ArrowRight size={13}/></a></p>:
+          state.jobs.length?<label>选择一份完成的调查<select required value={d.job} onChange={e=>set({...d,job:e.target.value})}>
+            <option value="">选择最新一轮</option>{state.jobs.map(j=><option key={j.id} value={j.id+'@'+j.rev}>{j.goal} · {j.summary}</option>)}</select></label>:
+          <p>还没有可用的调查。<a href="#/live">发起主动调查 <ArrowRight size={13}/></a></p>}
+        {d.kind!=='job'&&<StudioFiles state={state} rev={props.rev} text={d.kind==='note'?d.text:''}
+          file={d.kind==='file'?state.files.find(f=>f.version===d.file):undefined}
+          use={async f=>{await props.reload();set({...d,kind:'file',file:f?.version??''})}}/>}
+      </div>
+      {d.mode==='custom'&&<div className="st-stack">
+        <label>JavaScript 函数体<textarea value={d.script} rows={8} maxLength={12000} required className="st-script" spellCheck={false}
+          onChange={e=>set({...d,script:e.target.value})} placeholder={'return rows.map(row => row["客户"])'}/></label>
+        <p className="st-muted">可用 rows（记录数组）、headers（列名）、text（原文）。请用 return 返回可转为 JSON 的值。CSV 的单元格是字符串。</p>
+      </div>}
+      {!scripted&&<div className="st-engine">
+        <label>使用的引擎<select aria-label="使用的引擎" value={engine.id} onChange={e=>set({...d,model:e.target.value,lookup:e.target.value==='rules'?false:d.lookup})}>
+          {state.models.map(m=><option key={m.id} value={m.id} disabled={!m.available||m.id==='rules'&&(d.mode==='summarize'||supportsWeb&&d.lookup)}>{m.title} · {m.model}{m.host?' · '+m.host:''}{m.available?'':'（不可用）'}</option>)}
+        </select></label>
+        {engine.id==='rules'&&<p className="st-muted">支持分组求和、平均、极值、计数和两列加减乘。可以试试“按产线汇总数量 × 单价”。</p>}
+      </div>}
+      {supportsWeb&&engine.id!=='rules'&&<div className="st-stack">
+        <label className="st-check"><input type="checkbox" checked={d.lookup} onChange={e=>set({...d,lookup:e.target.checked})}/><Globe2 size={15}/>补充查阅公开资料</label>
+        {d.lookup&&<>
+          <label>公开检索词<input value={d.query} maxLength={140} onChange={e=>set({...d,query:e.target.value})} placeholder="可留空，请勿包含内部信息"/></label>
+          <label>指定网址<textarea value={d.urls} onChange={e=>set({...d,urls:e.target.value})} rows={2} placeholder="每行一个公开网址，最多四个"/></label>
+        </>}
+      </div>}
+      {['agent','author','custom'].includes(d.mode)&&<details className="st-examples" open={d.samples.length?true:undefined}>
+        <summary><Braces size={16}/>核对样例{d.samples.length?' · '+d.samples.length:'（可选）'}</summary>
+        <p className="st-muted">用不同的输入和你已知的答案验算。未通过时将拒绝保存工具。</p>
+        {d.samples.map((s,i)=><div key={i} className="st-case">
+          <label>输入 {i+1}<textarea rows={3} value={s.input} maxLength={8000} required onChange={e=>set({...d,samples:d.samples.map((v,j)=>i===j?{...v,input:e.target.value}:v)})}/></label>
+          <label>预期结果 · JSON<textarea rows={3} value={s.expected} maxLength={8000} required onChange={e=>set({...d,samples:d.samples.map((v,j)=>i===j?{...v,expected:e.target.value}:v)})}/></label>
+          <button type="button" className="icon" aria-label={'移除样例 '+(i+1)} onClick={()=>set({...d,samples:d.samples.filter((_,j)=>i!==j)})}><Trash2 size={15}/></button>
+        </div>)}
+        {d.samples.length<4&&<button type="button" className="st-link" onClick={()=>set({...d,samples:[...d.samples,{input:'',expected:''}]})}><Plus size={14}/>添加核对样例</button>}
+      </details>}
+    </>}
+    <div className="st-line st-submit">
+      <small><LockKeyhole size={13}/>{remote?'先预览，不会直接调用':engine.location==='operator'||supportsWeb&&d.lookup?'发送前将请你核对范围':'资料仅在当前服务处理'}</small>
+      <button className="btn primary" disabled={busy||d.goal.trim().length<2||remote&&!d.remote||!engine.available||d.mode==='summarize'&&engine.id==='rules'}>
+        <Play size={14} fill="currentColor"/>{busy?'正在提交':remote?'预览参数':'交给管家'}</button>
+    </div>
+    {preview&&<Overlay title="核对本次数据流向" close={()=>previewSet(undefined)}>
+      <div className="st-consent">
+        {preview.public&&<><b>公开查询</b><p>检索词将发给必应。管家会读取指定页面、搜索结果及相关公开链接。</p>
+          <pre>{[preview.public.query,...preview.public.urls].filter(Boolean).join('\n')||'未指定公开资料'}</pre></>}
+        {preview.external&&<><b>{engine.title} · {engine.host}</b><p>向此模型端点发送目标、选定资料的原文片段或字段、样例、候选程序，以及可能的公开资料片段与计算结果。仅限本次任务。</p>
+          <pre>{preview.goal+'\n'+(preview.source.kind==='note'?preview.source.text.slice(0,300):preview.source.kind==='file'?preview.source.name:'所选调查摘要，客户及制度类仅含汇总')}</pre></>}
+        <div className="actions-row end"><button type="button" className="btn" onClick={()=>previewSet(undefined)}>返回修改</button>
+          <button type="button" className="btn primary" onClick={()=>{previewSet(undefined);start(preview)}}>仅本次允许</button></div>
+      </div>
+    </Overlay>}
+  </form>
+}

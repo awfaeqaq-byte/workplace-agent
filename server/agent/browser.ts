@@ -35,6 +35,7 @@ async function readWithin<T>(read:Promise<T>,ms:number,signal?:AbortSignal):Prom
     return await Promise.race([read,wait(ms,undefined,{signal:stop,ref:false}).then(()=>{throw Error('页面读取超时。')})])
   }finally{timer.abort()}
 }
+// oxlint-disable-next-line no-control-regex -- Reject or strip control bytes at the input boundary.
 const short=(s:string,n:number)=>clipAtWord(s.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' '),n).toWellFormed()
 function label(s:string,n=100){
   return sensitive(s)?'（敏感内容已隐藏）':short(s,n)
@@ -44,7 +45,7 @@ function publicUrl(s:string){
     const u=new URL(s)
     if(!['http:','https:'].includes(u.protocol))return 'about:blank'
     u.username=u.password=u.hash=''
-    for(const key of [...u.searchParams.keys()]){
+    for(const key of Array.from(u.searchParams.keys())){
       if(/token|key|pass|auth|code|sig|cred|secret|session|cookie|state|ticket/i.test(key))u.searchParams.delete(key)
     }
     return label(u.href,350)
@@ -57,6 +58,7 @@ function checkWebAddress(s:string){
   return url.href
 }
 function filename(s:string){
+  // oxlint-disable-next-line no-control-regex -- Reject or strip control bytes at the input boundary.
   const base=(s.split(/[/\\]/).pop()||'').replace(/[\x00-\x1f<>:"|?*\u202a-\u202e\u2066-\u2069]/g,'_')
     .trim().replace(/^[. ]+|[. ]+$/g,'')
   if(!base||/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(base)||base.length>180)throw Error('文件名不可用。')
@@ -281,6 +283,39 @@ export class DeskBrowser{
     const active=this.page
     if(!active||active.isClosed())throw Error('当前标签页已关闭。')
     return active
+  }
+  // Only visible snapshot handles are eligible. Never let the model supply
+  // selectors or inspect arbitrary form values on another origin.
+  async formControl(source:string,kind:'link'|'field'|'submit',target:string){
+    const page=this.current(),generation=this.epoch
+    if(page.url()!==source)return expired()
+    for(const [id,ref] of this.refs){
+      if(await ref.node.ownerFrame()!==page.mainFrame())continue
+      const ok=await ref.node.evaluate((el,[kind,target])=>{
+        if(kind==='link')return el instanceof HTMLAnchorElement&&el.href===target&&!el.target&&!el.hasAttribute('download')
+        if(kind==='submit')return el instanceof HTMLButtonElement&&el.type==='submit'&&el.form?.action===target
+        return (el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)&&el.name===target
+      },[kind,target])
+      if(ok&&generation===this.epoch&&page===this.current())return id
+    }
+    throw Error('页面没有可见的指定链接或输入框。')
+  }
+  async boundForm(source:string,destination:string){
+    const page=this.current(),generation=this.epoch
+    if(page.url()!==source)return expired()
+    const values=await page.evaluate(destination=>{
+      const f=document.forms[0]
+      if(document.forms.length!==1||!f||f.action!==destination||f.method!=='post'||f.target||
+        f.enctype!=='application/x-www-form-urlencoded'||f.elements.length!==3)return
+      const [a,b,button]=Array.from(f.elements)
+      if(!(a instanceof HTMLInputElement)||a.name!=='reference'||a.type!=='text'||a.disabled||a.readOnly||
+        !(b instanceof HTMLTextAreaElement)||b.name!=='memo'||b.disabled||b.readOnly||
+        !(button instanceof HTMLButtonElement)||button.type!=='submit'||button.disabled||button.name||
+        ['formaction','formmethod','formtarget','formenctype'].some(k=>button.hasAttribute(k)))return
+      return {reference:a.value,memo:b.value}
+    },destination)
+    if(!values||page!==this.current()||generation!==this.epoch)throw Error('表单结构与允许的字段不符，未执行。')
+    return {page,values}
   }
   private stamp(){
     const p=this.current()
@@ -517,7 +552,7 @@ export class DeskBrowser{
         if(selected===this.page)break
       }
       if(this.received!==n){
-        await readWithin(Promise.all([...this.downloads]),31_000,signal)
+        await readWithin(Promise.all(this.downloads),31_000,signal)
         signal.throwIfAborted()
         return this.downloadState||this.lastEffect||'页面开始下载。'
       }
@@ -574,7 +609,8 @@ export class DeskBrowser{
         return
       case 'key':
         if(!humanKeys.has(e.key))throw Error('此快捷键不受支持。')
-        await p.keyboard.press(e.key)
+        // A local browser uses the platform's accelerator. WSL Chromium uses Control.
+        await p.keyboard.press(process.platform==='darwin'?e.key.replace(/^Control\+([A-Za-z])$/,(_,k:string)=>'Meta+'+k.toLowerCase()):e.key)
         return
       case 'text':
         if(typeof e.text!=='string'||!e.text.isWellFormed()||e.text.length>8000||e.text.includes('\0'))throw Error('输入内容无效。')

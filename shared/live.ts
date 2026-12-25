@@ -1,0 +1,74 @@
+import type {ResearchGrant,ResearchReport} from './research.ts'
+import type {PolicyInput,PolicyReport,PolicyReview} from './policy.ts'
+import type {Discovery} from './discovery.ts'
+import type {CrmGrant} from './research-crm.ts'
+import type {PolicyProof,ProofCommand} from './policy-proof.ts'
+import type {BidGrant,BidReport} from './bid.ts'
+// Public contract for the live workbench. No simulated time, demo transitions or credentials.
+export type Mission = {
+  policyVersion?:string
+  key:string; title:string; goal?:string; proposedAt:string; expiresAt:string; origin:string; basis:string[]
+  state:'suggested'|'tracking'|'dismissed'|'closed'|'expired'
+  followAt?:string; reminded?:boolean; receipt?:string; changedAt:string
+}
+export type AlertCycle={id:string;sequence:number;active:boolean}
+export type Notebook = {
+  checks:number; silent:number; entries:{at:string; text:string}[]
+  pinned:string; cases:Mission[]
+  samples?:{id:string;at:string;values:{label:string;unit:string;value:number}[]}[]
+  withheldProjects?:string[]; rejectedPrices?:string[]
+  alertCycles?:AlertCycle[]
+  lastSignal?:string
+}
+export type LiveInput = {
+  bid?:BidGrant
+  crm?:CrmGrant
+  policy?:PolicyInput
+  research?:ResearchGrant
+  goal:string; urls:string[]; query:string; notes:string; everyMinutes:number; feed?:boolean; onFileChange?:boolean; reviewAt?:string; onSignal?:boolean
+}
+export type LiveEvidence = {
+  title:string; url:string; excerpt:string; digest:string; at:string; parent?:string
+}
+export type LiveMetric = {
+  label:string; value:number; unit:string; previous?:number; source:number
+}
+export type LiveProgram = {
+  groupBy?:string
+  fields:{name:string; unit:string; op:string; limit?:number; warning?:string; formula?:string}[]
+  terms:string[]
+}
+export type LiveTool = {
+  program?:LiveProgram
+  name:string; description:string; kind:'table'|'watch'; version:string
+  rules:string[]; checks:string[]; fields:string[]
+}
+export type LiveRun = {
+  bid?:BidReport
+  cycleChanges?:AlertCycle[]
+  policy?:PolicyReport
+  research?:ResearchReport
+  goal?:string; reviewAt?:string; attention?:{at:string; text:string}
+  replaces?:string; reassessment?:string
+  discovery?:Discovery; signal?:string; researched?:string; drift?:string; single?:boolean; steps?:string[]
+  at:string; summary:string; findings:string[]; next:string[]; changes:string[];
+  evidence:LiveEvidence[]; metrics:LiveMetric[]; warnings:string[]; trace:string[];
+  tool?:LiveTool; model?:string; reused:boolean
+}
+export type LiveJob = LiveInput & {
+  policyProofs?:PolicyProof[]
+  policyReviews?:PolicyReview[]
+  fileCheckAt?:string; lastFileCheckAt?:string
+  periodAt?:string; pendingDue?:{at:string;text:string}
+  book?:Notebook; id:string; rev:number; reviewedAt?:string; status:'queued'|'running'|'active'|'paused'|'failed'|'revoked'
+  nextAt:string|null; createdAt:string; runs:LiveRun[]; error?:string; approved?:string
+}
+export type LiveState={jobs:LiveJob[];createdId?:string;replayed?:boolean}
+export type LiveCommand =
+  | {op:'policyProof';id:string;rev:number;entry:ProofCommand}
+  | {op:'policyReview';id:string;rev:number;entry:Omit<PolicyReview,'at'>}
+  | {op:'create'; key?:string; input:LiveInput}
+  | {op:'remember'; id:string; rev:number; note:string}
+  | {op:'case'; id:string; rev:number; key:string; action:'accept'|'dismiss'|'close'|'reschedule'|'reopen'; receipt?:string; followAt?:string}
+  | {op:'update'; id:string; rev:number; input:LiveInput}
+  | {op:'run'|'approve'|'pause'|'resume'|'revoke'|'delete'; id:string; rev:number}

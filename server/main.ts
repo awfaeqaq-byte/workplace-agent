@@ -11,7 +11,9 @@ import { setTimeout as wait } from 'node:timers/promises'
 
 const port=Number(process.env.NEXUS_PORT??4321)
 if(!Number.isInteger(port)||port<1024||port>65535)throw Error('无效的本机端口')
-const guard=createServer()
+// The startup reservation is not an HTTP server. Reject early probes so that
+// unread requests cannot keep guard.close() pending during the handover.
+const guard=createServer(socket=>socket.destroy())
 await new Promise<void>((ok,fail)=>guard.once('error',fail).listen(port,'127.0.0.1',ok))
 const db=await openCluster()
 const workers=new Map<string,ChildProcess>()
@@ -63,7 +65,7 @@ try{
   await new Promise<void>(ok=>guard.close(()=>ok()))
   await app.listen({host:'127.0.0.1',port})
   await writeFile(runfile,JSON.stringify({pid:process.pid,port,secret,instance,owner}),{mode:0o600})
-  console.log(`Nexus 企业 AI 管家  ·  http://127.0.0.1:${port}  ·  合成数据演示`)
+  console.log(`Nexus 企业 AI 管家  ·  http://127.0.0.1:${port}  ·  主动调查与演示工作台`)
 }catch(e){
   console.error(e)
   await close()

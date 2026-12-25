@@ -201,3 +201,5 @@
   .nx-split,.nx-split>.nx-chat{min-height:270px}
   .nx-computer .nx-foot{display:flex;font-size:10px;padding-block:5px}
 }
+
+.nx-studio-open{color:var(--green);font-weight:550;display:flex;align-items:center;gap:3px;font-size:12px;white-space:nowrap}

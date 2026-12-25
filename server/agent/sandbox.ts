@@ -10,6 +10,34 @@ export {fileName,textFile} from '../../shared/workspace.ts'
 
 const root=fileURLToPath(new URL('../../',import.meta.url))
 export const ready=()=>process.platform==='win32'&&existsSync(join(root,'.local/p0/runtime/ready'))
+export const localBrowserMode=process.platform==='darwin'||process.platform==='linux'
+export const localBrowserLabel='本机临时浏览器 · Chromium · 仅公开只读'
+
+// A fresh, non-persistent browser. There is no file or shell child process in
+// this mode. The Node route handler fulfils approved requests itself. Chromium
+// must not independently dial destinations if a request misses interception.
+async function temporaryBrowser(){
+  const env:Record<string,string>={}
+  for(const key of ['PATH','HOME','LANG','LC_ALL','TMPDIR','TMP','TEMP','XDG_RUNTIME_DIR']){
+    if(process.env[key])env[key]=process.env[key]
+  }
+  const candidates=[
+    {},{channel:'chrome'},
+    ...['/Applications/Chromium.app/Contents/MacOS/Chromium','/usr/bin/chromium','/usr/bin/chromium-browser']
+      .filter(p=>existsSync(p)).map(executablePath=>({executablePath})),
+    {channel:'msedge'},
+  ]
+  for(const options of candidates){
+    try{
+      return await chromium.launch({...options,headless:true,chromiumSandbox:true,env,timeout:10000,args:[
+        '--disable-background-networking','--disable-sync','--disable-component-update','--disable-quic',
+        '--host-resolver-rules=MAP * ~NOTFOUND','--proxy-server=http://127.0.0.1:0','--proxy-bypass-list=<-loopback>',
+        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+      ]})
+    }catch{/* The Playwright-managed build and installed browser channels are optional. */}
+  }
+  throw Error('尚未准备可用的本机浏览器，请安装 Chromium 或 Chrome 并确认浏览器可启动。')
+}
 
 function launch(kind:'browser'|'files'){
   if(!ready())throw Error('尚未准备 WSL 工作区，请检查本地组件。')
@@ -55,8 +83,8 @@ function wire(child:Child){
 
 type Pending={resolve:(value:unknown)=>void;reject:(reason:Error)=>void}
 export class Sandbox{
-  private browserProcess:Child
-  private fileProcess:Child
+  private browserProcess?:Child
+  private fileProcess?:Child
   private requests=new Map<number,Pending>()
   private counter=0
   private closed=false
@@ -64,6 +92,7 @@ export class Sandbox{
   private onLoss:()=>void
   constructor(onLoss:()=>void){
     this.onLoss=onLoss
+    if(localBrowserMode)return
     this.fileProcess=launch('files')
     this.browserProcess=launch('browser')
     for(const child of [this.fileProcess,this.browserProcess]){
@@ -89,8 +118,8 @@ export class Sandbox{
   }
   async start(){
     if(this.closed)throw Error('工作区已关闭。')
-    const [browser]=await Promise.all([
-      chromium.connectOverCDP(wire(this.browserProcess),{timeout:45000,isLocal:false,noDefaults:true}),
+    const [browser]=localBrowserMode?[await temporaryBrowser()]:await Promise.all([
+      chromium.connectOverCDP(wire(this.browserProcess!),{timeout:45000,isLocal:false,noDefaults:true}),
       this.request<FileInfo[]>({op:'list'},45000)
     ])
     this.browser=browser
@@ -99,11 +128,12 @@ export class Sandbox{
     return browser.newContext({
       viewport:{width:1120,height:720},screen:{width:1120,height:720},locale:'zh-CN',
       timezoneId:'Asia/Shanghai',serviceWorkers:'block',acceptDownloads:false,
-      permissions:[],javaScriptEnabled:true,bypassCSP:false,ignoreHTTPSErrors:false,
+      permissions:[],javaScriptEnabled:!localBrowserMode,bypassCSP:false,ignoreHTTPSErrors:false,
     })
   }
   private request<T>(payload:object,timeout=20000):Promise<T>{
-    if(this.closed||!this.fileProcess.stdin.writable)return Promise.reject(Error('文件工作区不可用。'))
+    if(localBrowserMode)return Promise.reject(Error('本机临时浏览器只支持公开网页，不提供文件或终端操作。'))
+    if(this.closed||!this.fileProcess?.stdin.writable)return Promise.reject(Error('文件工作区不可用。'))
     const id=++this.counter
     const {resolve,reject,promise}=Promise.withResolvers<unknown>()
     const timer=setTimeout(()=>{
@@ -135,6 +165,6 @@ export class Sandbox{
     for(const {reject} of this.requests.values())reject(Error('工作区已关闭。'))
     this.requests.clear()
     if(this.browser)await Promise.race([this.browser.close().catch(()=>{}),delay(800,undefined,{ref:false})])
-    await Promise.allSettled([terminate(this.browserProcess),terminate(this.fileProcess)])
+    await Promise.allSettled([this.browserProcess&&terminate(this.browserProcess),this.fileProcess&&terminate(this.fileProcess)])
   }
 }

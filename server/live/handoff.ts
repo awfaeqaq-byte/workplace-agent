@@ -1,0 +1,232 @@
+import {randomUUID} from 'node:crypto'
+import type {FastifyInstance,FastifyRequest} from 'fastify'
+import type {Pool} from 'pg'
+import {z} from 'zod'
+import {correspondents,type HandoffState,type HandoffTopic,type Ticket} from '../../shared/handoff.ts'
+import type {LiveJob} from '../../shared/live.ts'
+import type {Actor} from '../../shared/flows.ts'
+import {type Client,type Context,fail,scoped,setScope,tx} from '../store.ts'
+import {otherTeamRoles,withTeamRoster} from '../team/roster.ts'
+import {sensitive} from '../chat/content.ts'
+
+const stamp={id:z.uuid(),rev:z.number().int().positive()}
+const text=(n:number,min=0)=>z.string().trim().min(min).max(n).refine(s=>!sensitive(s)&&!s.includes('\0')&&s.isWellFormed())
+const schema=z.discriminatedUnion('op',[
+  z.strictObject({op:z.literal('preview'),job:z.uuid(),revision:stamp.rev,recipient:z.enum(correspondents),
+    question:text(260,2),excerpt:text(160),hours:z.number().int().min(1).max(168)}),
+  z.strictObject({op:z.literal('send'),...stamp,confirmed:z.literal(true)}),
+  z.strictObject({op:z.literal('reply'),...stamp,confirmed:z.literal(true),reply:text(500,2)}),
+  z.strictObject({op:z.literal('draft'),...stamp,personalJob:z.uuid().optional()}),
+  z.strictObject({op:z.enum(['accept','release','decline','withdraw','retract']),...stamp})
+])
+type Command=z.infer<typeof schema>
+
+// The shared item is a deliberately narrow projection. No notes, source URLs,
+// files, actor permissions or other job fields are copied into it. Revocation
+// runs in the same transaction as the original job change, even after restart.
+async function init(pool:Pool){
+  await tx(pool,c=>c.query(`
+    CREATE TABLE IF NOT EXISTS live_handoffs (
+      id uuid PRIMARY KEY, tenant text NOT NULL,
+      job uuid NOT NULL REFERENCES live_jobs(id) ON DELETE CASCADE,
+      source_rev int NOT NULL, sender text NOT NULL, recipient text NOT NULL CHECK(sender<>recipient),
+      question text NOT NULL, excerpt text NOT NULL, reply text NOT NULL DEFAULT '',
+      rev int NOT NULL DEFAULT 1, status text NOT NULL DEFAULT 'preview',
+      expires timestamptz NOT NULL, updated timestamptz NOT NULL DEFAULT clock_timestamp()
+    );
+    CREATE INDEX IF NOT EXISTS handoff_job ON live_handoffs(job);
+    CREATE INDEX IF NOT EXISTS handoff_tenant ON live_handoffs(tenant,expires);
+    ALTER TABLE live_handoffs ENABLE ROW LEVEL SECURITY;
+    DROP POLICY IF EXISTS handoff_parties ON live_handoffs;
+    CREATE POLICY handoff_parties ON live_handoffs TO nexus_desk
+      USING (tenant=current_setting('nexus.tenant',true) AND (
+        'live-'||sender=current_setting('nexus.scope',true) OR (
+          'live-'||recipient=current_setting('nexus.scope',true) AND expires>clock_timestamp()
+          AND status NOT IN ('preview','withdrawn')
+        )
+      ))
+      WITH CHECK (tenant=current_setting('nexus.tenant',true) AND (
+        'live-'||sender=current_setting('nexus.scope',true) OR (
+          'live-'||recipient=current_setting('nexus.scope',true)
+          AND status IN ('pending','accepted','declined','answered','sealed')
+        )
+      ));
+    GRANT SELECT,INSERT,UPDATE,DELETE ON live_handoffs TO nexus_desk;
+    CREATE OR REPLACE FUNCTION nexus_end_handoffs() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        DELETE FROM live_handoffs WHERE job=NEW.id AND tenant=NEW.tenant;
+        RETURN NEW;
+      END $$;
+    DROP TRIGGER IF EXISTS end_handoffs ON live_jobs;
+    CREATE TRIGGER end_handoffs AFTER UPDATE OF body ON live_jobs FOR EACH ROW
+      WHEN (NEW.body->>'status'='revoked') EXECUTE FUNCTION nexus_end_handoffs();
+  `))
+}
+const columns='id,rev,status,sender,recipient,question,excerpt,reply,expires,updated'
+type Clues={
+  missing?:string[];signals?:{state:string;field:string;dimension:string}[]
+  summary?:string;findings?:string[]
+}
+const themes:[HandoffTopic,RegExp][]=[
+  ['crm',/CRM 询盘核查|询盘明细|询盘来源/],
+  ['policy',/政策与制度核查|法规|监管政策|内部制度|生效条款|政策原文/],
+  ['replacement',/新设备报价|新机报价|换新|设备购置|设备更新|旧机|残值|安装调试|维护费|replacement|resale/i],
+  ['downtime',/停机|停工|宕机|故障|可用性|停产|downtime|outage/i],
+  ['margin',/毛利|利润率|margin/i],
+  ['inventory',/库存|补货|缺货|存货|仓储|inventory|stock/i],
+  ['meeting',/会议|例会|会后|会上|纪要|meeting/i],
+  ['credit',/账期|授信|回款|应收|客户申请.{0,12}天|credit terms/i],
+  ['quality',/质量|良品|合格率|返工|报废|缺陷|quality|defect/i]
+]
+// Only category keys cross the API boundary. Prioritize explicitly missing
+// inputs and unresolved changes over a general description of the assignment.
+export function handoffTopics(goal:string,latest?:Clues|null):HandoffTopic[]{
+  const topics=new Set<HandoffTopic>()
+  const match=(text:string)=>{
+    for(const [topic,pattern] of themes)if(pattern.test(text))topics.add(topic)
+  }
+  for(const label of latest?.missing??[])match(label)
+  const signals=latest?.signals??[]
+  for(const signal of signals)if(signal.state!=='recovered')match(signal.field+' '+signal.dimension)
+  if(!topics.size){
+    match(goal)
+    if(!signals.length){
+      match(latest?.summary??'')
+      for(const finding of latest?.findings??[])match(finding)
+    }
+  }
+  return [...topics]
+}
+type Board=Omit<HandoffState,'recipients'|'team'>
+async function state(c:Client):Promise<Board>{
+  const {rows:tickets}=await c.query<Ticket>('SELECT '+columns+
+    ",CASE WHEN 'live-'||sender=current_setting('nexus.scope',true) THEN job END AS job"+
+    " FROM live_handoffs WHERE status<>'preview' AND expires>clock_timestamp() ORDER BY updated DESC")
+  for(const ticket of tickets)if(!ticket.job)delete ticket.job
+  const {rows}=await c.query<Omit<HandoffState['jobs'][number],'topics'>&{latest:Clues|null}>(`
+    SELECT id,(body->>'rev')::int AS rev,body->>'goal' AS goal,length(body->>'notes')>0 AS "hasNotes",
+      CASE WHEN body#>>'{runs,0,goal}'=body->>'goal' THEN jsonb_build_object(
+        'missing',body#>'{runs,0,discovery,economics,missing}',
+        'signals',body#>'{runs,0,discovery,signals}',
+        'summary',body#>>'{runs,0,summary}','findings',body#>'{runs,0,findings}') END AS latest
+    FROM live_jobs WHERE body->>'status'<>'revoked' ORDER BY body->>'createdAt' DESC`)
+  const jobs=rows.map(({id,rev,goal,hasNotes,latest})=>({id,rev,goal,hasNotes,topics:handoffTopics(goal,latest)}))
+  return {tickets,jobs}
+}
+async function own(c:Client,id:string){
+  // live_jobs RLS only admits the current actor, including for draft creation.
+  const {rows:[row]}=await c.query<{body:LiveJob}>("SELECT body FROM live_jobs WHERE id=$1 AND body->>'status'<>'revoked' FOR SHARE",[id])
+  if(!row)fail(404)
+  return row.body
+}
+async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promise<Board>{
+  if(cmd.op==='preview'){
+    if(!recipients().includes(cmd.recipient))fail(422,'请选择当前工作区内可接收核查的其他岗位。')
+    const job=await own(c,cmd.job)
+    if(job.rev!==cmd.revision)fail(409,'职责已更新，请核对后重新预览。')
+    if(cmd.excerpt&&![job.notes,...(job.runs[0]?.evidence??[]).map(e=>e.excerpt)].some(v=>v.includes(cmd.excerpt)))
+      fail(422,'摘录须来自这项职责当前的本机资料或最近一轮原文。')
+    await c.query("DELETE FROM live_handoffs WHERE sender=$1 AND (expires<=clock_timestamp() OR (status='preview' AND updated<clock_timestamp()-interval '10 min'))",[s.actor])
+    const {rows:[preview]}=await c.query<Ticket>(
+      'INSERT INTO live_handoffs(id,tenant,job,source_rev,sender,recipient,question,excerpt,expires) '+
+      "VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$9::int*interval '1 hour') RETURNING "+columns,
+      [randomUUID(),s.tenant,job.id,job.rev,s.actor,cmd.recipient,cmd.question,cmd.excerpt,cmd.hours])
+    return {...await state(c),preview}
+  }
+  // Lock a source before its ticket to match the revoke/delete lock order.
+  if(cmd.op==='send'){
+    const {rows:[source]}=await c.query<{job:string;source_rev:number}>(
+      "SELECT job,source_rev FROM live_handoffs WHERE id=$1 AND sender=$2 AND status='preview' "+
+      "AND updated>clock_timestamp()-interval '10 min'",[cmd.id,s.actor])
+    if(!source)fail(404)
+    if((await own(c,source.job)).rev!==source.source_rev)fail(409,'职责已更新，请重新预览。')
+  }
+  let notes=''
+  if(cmd.op==='draft'&&cmd.personalJob)notes=(await own(c,cmd.personalJob)).notes
+  const {rows:[ticket]}=await c.query<Ticket>('SELECT '+columns+' FROM live_handoffs WHERE id=$1 AND expires>clock_timestamp() FOR UPDATE',[cmd.id])
+  if(!ticket)fail(404)
+  const sender=ticket.sender===s.actor
+  if(sender!==(cmd.op==='send'||cmd.op==='withdraw'))fail(404)
+  if(ticket.rev!==cmd.rev)fail(409,'协作状态已改变，请刷新后再操作。')
+  if(cmd.op==='send'&&!recipients().includes(ticket.recipient))
+    fail(409,'接收岗位已没有有效设备，本次没有发送。请重新选择岗位。')
+  if(cmd.op==='reply'&&!recipients().includes(ticket.sender))
+    fail(409,'发起岗位已没有有效设备，本次没有回传答复。')
+  const requireState=(...allowed:Ticket['status'][])=>{
+    if(!allowed.includes(ticket.status))fail(409,'当前状态无法执行此操作。')
+  }
+  let next:Ticket['status'],reply=''
+  switch(cmd.op){
+    case 'send':requireState('preview');next='pending';break
+    case 'accept':requireState('pending');next='accepted';break
+    case 'release':requireState('accepted');next='pending';break
+    case 'decline':requireState('pending','accepted');next='declined';break
+    case 'withdraw':requireState('pending','accepted','declined','answered','sealed');next='withdrawn';break
+    case 'reply':requireState('accepted');next='answered';reply=cmd.reply;break
+    case 'retract':requireState('answered');next='sealed';break
+    case 'draft':
+      requireState('accepted')
+      return {...await state(c),draft:{goal:ticket.question,notes}}
+  }
+  const result=await c.query("UPDATE live_handoffs SET status=$1,reply=$2,rev=rev+1,updated=clock_timestamp(),"+
+    "question=CASE WHEN $1='withdrawn' THEN '' ELSE question END,excerpt=CASE WHEN $1='withdrawn' THEN '' ELSE excerpt END "+
+    "WHERE id=$3 AND expires>clock_timestamp()",[next,reply,cmd.id])
+  if(!result.rowCount)fail(404)
+  return state(c)
+}
+
+async function board(pool:Pool,s:Context,cmd?:Command):Promise<HandoffState>{
+  const work=async(c:Client,recipients:()=>Actor[])=>{
+    const result=cmd?await act(c,s,cmd,recipients):await state(c)
+    return {...result,recipients:recipients(),team:!!s.device}
+  }
+  if(!s.device)return scoped(pool,s,'live-'+s.actor,c=>work(c,()=>correspondents.filter(a=>a!==s.actor)))
+  return withTeamRoster(pool,s,async(c,devices)=>{
+    // Only the deduplicated role names leave the service. Business data and
+    // mutations still run under the authenticated user's PostgreSQL policy.
+    await setScope(c,s.tenant,'live-'+s.actor)
+    return work(c,()=>otherTeamRoles(devices,s))
+  })
+}
+
+export async function registerHandoff(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>){
+  await init(pool)
+  const path='/v1/live/handoffs'
+  async function session(req:FastifyRequest){
+    const s=await auth(req)
+    if(!correspondents.some(a=>a===s.actor))fail(404)
+    if(req.headers['x-session-revision']!==String(s.rev))fail(409,'当前身份已变化，请刷新。')
+    return s
+  }
+  app.get(path,async req=>{
+    const s=await session(req)
+    return board(pool,s)
+  })
+  app.get(path+'/count',async req=>{
+    const s=await session(req)
+    return scoped(pool,s,'live-'+s.actor,async c=>{
+      const {rows:[counter]}=await c.query<{count:number}>(
+        "SELECT count(*)::int AS count FROM live_handoffs WHERE recipient=$1 "+
+        "AND status IN ('pending','accepted') AND expires>clock_timestamp()",[s.actor])
+      return counter
+    })
+  })
+  app.get(path+'/replies',async req=>{
+    const s=await session(req)
+    const {job}=z.strictObject({job:z.uuid()}).parse(req.query)
+    return scoped(pool,s,'live-'+s.actor,async c=>{
+      const check=await c.query("SELECT 1 FROM live_jobs WHERE id=$1 AND body->>'status'<>'revoked' FOR SHARE",[job])
+      if(!check.rowCount)fail(404)
+      const {rows:tickets}=await c.query<Ticket>('SELECT '+columns+",job FROM live_handoffs WHERE job=$1 AND sender=$2 "+
+        "AND status IN ('answered','declined','sealed') AND expires>clock_timestamp() ORDER BY updated DESC",[job,s.actor])
+      return {tickets,team:!!s.device}
+    })
+  })
+  app.post(path,async req=>{
+    const s=await session(req)
+    const parsed=schema.safeParse(req.body)
+    if(!parsed.success)fail(422,'请核对问题、可披露文字和有效期，勿包含凭据。')
+    return board(pool,s,parsed.data)
+  })
+}
+export {init as initHandoffs}

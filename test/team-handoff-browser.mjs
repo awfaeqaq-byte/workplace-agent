@@ -1,0 +1,169 @@
+// npm run build && node test/team-handoff-browser.mjs
+// Exercise the deployed UI, direct API and role revocation against disposable data only.
+import assert from 'node:assert/strict'
+import {mkdtempDisposable} from 'node:fs/promises'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {setTimeout as wait} from 'node:timers/promises'
+import {chromium} from 'playwright'
+
+await using dir=await mkdtempDisposable(join(tmpdir(),'nexus-team-handoff-'))
+for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
+process.env.NEXUS_UI_DIR??='dist'
+Object.assign(process.env,{NEXUS_DATA_DIR:dir.path,NEXUS_DISABLE_LOCAL_MODEL:'1',NEXUS_LIVE_MODEL:'0'})
+const {openCluster,localRoot}=await import('../server/postgres.ts')
+const {initSchema}=await import('../server/store.ts')
+const {createApi}=await import('../server/api.ts')
+assert.equal(localRoot,dir.path)
+const db=await openCluster()
+assert.equal(db.reused,false)
+let app,browser,base
+const errors=[],external=[]
+async function client(){
+  const context=await browser.newContext({locale:'zh-CN',permissions:[],serviceWorkers:'block',viewport:{width:390,height:840}})
+  await context.route('**/*',route=>{
+    if(new URL(route.request().url()).origin===base)return route.continue()
+    external.push(route.request().resourceType())
+    return route.abort()
+  })
+  let rev=1
+  const api=async(path,data,status=200)=>{
+    const r=await context.request.fetch(base+'/v1/'+path,{method:data?'POST':'GET',data,maxRedirects:0,
+      headers:{'x-session-revision':String(rev)}})
+    assert.equal(r.status(),status,path+' '+(data?.op??'读取'))
+    const result=await r.json()
+    if(path==='session')rev=result.rev
+    return result
+  }
+  const login=async cmd=>{await api('team',cmd);return api('session')}
+  const handoff=(cmd,status)=>api('live/handoffs',cmd,status)
+  const guests=(cmd,status)=>api('meetings/guests',cmd,status)
+  await api('session')
+  return {api,login,handoff,guests,context}
+}
+const send=preview=>({op:'send',id:preview.id,rev:preview.rev,confirmed:true})
+try{
+  await initSchema(db.pool)
+  app=await createApi(db.pool,0)
+  base=await app.listen({host:'127.0.0.1',port:0})
+  assert.notEqual(new URL(base).port,'4321')
+  browser=await chromium.launch({channel:'chrome'}).catch(()=>chromium.launch())
+  const a=await client(),b=await client(),spare=await client(),outside=await client()
+  await outside.login({op:'create',actor:'legal',name:'相邻团队',label:'另一组织法务'})
+  const owner=await a.login({op:'create',actor:'lin',name:'岗位协作校验',label:'销售电脑'})
+  const input={goal:'跟进采购条款',notes:'仅供销售核实。合同编号 HT-92',urls:[],query:'',everyMinutes:1440}
+  await a.api('live',{op:'create',input})
+  let job
+  for(let i=0;i<120;i++){
+    job=(await a.api('live')).jobs[0]
+    if(job?.status==='active')break
+    await wait(100)
+  }
+  assert.equal(job?.status,'active')
+  const question='请核实第一批合同约定的处置时限。'
+  const preview=recipient=>({op:'preview',job:job.id,revision:job.rev,recipient,hours:24,question,excerpt:'合同编号 HT-92'})
+  const {room}=await a.api('meetings',{op:'invite',grant:{auto:false,share:true,consent:true}})
+  await a.api('meetings',{op:'caption',id:room.id,rev:room.rev,eventId:crypto.randomUUID(),text:'销售：请核对附件。'})
+  const {stage}=await a.guests()
+  const offer=role=>({op:'offer',request:crypto.randomUUID(),id:stage.id,rev:stage.rev,role,minutes:5,lines:[stage.lines[0].id],confirmed:true})
+  const empty=async()=>{
+    assert.deepEqual((await a.handoff()).recipients,[])
+    assert.deepEqual((await a.guests()).roles,[])
+    await a.handoff(preview('legal'),422)
+    await a.guests(offer('legal'),422)
+  }
+  await empty()
+  for(const role of ['director','lin','guest']){
+    await a.handoff(preview(role),422)
+    await a.guests(offer(role),422)
+  }
+  const grant=await a.api('team',{op:'invite',actor:'legal'})
+  await empty()
+  assert.equal((await a.api('today')).counts.waiting,0)
+  assert.equal((await db.pool.query('SELECT id FROM live_handoffs')).rowCount,0)
+  const page=await a.context.newPage()
+  page.setDefaultTimeout(14000)
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.goto(base+'/#/handoff?job='+job.id)
+  const select=page.getByLabel('接收岗位',{exact:true})
+  const button=name=>page.getByRole('button',{name,exact:true})
+  await select.waitFor()
+  assert.ok(await select.isDisabled())
+  assert.deepEqual(await select.locator('option').allTextContents(),['暂无可接收岗位'])
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+  console.log('PASS 其他团队同岗、未建岗、仅有邀请码、演示员和自己均无法接收，空选择器禁用，未留工单')
+  const legal=await b.login({op:'join',label:'法务主机',code:grant.code})
+  const pair=await b.api('team',{op:'pair'})
+  const other=await spare.login({op:'join',label:'法务第二设备',code:pair.code})
+  const tab=await spare.context.newPage()
+  await tab.goto(base+'/#/handoff')
+  await tab.getByText('暂无待查阅的工单').waitFor()
+  await tab.close()
+  assert.equal(spare.context.pages().length,0)
+  assert.deepEqual((await a.handoff()).recipients,['legal'])
+  assert.deepEqual((await a.guests()).roles,['legal'])
+  await button('刷新').click()
+  await select.selectOption('legal')
+  assert.deepEqual(await select.locator('option').allTextContents(),['请选择','法务经办人'])
+  const ready=async()=>{
+    await select.selectOption('legal')
+    await page.getByLabel('要请对方核实什么？').fill(question)
+    const hook=page.waitForResponse(r=>r.url()===base+'/v1/live/handoffs'&&r.request().method()==='POST')
+    await button('预览对方可见内容').click()
+    const result=await hook
+    assert.equal(result.status(),200)
+    await button('确认发送').waitFor()
+    return (await result.json()).preview
+  }
+  const first=await ready()
+  await a.api('team',{op:'revoke',id:legal.team.device})
+  assert.deepEqual((await a.handoff()).recipients,['legal'])
+  assert.deepEqual((await a.guests()).roles,['legal'])
+  await button('确认发送').click()
+  await page.getByText('待受理',{exact:true}).waitFor()
+  const incoming=await spare.handoff()
+  assert.equal(incoming.tickets.length,1)
+  assert.equal(incoming.tickets[0].id,first.id)
+  assert.equal(incoming.tickets[0].question,question)
+  assert.ok(!JSON.stringify(incoming).includes('仅供销售核实'))
+  assert.deepEqual((await outside.handoff()).tickets,[])
+  await b.handoff(undefined,401)
+  console.log('PASS 同岗两台设备只显示一个岗位，撤销一台后可向关闭网页的另一台投递')
+  const stale=await ready()
+  await a.api('team',{op:'revoke',id:other.team.device})
+  await a.handoff(send(stale),409)
+  await empty()
+  await select.waitFor()
+  assert.ok(await select.isDisabled())
+  assert.equal(await button('确认发送').count(),0)
+  assert.equal((await a.handoff()).tickets.length,1)
+  assert.equal((await a.api('today')).counts.waiting,1)
+  console.log('PASS 撤销最后一台设备后旧预览被拒，页面自动回到空选项，没有新增待受理委托')
+  const restored=await client()
+  const restore=await a.api('team',{op:'invite',actor:'legal',restore:true})
+  const same=await restored.login({op:'join',label:'原法务重新加入',code:restore.code})
+  const current=(await a.handoff(preview('legal'))).preview
+  await db.pool.query("UPDATE team_devices SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1",[same.team.device])
+  await a.handoff(send(current),409)
+  await empty()
+  await restored.handoff(undefined,401)
+  console.log('PASS 设备到期后同时拒绝跨岗发送、会议分享和旧设备查阅')
+  const back=await client()
+  const renewed=await a.api('team',{op:'invite',actor:'legal',restore:true})
+  await back.login({op:'join',label:'法务续期',code:renewed.code})
+  const {tickets:[taken]}=await back.handoff({op:'accept',id:first.id,rev:incoming.tickets[0].rev})
+  assert.equal(taken.status,'accepted')
+  await db.pool.query("UPDATE team_devices SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1",[owner.team.device])
+  await back.handoff({op:'reply',id:taken.id,rev:taken.rev,reply:'待双方再次确认',confirmed:true},409)
+  const held=await back.handoff()
+  assert.deepEqual(held.recipients,[])
+  assert.equal(held.tickets[0].status,'accepted')
+  assert.equal(held.tickets[0].reply,'')
+  assert.deepEqual(errors,[])
+  assert.deepEqual(external,[])
+  console.log('PASS 发起人失效时答复不回传，未覆写原状态，浏览器无外部请求或脚本错误')
+}finally{
+  await browser?.close()
+  await app?.close()
+  await db.stop()
+}

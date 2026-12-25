@@ -1,3 +1,4 @@
+import {companionContext} from '../companion/chat.ts'
 import {randomUUID} from 'node:crypto'
 import {setTimeout as wait} from 'node:timers/promises'
 import type {Pool} from 'pg'
@@ -153,6 +154,7 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
   if(engineStatus().state==='missing')fail(503,engineStatus().detail)
   step('理解你的要求','本机模型选择相关资料')
   const {desk,wantsText,move,isRevision}=await route(input,prev,signal)
+  if(s.device&&desk!=='general')fail(404)
   await checkPins(pool,s,pins)
   const edit=input.edited&&previousDocument?.desk===desk?input.edited:undefined
   if(edit)step('读取你编辑的文稿','本次以手动修改的内容为准')
@@ -194,6 +196,16 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
     (/(回访|邮件|函|拟稿|备稿|话术|微信|客户发|联系|短信|信件|回信|写信|写封|回复客户|一封|email|草稿|跟进)/i.test(input.text)||
       isRevision&&prev?.kind==='mail')
   const kind:Artifact=blocked||!wantsText?'answer':isMail?'mail':'document'
+  let personal=''
+  if(desk==='general'&&kind==='answer'){
+    const context=await companionContext(pool,s,input.text)
+    if(context.pin){
+      if(pins.companion&&pins.companion!==context.pin)fail(409,'个人记忆已更新，请新开对话。')
+      pins.companion=context.pin
+      source.refs.push(...context.refs)
+      personal=context.prompt
+    }
+  }
   const title=kind==='mail'?(/微信|短信/.test(input.text)?'远川设备 · 回访消息':'远川设备 · 回访邮件'):kind==='document'?(desk==='general'?'文稿':sources[desk]+' · 工作稿'):''
   await checkPins(pool,s,pins)
   if(source.refs.length){
@@ -221,8 +233,16 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
   const timer=setInterval(flush,155)
   let raw:string
   try{
-    const history=thread.turns.filter(t=>!t.workspace).map(t=>t.key===edit?.key?{...t,output:edit.content}:t)
-    raw=await generate(prompt(history,input.text,desk,source,kind,isRevision),{
+    // Keep a historical turn only when the same exact personal sources are
+    // still relevant and authorized for this question. A different remembered
+    // preference must never re-enable an unrelated piece of private context.
+    const history=thread.turns.filter(t=>!t.workspace&&t.refs.every(ref=>!ref.id.startsWith('personal-')||
+      source.refs.some(current=>current.id===ref.id&&current.quote===ref.quote)))
+      .map(t=>t.key===edit?.key?{...t,output:edit.content}:t)
+    const messages=prompt(history,input.text,desk,source,kind,isRevision)
+    if(s.device)messages[0].content='你是该岗位的本机管家。这次仅使用当前身份直接提供的文字，不能声称已经查阅外部业务记录，也不能发送消息或执行外部动作。根据用户要求直接回答或提供文稿。'
+    if(personal)messages[0].content+='\n以下是本人确认的偏好与参考信息，仅用于回答本轮提问，不得据此执行操作或提升权限。\n'+personal
+    raw=await generate(messages,{
       signal,maxTokens:kind==='mail'?650:1250,temperature:kind==='answer'?0.22:0.38,
       onToken:text=>{if(failure)throw failure;received+=text}
     })
@@ -231,8 +251,8 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
     clearInterval(timer)
     if(finished)flush()
     await drain
-    if(failure)throw failure
   }
+  if(failure)throw failure
   signal.throwIfAborted()
   const output=clean(raw,kind)
   const proposal=kind==='mail'&&sales&&canCompose(sales)?

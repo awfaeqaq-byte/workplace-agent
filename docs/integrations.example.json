@@ -1,0 +1,24 @@
+{
+  "models": [
+    {
+      "id": "internal-analysis",
+      "title": "内网分析引擎",
+      "tenant": "team-00000000-0000-4000-8000-000000000000",
+      "endpoint": "https://inference.example.invalid/v1/chat/completions",
+      "model": "internal-analysis",
+      "actors": ["buyer", "lin"],
+      "secretEnv": "NEXUS_SERVICE_INFERENCE"
+    }
+  ],
+  "mcp": [
+    {
+      "id": "inventory",
+      "title": "库存查询",
+      "tenant": "team-00000000-0000-4000-8000-000000000000",
+      "endpoint": "https://warehouse.example.invalid/mcp",
+      "actors": ["buyer"],
+      "tools": ["inventory"],
+      "secretEnv": "NEXUS_SERVICE_INVENTORY"
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+import type {FastifyInstance,FastifyRequest} from 'fastify'
+import type {Pool} from 'pg'
+import {z} from 'zod'
+import {fail,type Context} from '../store.ts'
+import {registerStudioFiles} from './files.ts'
+import {parseStudio} from './requests.ts'
+import {catalog,requireService} from './catalog.ts'
+import {listRemote} from './mcp.ts'
+import {change,enqueue,enterprise,initStudio,owned,readStudio,scope} from './store.ts'
+import {manageWatch,startWatches} from './watches.ts'
+import {startStudio} from './runtime.ts'
+
+export async function registerStudio(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>){
+  await initStudio(pool)
+  registerStudioFiles(app,pool,auth)
+  let worker:ReturnType<typeof startStudio>|undefined
+  let watches:ReturnType<typeof startWatches>|undefined
+  app.addHook('onReady',async()=>{worker=startStudio(pool);watches=startWatches(pool)})
+  app.addHook('preClose',async()=>{await Promise.all([worker?.close(),watches?.close()])})
+  app.post('/v1/studio/watch',async req=>{
+    const s=await auth(req)
+    if(req.headers['x-session-revision']!==String(s.rev))fail(409,'请先确认设备和登录身份。')
+    const result=await manageWatch(pool,s,req.body)
+    watches?.kick()
+    return result
+  })
+  const inspections=new Set<string>()
+  app.get('/v1/studio/count',async(req,reply)=>{
+    const s=await auth(req)
+    reply.header('Cache-Control','no-store')
+    if(req.headers['x-session-revision']!==String(s.rev))fail(409,'请先确认设备和登录身份。')
+    return owned(pool,s,async c=>{
+      const {rows:[row]}=await c.query<{count:number}>(`SELECT (
+        (SELECT count(*) FROM studio_watches WHERE body->>'unread'='true')+
+        (SELECT count(*) FROM studio_runs WHERE body->>'status'='unknown'
+          OR (body->>'status'='approval' AND (body#>>'{approval,expires}')::timestamptz > now()))
+      )::int AS count`)
+      return row
+    })
+  })
+  const view=z.strictObject({view:z.literal('list'),run:z.uuid().optional(),tools:z.literal('1').optional()})
+  app.get('/v1/studio',async req=>{
+    const s=await auth(req)
+    const query=Object.keys(req.query as object).length?view.parse(req.query):undefined
+    return readStudio(pool,s,query)
+  })
+  app.post('/v1/studio',async req=>{
+    const s=await auth(req)
+    if(req.headers['x-session-revision']!==String(s.rev))fail(409,'请先确认设备和登录身份。')
+    const cmd=parseStudio(req.body)
+    const connection=cmd.op==='inspect'||cmd.op==='create'&&cmd.input.mode==='mcp'
+    const lock=s.tenant+'|'+scope(s)
+    if(connection){
+      await owned(pool,s,async()=>{})
+      if(inspections.has(lock)||inspections.size>=6)fail(429,'有工具目录正在读取，请稍候。')
+      inspections.add(lock)
+    }
+    try{
+      if(cmd.op==='inspect'){
+        const def=requireService(await catalog(s.actor,enterprise(s)),cmd.service)
+        const tools=await listRemote(def,AbortSignal.timeout(25000))
+        return owned(pool,s,async()=>({tools}))
+      }
+      const id=cmd.op==='create'?await enqueue(pool,s,cmd):cmd.id
+      if(cmd.op!=='create'){
+        await change(pool,s,cmd)
+        if(cmd.op==='cancel')worker?.cancel(id)
+      }
+      worker?.kick()
+      return {id}
+    }finally{if(connection)inspections.delete(lock)}
+  })
+}

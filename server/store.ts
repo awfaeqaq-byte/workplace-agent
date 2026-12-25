@@ -1,9 +1,10 @@
+import {validateTeamSession} from './team/session.ts'
 import type { Pool, PoolClient } from 'pg'
 import { readFile } from 'node:fs/promises'
 import type { Actor } from '../shared/flows.ts'
 
 export type Client = PoolClient
-export type Context = {tenant:string, actor:Actor, rev:number}
+export type Context = {tenant:string, actor:Actor, rev:number, device?:string}
 export function fail(code:number,message='没有可用记录'): never {
   throw Object.assign(new Error(message), {statusCode:code})
 }
@@ -31,8 +32,11 @@ export async function setScope(c:Client,tenant:string,scope:string) {
 export async function scoped<T>(pool:Pool,session:Context,scope:string,fn:(c:Client)=>Promise<T>):Promise<T>{
   return tx(pool,async c=>{
     // The session lock linearizes a role change against open requests.
-    const s=await c.query('SELECT actor,rev FROM sessions WHERE id=$1 FOR SHARE',[session.tenant])
-    if(!s.rowCount || s.rows[0].rev!==session.rev || s.rows[0].actor!==session.actor) fail(409,'身份已切换，请重新读取')
+    if(session.device)await validateTeamSession(c,session)
+    else{
+      const s=await c.query('SELECT actor,rev FROM sessions WHERE id=$1 FOR SHARE',[session.tenant])
+      if(!s.rowCount || s.rows[0].rev!==session.rev || s.rows[0].actor!==session.actor) fail(409,'身份已切换，请重新读取')
+    }
     await setScope(c,session.tenant,scope)
     return fn(c)
   })
