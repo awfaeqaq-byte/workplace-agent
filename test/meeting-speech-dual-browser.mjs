@@ -26,6 +26,10 @@ await withTestWorkbench(async({p,root,api,btn,clip})=>{
   await p.route('**/v1/local/meetings/livekit',r=>r.abort())
   await p.addInitScript(clips=>{
     const state=window.fakeAudio={requests:[],streams:{},mode:'ok',release:null}
+    const Worklet=window.AudioWorkletNode
+    window.AudioWorkletNode=class extends Worklet{
+      constructor(...args){super(...args);state.context=this.context}
+    }
     let audio
     const buffers={}
     async function create(source){
@@ -119,8 +123,28 @@ await withTestWorkbench(async({p,root,api,btn,clip})=>{
   await p.setViewportSize({width:1350,height:1000})
   await begin('ok',false)
   assert.deepEqual(await p.evaluate(()=>window.fakeAudio.requests),['tab'])
-  await btn('停止采集').click()
+  await p.getByText('等候声音',{exact:true}).waitFor()
+  await p.getByText('尚未收到声音',{exact:true}).waitFor({timeout:18000})
+  assert.ok(await btn('停止采集').isVisible())
+  assert.equal(packets.length,0)
+  await clip('meeting-silent-tab',p.locator('.mc-capture'))
+  await p.evaluate(()=>{window.fakeAudio.streams.tab.getAudioTracks()[0].enabled=false})
+  await p.getByText('音轨暂不可用',{exact:true}).waitFor()
+  await p.evaluate(()=>{window.fakeAudio.streams.tab.getAudioTracks()[0].enabled=true})
+  await p.evaluate(()=>window.fakeAudio.context.suspend())
+  await btn('恢复音频处理').click()
+  await p.evaluate(()=>{void window.fakeAudio.speak('tab')})
+  await p.getByText('收到声音',{exact:true}).waitFor()
+  await btn('选错标签页，立即停止').click()
   await stopped()
+  assert.equal(packets.length,0,'误选取消时丢弃两路未提交的声音')
+  await p.getByText(/若误收了其他内容/).waitFor()
+  await p.getByRole('button',{name:/现场听会/}).click()
+  await p.evaluate(()=>{window.fakeAudio.mode='deny'})
+  await consent.check()
+  await btn('开启麦克风').click()
+  await p.getByText(/未获麦克风许可/).waitFor()
+  await p.getByRole('button',{name:/共享会议声音/}).click()
   for(const invalid of ['monitor','silent','deny']){
     await begin(invalid)
     await p.locator('.mc-capture [role=alert]').waitFor()
@@ -156,8 +180,11 @@ await withTestWorkbench(async({p,root,api,btn,clip})=>{
   await begin()
   await p.evaluate(()=>window.fakeAudio.end('mic',false))
   await stopped()
+  await p.getByText(/麦克风已断开/).waitFor()
   await begin()
   await p.evaluate(()=>window.dispatchEvent(new Event('offline')))
+  assert.ok(await p.evaluate(()=>window.fakeAudio.stopped()),'断网时应立即关掉两路音轨')
+  await btn('重新连接').click()
   await stopped()
   assert.equal(packets.length,2)
   await begin()

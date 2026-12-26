@@ -18,6 +18,12 @@ async function fixture(){
   const start=()=>app.inject({method:'POST',url:'/v1/local/meetings/livekit',headers:{host:'127.0.0.1:4223'},payload})
   const response=await start()
   assert.equal(response.statusCode,200,'请确认已安装 LiveKit 且本机端口可用。')
+  const submit=data=>app.inject({method:'POST',url:'/v1/local/meetings/livekit',headers:{host:'127.0.0.1:4223'},payload:data})
+  // An issued agent ticket, without a connected WebRTC peer, must never
+  // unlock opt-in or allow a waiting client to keep an empty room alive.
+  assert.deepEqual((await submit({op:'status',id})).json(),{state:'starting'})
+  assert.equal((await submit({op:'heartbeat',id,lease})).statusCode,409)
+  assert.equal((await submit({...payload,role:'speaker',name:'小周',lease:randomUUID(),generation:response.json().generation})).statusCode,409)
   assert.equal((await start()).statusCode,409)
   process.once('disconnect',()=>void app.close())
   process.send('ready')

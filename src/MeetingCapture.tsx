@@ -3,7 +3,7 @@ import {AppWindow,AudioLines,AudioWaveform,Check,FileAudio,Mic,MonitorSpeaker,Sq
 import {offsetLabel,formatTranscript,localMinutes,minuteCategories,type AudioSource,type TranscriptLine} from '../shared/meeting-minutes.ts'
 import {dayAt,type RoomCommand,type RoomView} from '../shared/meeting-room.ts'
 import {Overlay} from './ui.tsx'
-import {acquireCapture,audioContext,audioTap,captureInputs,meetingRequest,pcmBase64,readRecording,type CaptureInput,type Tap} from './meeting-audio.ts'
+import {acquireCapture,audioContext,audioTap,captureInputs,meetingRequest,pcmBase64,readRecording,type CaptureInput,type RecordingProgress,type Tap} from './meeting-audio.ts'
 import {workspaceOwner} from './workspace-intent.ts'
 import type {MeetingMethod} from '../shared/meeting-links.ts'
 
@@ -28,7 +28,7 @@ export function MeetingMethods({value,pick,disabled}:{value?:MeetingMethod;pick:
 const help={
   room:'让管家以独立身份进入本机会议室。参会者自愿开麦后，管家按人转写，不发言、不发消息。',
   tab:'选择会议标签页并勾选「共享标签页音频」。默认只听网页播放的声音，通常不含你的发言。不读取画面，不推断说话人。',
-  mic:'只使用你接下来选择的麦克风。请让发言人靠近麦克风，混合声音不推断说话人。',
+  mic:'使用浏览器当前的麦克风。请先检查默认输入设备，再让发言人靠近麦克风。混合声音不推断说话人。',
   file:'选择 WAV、MP3 或 M4A 录音。浏览器在本机解码，最长 60 分钟、最大 100 MB。请每场只导入一份完整录音。',
 }
 const startLabel={room:'打开本机会议室',tab:'选择会议标签页',mic:'开启麦克风',file:'选择本机录音'}
@@ -40,7 +40,7 @@ type Props={
 type Flow={
   ctx?:AudioContext;devices:AbortController;taps:Set<Tap>;abort:AbortController;owner:object
   stopMic?:()=>void
-  queue:Promise<void>;pending:number;count:number;stopping:boolean;failure:string;file?:Promise<void>
+  queue:Promise<void>;pending:number;count:number;stopping:boolean;failure:string;file?:ReturnType<typeof readRecording>
 }
 const issue=(e:unknown)=>{
   if(e instanceof DOMException){
@@ -52,6 +52,53 @@ const issue=(e:unknown)=>{
   return e instanceof Error?e.message:'未能处理声音，请检查设备或改用定稿字幕。'
 }
 const sourceLabel={mic:'麦克风',tab:'会议标签页',file:'录音',room:'参会者',caption:'定稿字幕',mac:'会议应用'}
+type Channels={items:CaptureInput[];ctx:AudioContext}
+const activityLabels={
+  waiting:'等候声音',sound:'收到声音',quiet:'当前安静',longPause:'连续 1 分钟以上未收到明显声音',silent:'尚未收到声音',
+  weak:'音量偏低',muted:'音轨暂不可用',missing:'未收到音频数据',
+}
+function InputMonitor({channels,level,micLevel}:{channels:Channels;level:number;micLevel:number}){
+  const {items,ctx}=channels
+  const [now,tick]=useState(()=>performance.now())
+  const [failed,warn]=useState(false)
+  useEffect(()=>{
+    const refresh=()=>tick(performance.now())
+    const timer=setInterval(refresh,500)
+    ctx.addEventListener('statechange',refresh)
+    for(const {track} of items){
+      track.addEventListener('mute',refresh)
+      track.addEventListener('unmute',refresh)
+    }
+    return ()=>{
+      clearInterval(timer)
+      ctx.removeEventListener('statechange',refresh)
+      for(const {track} of items){
+        track.removeEventListener('mute',refresh)
+        track.removeEventListener('unmute',refresh)
+      }
+    }
+  },[channels])
+  if(ctx.state!=='running')return <div className="mc-check-sound" role="status">
+    <strong>浏览器暂停了音频处理</strong>
+    <small>{failed?'尚未恢复。请停止采集后重新选择音源。':'暂停期间的发言可能缺失。如无法恢复，请停止采集后重新选择音源。'}</small>
+    <button type="button" className="text-button" onClick={()=>void ctx.resume().catch(()=>warn(true))}>恢复音频处理</button>
+  </div>
+  return <div className="mc-channels">{items.map(({source,track,signal})=>{
+    const state=signal.state(now,!track.enabled||track.muted)
+    const mic=source==='mic',extra=mic&&items.length>1
+    const check=['silent','weak','muted','missing'].includes(state)
+    const hint=state==='muted'?(mic?'请检查麦克风的静音键和系统输入。':'请检查会议网页的静音设置和共享状态。'):
+      state==='missing'?'若现场有人说话，请停止采集，重新选择音源。':
+      mic?'如正在发言，请靠近麦克风，检查系统输入设备和音量。':'如正在发言，请确认选中了播放声音的会议页，并共享了标签页音频。'
+    return <div key={source} className={'mc-channel'+(check?' mc-check-sound':'')}>
+      <small><b>{sourceLabel[source]}</b> · <span role="status">{activityLabels[state]}</span></small>
+      <meter min={0} max={1} value={state==='muted'||state==='missing'?0:extra?micLevel:level}
+        aria-label={items.length>1?sourceLabel[source]+'电平':'音频电平'}/>
+      {(check||state==='longPause')&&<small>{hint}</small>}
+      {extra&&<small>此麦克风不随会议网页静音。</small>}
+    </div>
+  })}</div>
+}
 
 type Verify=Extract<RoomCommand,{op:'verify'}>
 type Edit={index:number;eventId:string;value:string;ready:number;process:boolean}
@@ -138,7 +185,8 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
   const [running,run]=useState<AudioSource>()
   const [starting,start]=useState(false)
   const [stopping,setStopping]=useState(false)
-  const [progress,setProgress]=useState(0)
+  const [progress,setProgress]=useState<RecordingProgress>()
+  const [channels,showChannels]=useState<Channels>()
   const [error,setError]=useState('')
   const [notice,note]=useState('')
   const [queued,setQueued]=useState(0)
@@ -165,7 +213,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
     void f.ctx?.close().catch(()=>{})
     if(notify){
       run(undefined);start(false);setStopping(false);setTracks(0);meter(0);confirm(false);setQueued(0)
-      includeMic(false);meterMic(0)
+      includeMic(false);meterMic(0);showChannels(undefined)
     }
   }
   function cancel(notify=true){
@@ -251,7 +299,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
     const extra=method==='tab'&&input?.source==='mic'
     const display=extra?meterMic:meter
     const tap=audioTap(f.ctx,track,(pcm,ms)=>void enqueue(f,pcm,Math.min(startAt+ms,14400000),source,label),
-      value=>{if(live(f))display(Math.min(1,value*14))})
+      value=>{if(live(f)){input?.signal.observe(value);display(Math.min(1,value*14))}})
     f.taps.add(tap)
     setTracks(f.taps.size)
     if(extra)f.stopMic=()=>{
@@ -259,6 +307,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
       const flushed=tap.finish()
       input.stop()
       f.stopMic=undefined
+      showChannels(c=>c&&{...c,items:c.items.filter(i=>i!==input)})
       includeMic(false);meterMic(0);note('麦克风已关闭。继续收录会议标签页声音。')
       // Keep this tap in the drain set until its tail has reached the queue.
       void flushed.then(()=>{if(live(f)){f.taps.delete(tap);setTracks(f.taps.size)}})
@@ -273,40 +322,46 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
   },[room.id,room.started,method,sessionRev])
   async function begin(file?:File){
     if(method==='mac'||!consent||!enabled||flow.current||method==='file'&&!file)return
-    setProgress(0);note('');setError('');start(true)
+    setProgress(undefined);note('');setError('');start(true)
     const f:Flow={abort:new AbortController(),devices:new AbortController(),owner:workspaceOwner(),taps:new Set(),queue:Promise.resolve(),pending:0,count:0,failure:'',stopping:false}
     flow.current=f
     try{
-      if(!navigator.mediaDevices||method==='tab'&&!navigator.mediaDevices.getDisplayMedia)throw Error('当前浏览器不支持共享标签页声音。请在桌面版 Chrome 打开本机工作台，或导入录音。')
       if(method!=='room')await acquireCapture(room.id,f.abort.signal)
       if(!live(f))return
+      if(method==='file'&&file){
+        run(method);start(false)
+        f.file=readRecording(file,new OfflineAudioContext(1,1,16000),f.abort.signal,(pcm,at)=>enqueue(f,pcm,at,'file'),setProgress)
+        const sound=await f.file
+        if(live(f)&&!f.stopping){
+          reset(f);refreshFn.current()
+          note(f.count?'录音已转写为 '+f.count+' 段。请结束本场并核对纪要。':
+            sound==='silent'?'录音解码后没有声音。请先检查原文件和录制时的音源，再选择有声音的录音。':
+            sound==='weak'?'录音音量偏低，未能转写。请提高录音音量后再试，或补充定稿字幕。':
+            '录音中有声音，但没有识别到清晰发言。可换用更清晰的普通话录音或补充定稿字幕。')
+        }
+        return
+      }
       // Request capture during the initiating click's transient activation.
       // No other page may hold a capture lease, even while the chooser is up.
       const media=method==='tab'||method==='mic'?captureInputs(method,withMic,f.devices.signal,source=>{
         if(!live(f)||f.stopping)return
-        if(f.taps.size)void drain(sourceLabel[source]+'已断开。')
+        if(f.taps.size)void drain(sourceLabel[source]+'已断开。如需继续，请重新选择音源并确认授权。')
         else{reset(f);setError(sourceLabel[source]+'已断开，未启动采集。请重新选择。')}
-      },muted=>{
-        if(live(f)&&!f.stopping)note(muted.length?muted.map(s=>sourceLabel[s]).join('、')+'已静音，请检查音频来源。':'')
       }):Promise.resolve([])
       const context=audioContext().then(ctx=>{if(live(f)&&!f.stopping)f.ctx=ctx;else void ctx.close()})
       const [inputs]=await Promise.all([media,context])
       if(!live(f)||f.stopping||!f.ctx){f.devices.abort();return}
       for(const input of inputs)attach(input.track,undefined,input)
+      if(inputs.length)showChannels({items:inputs,ctx:f.ctx})
       run(method);start(false)
-      if(method==='file'&&file){
-        f.file=readRecording(file,f.ctx,f.abort.signal,(pcm,at)=>enqueue(f,pcm,at,'file'),setProgress)
-        await f.file
-        if(live(f)&&!f.stopping){
-          reset(f);refreshFn.current()
-          note(f.count?'录音已转写为 '+f.count+' 段。请结束本场并核对纪要。':'录音中没有识别到清晰发言。')
-        }
-      }
     }catch(e){
       if(live(f)){reset(f);setError(issue(e))}
     }
   }
   const capturing=!!running||starting
+  const headline=stopping?'收尾中':starting?method==='file'?'正在读取录音':'等待授权':
+    running==='file'?progress?'录音转写 '+progress.percent+'%':'正在本机解码录音':
+    running==='room'?tracks?'正在听会 · 参会者':'本机会议室':'已接入 · '+(withMic?'会议标签页和麦克风':sourceLabel[method])
   return <div className="mc-capture">
     <div className="meet-line">
       <h2><AudioLines size={18}/>让管家听会</h2>
@@ -343,13 +398,15 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
         </div>
       </>}
       {capturing&&<div className="meet-line mc-running">
-        <div>
-          <strong><AudioWaveform size={17}/> {starting?'等待授权':stopping?'收尾中':method==='file'?'录音转写 '+progress+'%':tracks?'正在听会 · '+(withMic?'会议标签页和麦克风':sourceLabel[method]):'等待接入音轨'}</strong>
-          {running&&running!=='file'&&!stopping&&(withMic?<div>
-            <small>会议标签页</small><meter min={0} max={1} value={level} aria-label="会议标签页电平"/>
-            <small>麦克风 · 不随会议网页静音</small><meter min={0} max={1} value={micLevel} aria-label="麦克风电平"/>
-            <button type="button" className="text-button" onClick={()=>flow.current?.stopMic?.()}>停止收录麦克风</button>
-          </div>:<meter min={0} max={1} value={level} aria-label="音频电平"/>)}
+        <div className="mc-running-detail">
+          <strong><AudioWaveform size={17}/> {headline}</strong>
+          {running==='file'&&<div className="mc-file-progress">
+            <progress aria-label="录音处理进度" max={100} value={progress?.percent}/>
+            <small>{progress?offsetLabel(progress.seconds*1000)+' / '+offsetLabel(progress.duration*1000):'正在检查格式和时长，大文件可能需要稍等。'}</small>
+          </div>}
+          {channels&&!stopping&&<InputMonitor channels={channels} level={level} micLevel={micLevel}/>}
+          {running==='room'&&tracks>0&&!stopping&&<meter min={0} max={1} value={level} aria-label="音频电平"/>}
+          {running==='tab'&&withMic&&!stopping&&<button type="button" className="text-button" onClick={()=>flow.current?.stopMic?.()}>停止收录麦克风</button>}
           <small>{queued?queued+' 段等待识别 · ':''}保留本页打开，离开本页即停止。</small>
           {running==='tab'&&!stopping&&<small>退出外部会议后，请在这里停止采集。</small>}
         </div>
@@ -360,6 +417,13 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
           }}><Square size={14}/>{method==='file'||starting?'取消采集':'停止采集'}</button>
           {running&&running!=='file'&&<button className="btn primary" disabled={busy||stopping} onClick={finish}>结束并整理纪要</button>}
         </div>
+        {running==='tab'&&!stopping&&<div className="mc-wrong-tab">
+          <button type="button" className="text-button" onClick={()=>{
+            cancel()
+            note('已停止共享并丢弃未提交的声音。请核对已有转写。若误收了其他内容，请撤销本场授权后重新邀请。')
+          }}>选错标签页，立即停止</button>
+          <small>丢弃未提交的声音，已有转写需核对。</small>
+        </div>}
       </div>}
       {running==='room'&&!stopping&&<Suspense fallback={<small>正在载入本机会议室…</small>}>
         <LiveKitMeeting ref={voice} roomId={room.id} sessionRev={sessionRev} name={name} onTrack={attach}/>

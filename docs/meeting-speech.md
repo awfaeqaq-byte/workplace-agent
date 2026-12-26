@@ -35,6 +35,28 @@ node scripts/meeting-speech.mjs check
 
 Mac 应用模式仅收录所选应用的输出，保持与网页和其他收音方式互斥。有自己的麦克风需求时，优先使用会议平台支持的网页版。独立入会适用于本机 LiveKit 会议室。
 
+## 确认标签页或麦克风是否收到声音
+
+开始后请看每个音源下方的状态。**「已接入」表示浏览器给出了音轨。看到「收到声音」才说明这一路有明显的音量变化。** 它可能是人声，也可能是环境声。识别结果请看「转写记录」。
+
+| 看到的状态 | 处理方法 |
+| --- | --- |
+| 等候声音、尚未收到声音 | 最初 12 秒先等候。若已经有人发言，检查是否选中了播放会议声音的标签页、是否勾选共享音频。现场听会请检查浏览器默认输入和系统输入音量 |
+| 音量偏低 | 让发言人靠近麦克风，或检查音源输出。另一条音轨正常也不能证明这一路正常 |
+| 当前安静 | 此前收到过声音。正常停顿不会报错或停止听会。安静满一分钟后只补充一条检查建议 |
+| 音轨暂不可用 | 浏览器报告音轨被暂停或禁用。检查静音键、输入设备和共享状态。浏览器不一定能报告物理静音开关 |
+| 未收到音频数据 | 浏览器处理器连续 12 秒未交付音频帧。若正在发言，请停止采集，再授权并重选音源 |
+| 浏览器暂停了音频处理 | 点「恢复音频处理」。若仍无法恢复，请停止并重选，随后核对中断期间的原话 |
+| 选错了会议页 | 立即点「选错标签页，立即停止」。两路一起关闭，未提交的声音丢弃。已提交的片段仍可能进入本场记录，如有误收请撤销本场授权后重新邀请 |
+
+Nexus 只校验浏览器返回的来源类型。它不会读取会议画面来判断你选中了哪个会议。在浏览器拒绝访问时，先检查网站权限和系统权限，每次重新选择都需要确认。断网时音轨会立即关闭，重新连接工作区后仍需手动授权。
+
+## 导入录音
+
+选「转写录音」并确认本场许可。录音在浏览器本机离线解码，导入不申请麦克风或屏幕共享。解码完成后可查看已处理时长、总时长和进度。取消会保留已经转写的片段，核对后再决定是否需要重新开场，避免重复导入。
+
+每份录音最长 60 分钟、最大 100 MB。超出限制时，请先压缩或按时间切分，每段分场导入。常见 PCM WAV、M4A 和连续帧 MP3 会在解码前检查时长。遇到不认识的容器头、非标准帧或接近一小时的 MP3，仍以浏览器解码结果复核。空文件、损坏的录音、无声录音、音量过低和有声音却未能识别发言时，页面会分别给出提示。
+
 ## 使用时要核对什么
 
 - 人名、数字、时间、否定词和改期。识别结果可以帮助找原话，自动断句也可能出错。标点模型只能插入中文标点，若修改已有文字、空格或在连续数字之间断开，保留未断句的原话。
@@ -65,14 +87,16 @@ NEXUS_UI_DIR=.local/meeting-verify-dist node test/meeting-long-recording.mjs
 
 该测试用系统普通话语音生成 59 分 52 秒 M4A，重复短句，最后一段才宣布唯一决议。通过对话进入会议，自动检查 898 段是否齐全、末句是否进入纪要、导出的 UTF-8 TXT 是否与页面原文完全一致，以及未授权时是否生成了任务或调用了联网整理。使用临时目录和独立数据库，不开麦克风。这个测试用于验证长录音处理，不能推算真实会议的识别准确率。
 
-在安装好本机模型的 Mac 上，可以单独复测双路听会。
+在安装好本机模型的 Mac 上，可以单独复测录音导入和双路听会。
 
 ```sh
 npm run build
+node --test test/meeting-audio.test.ts
+node test/meeting-audio-browser.mjs --file-only
 node test/meeting-speech-dual-browser.mjs
 ```
 
-测试启动隔离的本机工作区和 Chromium，用两个合成的浏览器音轨同时说中文，经过真实的 AudioWorklet、本机识别与纪要流程。它覆盖默认关闭、授权被拒、授权迟到、设备中断、单独关闭麦克风、撤销、断网和收尾。两项设备接口由测试源替代，不接触真实设备，也无法验证实物麦克风的回声消除效果。
+录音回放在禁用麦克风接口的页面中检查空文件、超限、损坏、静音、低音量和可正常识别的合成录音。双路测试启动隔离的本机工作区和 Chromium，用两个合成的浏览器音轨同时说中文，经过真实的 AudioWorklet、本机识别与纪要流程。它覆盖默认关闭、授权被拒、授权迟到、持续无声、处理器暂停和恢复、选错标签页、设备中断、单独关闭麦克风、撤销、断网重连和收尾。两项设备接口由测试源替代，不接触真实设备，也无法验证实物麦克风的回声消除效果。
 
 ## 运行与数据边界
 
@@ -85,6 +109,8 @@ node test/meeting-speech-dual-browser.mjs
 | 组件 | 选择理由及依据 |
 | --- | --- |
 | [Addpipe 的网页采集示例](https://github.com/addpipe/getDisplayMedia-demo/blob/master/js/main.js) 和 [Recall.ai 的 Chrome 实现](https://github.com/recallai/Chrome-recording-transcription-extension/blob/main/src/offscreen.ts) | 参考两次独立授权和 Web Audio 接线。Nexus 为每条音轨创建独立处理器，区分来源，不合并录音。麦克风请求[回声消除](https://developer.mozilla.org/en-US/docs/Web/API/MediaTrackConstraints/echoCancellation)，实际效果取决于浏览器和设备。显式 [stop()](https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamTrack/stop) 不触发 ended 事件，因此也复查音轨状态 |
+| [浏览器音轨开关](https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamTrack/enabled)与[音频处理状态](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/state) | 分别检查输入是否可用、处理器是否在运行、是否收到了采样块。每块 100 毫秒，用连续两块达到分段音量阈值的信号确认已收到声音，避免单一瞬态声误导用户 |
+| [music-metadata 解析 MPEG 音频帧的实现](https://github.com/Borewit/music-metadata/blob/master/lib/mpeg/MpegFrameHeader.ts) | 参考采样率、每帧采样数和填充位的换算。按帧累加 MP3 时长，兼容可变码率，无需发送文件给外部服务 |
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 与 [Node 绑定](https://www.npmjs.com/package/sherpa-onnx-node/v/2.0.4) | Apache-2.0。用项目已有的 Node 环境运行，Mac arm64 原生包解压约 37 MB。参考[上游分段解码示例](https://github.com/k2-fsa/sherpa-onnx/blob/master/nodejs-addon-examples/test_asr_streaming_ctc.js) |
 | [轻量中文权重与样音](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/tree/main) 和 [整段中文权重](https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16/tree/main) | 两张模型卡均标注 Apache-2.0，共用词表。自检使用上游[公开测试音频](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/tree/main/test_wavs)中的 0.wav，核对[上游识别结果](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-ctc/zipformer-ctc-models.html) |
 | [CT-Transformer 转换包](https://k2-fsa.github.io/sherpa/onnx/punctuation/pretrained_models.html) | [原模型卡](https://modelscope.cn/models/iic/punc_ct-transformer_zh-cn-common-vocab272727-pytorch/)标注 Apache-2.0。压缩包约 64.7 MB，解压后模型 75.5 MB，仅加载 ONNX 文件 |

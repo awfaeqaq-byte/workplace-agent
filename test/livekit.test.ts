@@ -53,11 +53,23 @@ test('LiveKit · 服务器在启动前拒绝远程请求、无效授权、伪造
   assert.equal(await post({...grant,name:'小周：小王'}),422)
   assert.equal(await post({...grant,name:'甲'.repeat(21)}),422)
   assert.equal(checks,0)
+  const lobby={id,op:'status'}
+  assert.equal(await post({...lobby,lease}),422)
+  assert.equal(await post(lobby,undefined,8),403)
+  assert.equal(await post({...lobby,id:randomUUID()}),403)
+  assert.equal(await post(lobby,undefined,7,'192.0.2.3'),403)
+  const status=await app.inject({method:'POST',url:'/v1/local/meetings/livekit',payload:lobby,
+    headers:{host:'127.0.0.1:4233','x-session-revision':'7'}})
+  assert.deepEqual(status.json(),{state:'idle'})
+  assert.match(String(status.headers['cache-control']),/no-store/)
   assert.equal(await post(grant,undefined,8),403)
   assert.equal(await post({...grant,id:randomUUID()}),403)
   assert.equal(await post(grant),409)
   assert.equal(await post({id,lease,op:'heartbeat'}),409)
+  assert.equal(await post({id,lease,op:'connected'}),409)
+  assert.equal(await post({id,lease,op:'receiving',seq:1,speakers:[]}),409)
   view.state='revoked'
+  assert.equal(await post(lobby),409)
   assert.equal(await post({...grant,role:'agent'}),409)
   view.state='listening'
   view.expires=new Date(0).toISOString()

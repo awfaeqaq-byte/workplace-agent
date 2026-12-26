@@ -28,7 +28,24 @@ async function synthetic(dir,voice,text){
 }
 async function addMic(page,base,...audio){
   await page.addInitScript(encoded=>{
-    const fixture=window.meetingFixture={tracks:[]}
+    const fixture=window.meetingFixture={tracks:[],frames:0,voiced:0}
+    // Observe only energy and frame counts from the actual worklet. A source
+    // finishing local playback is not evidence that its RTP reached the tap.
+    const Worklet=window.AudioWorkletNode
+    window.AudioWorkletNode=class extends Worklet{
+      constructor(...args){
+        super(...args)
+        if(args[1]!=='nexus-meeting-audio')return
+        this.port.addEventListener('message',event=>{
+          const data=event.data
+          if(!(data instanceof Float32Array))return
+          let power=0
+          for(const v of data)power+=v*v
+          fixture.frames++
+          if(Math.sqrt(power/data.length)>.005)fixture.voiced++
+        })
+      }
+    }
     Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async constraints=>{
       if(!constraints.audio||constraints.video!==false)throw Error('摄像头或音频请求无效')
       const context=new AudioContext()
@@ -51,7 +68,8 @@ async function addMic(page,base,...audio){
       return out.stream
     }})
   },audio)
-  await page.goto(base+'/#/meeting-desk',{waitUntil:'domcontentloaded'})
+  if(page.url()===base+'/#/meeting-desk')await page.reload({waitUntil:'domcontentloaded'})
+  else await page.goto(base+'/#/meeting-desk',{waitUntil:'domcontentloaded'})
 }
 async function prepare(page){
   const room=page.getByRole('group',{name:'选择听会方式'}).getByRole('button',{name:/独立入会/})
@@ -61,7 +79,7 @@ async function prepare(page){
   assert.equal(await start.isDisabled(),true)
   await page.getByRole('checkbox',{name:/已取得参会人同意/}).check()
   await start.click()
-  await button(page,'请管家入会').waitFor()
+  await page.getByRole('region',{name:'本机语音会议'}).waitFor()
   assert.equal(await page.evaluate(()=>window.meetingFixture.tracks.length),0)
 }
 async function invite(page){
@@ -70,6 +88,8 @@ async function invite(page){
   await page.getByRole('checkbox',{name:/我已获准将本场/}).check()
   await button(page,'邀请入会').click()
   await prepare(page)
+  await button(page,'请管家入会').waitFor()
+  assert.equal(await button(page,'以本人身份开麦').count(),0)
   await button(page,'请管家入会').click()
   await button(page,'停听并离会').waitFor()
 }
@@ -80,6 +100,7 @@ async function speak(page,name){
   await page.getByRole('checkbox',{name:/我同意管家接收并转写/}).check()
   await publish.click()
   await button(page,'关闭麦克风').waitFor()
+  await page.getByText('管家已接入你的音轨',{exact:true}).waitFor()
 }
 async function ensureStopped(page){
   await page.waitForFunction(()=>window.meetingFixture.tracks.length===1&&window.meetingFixture.tracks[0].readyState==='ended',null,{timeout:5000})
@@ -95,9 +116,8 @@ const second=await synthetic(scratch.path,'zhou','我明天下午三点核对库
 const tail=await synthetic(scratch.path,'tail','我们决定下周举行培训。')
 await verifyFreePorts()
 await withTestWorkbench(async({p,root,ctx,api,btn,clip})=>{
-  const guest=await ctx.newPage(),errors=[],events=[]
-  guest.setDefaultTimeout(15_000)
-  guest.on('pageerror',err=>errors.push(err.message))
+  let guest
+  const errors=[],events=[]
   const status=await api('meetings/speech')
   assert.ok(status.ready,'请先运行 node scripts/meeting-speech.mjs install')
   p.on('request',req=>{
@@ -113,10 +133,17 @@ await withTestWorkbench(async({p,root,ctx,api,btn,clip})=>{
     await addMic(p,root,first,tail)
     await invite(p)
     await speak(p,'小林')
+    const popup=ctx.waitForEvent('page')
+    await p.getByRole('link',{name:'在新页发言'}).click()
+    guest=await popup
+    guest.setDefaultTimeout(15_000)
+    guest.on('pageerror',err=>errors.push(err.message))
+    await guest.waitForURL(root+'/#/meeting-desk')
+    assert.equal(await guest.evaluate(()=>window.opener===null),true)
     await addMic(guest,root,second)
     await prepare(guest)
-    await button(guest,'请管家入会').click()
-    await guest.getByText(/另一标签页正在采集本场声音/).waitFor()
+    await guest.getByText(/已在另一页入会/).waitFor()
+    assert.equal(await button(guest,'请管家入会').count(),0)
     assert.equal(await guest.evaluate(()=>window.meetingFixture.tracks.length),0)
     await speak(guest,'小周')
     for(const name of ['小林','小周'])await p.getByText(name+' · 音轨已接入',{exact:true}).waitFor()
@@ -165,8 +192,13 @@ await withTestWorkbench(async({p,root,ctx,api,btn,clip})=>{
     })
     let closed
     try{
+      await p.bringToFront()
+      await p.getByText('管家已接入你的音轨',{exact:true}).waitFor()
+      const before=await p.evaluate(()=>window.meetingFixture.voiced)
       await p.evaluate(()=>window.meetingFixture.play(1))
       await wait(180)
+      const audible=await p.evaluate(()=>window.meetingFixture.voiced)
+      assert.ok(audible-before>=3,'末句的真实 WebRTC 音频未送达转写处理器')
       assert.equal(events.length,2,'末句已被自然静音分段，未覆盖点击结束时的强制收尾')
       await btn('结束并生成纪要').click()
       await Promise.race([blocked.promise,wait(5000,null,{ref:false}).then(()=>assert.fail('结束没有提交末句'))])
@@ -216,8 +248,12 @@ await withTestWorkbench(async({p,root,ctx,api,btn,clip})=>{
     assert.deepEqual(errors,[])
     console.log('✓ 已生成会后纪要，两位参与者的麦克风、信令和媒体端口均已释放')
   }catch(error){
-    for(const page of [p,guest])console.error((await page.locator('body').innerText({timeout:1800}).catch(()=>'')).slice(0,1200))
-    console.error('音频分段',events,'浏览器错误',errors)
+    for(const page of [p,guest].filter(Boolean))console.error((await page.locator('body').innerText({timeout:1800}).catch(()=>'')).slice(0,1200))
+    const probe=await p.evaluate(()=>{
+      const f=window.meetingFixture
+      return f?{frames:f.frames,voiced:f.voiced,local:f.tracks.map(t=>t.readyState),hidden:document.hidden}:undefined
+    }).catch(()=>undefined)
+    console.error('音频分段',events,'音频处理器',probe,'浏览器错误',errors)
     throw error
   }
 })

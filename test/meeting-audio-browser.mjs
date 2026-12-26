@@ -3,7 +3,7 @@
 // tab. No real microphones or user tabs are selected in this test.
 import {execFileSync} from 'node:child_process'
 import {resolve} from 'node:path'
-import {readFile,mkdtempDisposable,writeFile} from 'node:fs/promises'
+import {readFile,mkdtempDisposable,truncate,writeFile} from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import {chromium} from 'playwright'
 import {withTestWorkbench} from './meeting-server.mjs'
@@ -43,6 +43,16 @@ await withTestWorkbench(async({root,p,api,btn,clip,out,settled})=>{
   const {ready}=await api('meetings/speech')
   assert.ok(ready,'请先运行 node scripts/meeting-speech.mjs install --accurate --punctuation')
   const jobs=async()=>assert.equal((await api('live')).jobs.length,0)
+  await p.addInitScript(()=>{
+    const decode=OfflineAudioContext.prototype.decodeAudioData
+    window.decodeCount=0
+    OfflineAudioContext.prototype.decodeAudioData=function(...args){
+      window.decodeCount++
+      return decode.apply(this,args)
+    }
+    // File import cannot depend on microphone support or permission.
+    Object.defineProperty(navigator,'mediaDevices',{value:undefined})
+  })
   await room(p,root,/转写录音/)
   const first=(await api('meetings')).room
   const args={id:first.id,eventId:crypto.randomUUID(),consent:true,source:'file',at:0,pcm:pcm.toString('base64')}
@@ -51,6 +61,33 @@ await withTestWorkbench(async({root,p,api,btn,clip,out,settled})=>{
   await api('meetings/speech',{...args,speaker:'许宁'},422)
   await api('meetings/speech',{...args,id:crypto.randomUUID()},404)
   assert.ok(await btn('选择本机录音').isDisabled())
+  const fake=resolve(tmp.path,'check.wav')
+  const upload=async(bytes,message)=>{
+    await writeFile(fake,bytes)
+    await grant(p)
+    await p.getByLabel('选择会议录音',{exact:true}).setInputFiles(fake)
+    await p.locator('.mc-capture').getByText(message).waitFor()
+    assert.equal((await api('meetings')).room.batches,0)
+  }
+  await upload(Buffer.alloc(0),/录音是空文件/)
+  await truncate(fake,100*1024*1024+1)
+  await grant(p)
+  await p.getByLabel('选择会议录音',{exact:true}).setInputFiles(fake)
+  await p.locator('.mc-capture').getByText(/录音超过 100 MB/).waitFor()
+  const speechless=Buffer.from(header)
+  const longBytes=61*60*8000
+  speechless.writeUInt32LE(8000,24);speechless.writeUInt32LE(8000,28)
+  speechless.writeUInt16LE(1,32);speechless.writeUInt16LE(8,34)
+  speechless.writeUInt32LE(longBytes+36,4);speechless.writeUInt32LE(longBytes,40)
+  await upload(Buffer.concat([speechless,Buffer.alloc(longBytes,128)]),/录音超过 60 分钟/)
+  assert.equal(await p.evaluate(()=>window.decodeCount),0)
+  await upload(Buffer.from('truncated audio'),/无法解码该录音/)
+  await upload(Buffer.concat([header,Buffer.alloc(body.length)]),/录音解码后没有声音/)
+  await clip('meeting-silent-recording',p.locator('.mc-capture'))
+  const weak=Buffer.alloc(body.length)
+  for(let i=0;i<weak.length;i+=2)weak.writeInt16LE(i%80<40?40:-40,i)
+  await upload(Buffer.concat([header,weak]),/录音音量偏低/)
+  console.log('PASS 无麦克风接口，空文件、超过 100 MB、61 分钟、损坏录音、静音与微弱录音')
   await grant(p)
   await p.getByLabel('选择会议录音',{exact:true}).setInputFiles(file)
   await p.locator('.mc-lines').filter({hasText:'测试方案'}).waitFor()

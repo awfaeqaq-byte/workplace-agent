@@ -11,6 +11,7 @@ const context=new AudioContext()
 document.addEventListener('click',()=>void context.resume(),{capture:true,once:true})
 Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async constraints=>{
   if(!constraints.audio||constraints.video!==false)throw Error('Unexpected capture constraints')
+  if(probe.hold)await new Promise(resolve=>{probe.release=resolve})
   const output=context.createMediaStreamDestination()
   const source=context.createOscillator()
   source.frequency.value=Number(opts.get('frequency'))
