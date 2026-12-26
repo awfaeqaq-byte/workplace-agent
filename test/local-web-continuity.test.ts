@@ -264,6 +264,10 @@ test('网页回执 · 视频页存在并不代表读到了简介',async t=>{
   const plain=await run('打开 https://www.bilibili.com/video/empty')
   assert.equal(plain.question,false,plain.text)
   assert.equal(steps.at(-1)?.web?.scope,'videoPage')
+  assert.doesNotMatch(JSON.stringify(plain),/无关推荐/)
+  const missing=await run('读取当前网页正文')
+  assert.match(missing.text,/未读到可用的简介/)
+  assert.doesNotMatch(JSON.stringify(missing),/无关推荐/)
   let sent=false
   const stopped=await run('总结当前页面','thread',async()=>{sent=true;return '伪摘要'})
   assert.ok(stopped.question)
@@ -279,6 +283,35 @@ test('网页回执 · 视频页存在并不代表读到了简介',async t=>{
     return '核对轴承。'
   })
   assert.match(summary.text,/视频简介.*未播放或转写/)
+})
+test('网页回执 · 视频页先显示推荐栏后显示简介，只等待同页，避免重开或错读推荐',async t=>{
+  const {run,steps,context,calls,desk}=await setup(t)
+  const url='https://www.bilibili.com/video/slow'
+  let visits=0
+  await context.route(url,route=>{
+    visits++
+    return route.fulfill({contentType:'text/html;charset=utf-8',
+      body:'<title>机械臂现场</title><nav>这是推荐栏</nav><p>其他热门视频随便看</p>'})
+  })
+  const inspect=desk.inspect.bind(desk)
+  let observed=0
+  desk.inspect=async signal=>{
+    const result=await inspect(signal)
+    if(++observed===1)await context.pages().at(-1)!.evaluate(()=>{
+      const desc=document.createElement('div')
+      desc.id='v_desc'
+      desc.textContent='装配线先关闭停机报警，随后进行机械臂的轴承检测及维护，演示时间约五分钟。'
+      document.body.append(desc)
+    })
+    return result
+  }
+  const detail=await run('打开 '+url+'，读取正文')
+  assert.equal(detail.question,false,detail.text)
+  assert.match(detail.text,/轴承检测及维护/)
+  assert.doesNotMatch(JSON.stringify(detail),/推荐栏|热门视频/)
+  assert.equal(steps.at(-1)?.web?.scope,'video')
+  assert.equal(calls.filter(a=>a.tool==='open').length,1)
+  assert.equal(visits,1)
 })
 test('连续网页 · 带工单的工作区也能打开新标签，已授权表单之外的链接仍经公开网络校验',async t=>{
   const {run,calls,requests}=await setup(t,0,true)

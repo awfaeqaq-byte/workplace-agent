@@ -128,6 +128,7 @@ function availableResults(desk:Workspace){
     try{publicAddress(href);return [i+1]}catch{return []}
   })
 }
+const noDescription='未读到可用的简介。没有播放或转写视频。'
 function pageScope(desk:Workspace,url:string):WebEvidence['scope']{
   const page=new URL(url)
   if(page.origin!=='https://www.bilibili.com'||!page.pathname.startsWith('/video/'))return 'page'
@@ -372,7 +373,28 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
       desk.note('已核对结果页面',page.title)
     }
     await review()
-    if(desk.pageExcerpt&&(!search||result)){
+    // An early render can already show recommendations but no introduction.
+    // Never quote those as video content, including in refs or text exports.
+    if(pageScope(desk,page.url)==='videoPage'){
+      const currentUrl=page.url
+      refs=refs.filter(ref=>!ref.quote.startsWith(currentUrl+'\n'))
+      if(task.view!=='title'&&(result||task.view==='text'||task.summarize||task.file||task.scroll)){
+        for(const delay of [200,500,800]){
+          await wait(delay,undefined,{signal:lease.signal})
+          await read()
+          const issue=pageIssue(snapshot)
+          if(issue)return pause(issue)
+          const fresh=pageData(snapshot)
+          if(!fresh||fresh.url!==currentUrl)return pause(stale)
+          page=fresh
+          if(pageScope(desk,fresh.url)==='video')break
+        }
+      }
+    }
+    const listing=search&&!result
+    scope=listing?'results':pageScope(desk,page.url)
+    if(scope==='videoPage')page.text=noDescription
+    else if(desk.pageExcerpt&&!listing){
       page.text=plain(desk.pageExcerpt,1900)
       const reference=refs.find(ref=>ref.quote.startsWith(page!.url+'\n'))
       if(reference)reference.quote=page.url+'\n'+plain(page.text,260)
@@ -380,10 +402,8 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
     if(!refs.some(ref=>ref.quote.startsWith(page.url+'\n'))&&(!search||result)){
       refs.push({id:'网页 '+(refs.length+1),title:page.title,quote:page.url+'\n'+plain(page.text,260)})
     }
-    const listing=search&&!result
-    scope=listing?'results':pageScope(desk,page.url)
     const text=listing?visibleResults(desk).map((r,i)=>(i+1)+'. '+r.title).join('\n'):page.text
-    const detail='标题　'+page.title+'\n当前可见内容\n'+text
+    const detail='标题　'+page.title+(scope==='videoPage'?'\n':scope==='video'?'\n可见视频简介\n':'\n当前可见内容\n')+text
     if(task.view==='title')answer='标题　'+page.title
     else if(!listing&&(!answer||task.view==='text'||task.scroll||result))
       answer=(result?answer+'\n':'')+detail
@@ -398,6 +418,7 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
         '根据「'+page.title+'」当前可见内容整理')+'\n'+summary.slice(0,2400).toWellFormed()
     }
     if(task.file){
+      if(scope==='videoPage'&&task.view!=='title')return pause(noDescription+'没有保存内容。')
       if(desk.browserOnly)return pause('页面已读取。本机临时浏览器不支持新建文件，未保存。')
       const output=(task.summarize||listing||task.view==='title'?answer:detail)+'\n\n来源　'+page.url
       await review()
@@ -432,7 +453,7 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
         if(arrived==='网址 '+requested&&!searchAt(requested)){
           const page=pageData(visible)
           if(page){
-            const body=plain(desk.pageExcerpt||page.text,1900)
+            const body=pageScope(desk,page.url)==='videoPage'?noDescription:plain(desk.pageExcerpt||page.text,1900)
             receipts.set(desk,{thread:thread.id,turn:thread.turn,epoch:renewed.epoch,pageVersion,url:page.url})
             desk.note('已重新读取你交还的目标网页',page.title,{scope:pageScope(desk,page.url),state:'verified'})
             return {text:'已核对你交还的目标页面「'+page.title+'」。'+(task.view==='text'?'\n当前可见内容\n'+body:''),
