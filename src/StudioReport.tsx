@@ -3,7 +3,8 @@ import {ArrowUpRight,BookmarkPlus,Check,CheckCircle2,ChevronLeft,CircleAlert,Clo
 import {modes,type Run,type StudioCommand,type StudioState} from '../shared/kernel.ts'
 import {StudioFollowup} from './StudioFollowup.tsx'
 import {SelectionReference} from './StudioSelection.tsx'
-import {referencePattern,reportReferences,reportText,sourceLink} from '../shared/report-references.ts'
+import {reportReferences,reportText,sourceLink} from '../shared/report-references.ts'
+import {StudioAnswer} from './StudioAnswer.tsx'
 import {Overlay} from './ui.tsx'
 import {ResultComparison} from './ResultComparison.tsx'
 import type {Actor} from '../shared/flows.ts'
@@ -38,15 +39,11 @@ type Props={actor:Actor;revision:number;error:string;r:Run;original?:string;onli
 function ReportAnswer({r,original,revision,catalog}:Pick<Props,'r'|'original'|'revision'|'catalog'>){
   const [show,setShow]=useState('')
   const refs=reportReferences(r)
-  if(!refs.length)return <p className="st-response">{r.answer}</p>
+  if(!refs.length&&(r.status!=='done'||r.issue||!r.trace.some(t=>t.tool==='review'&&t.status==='ok')))
+    return <p className="st-response">{r.answer}</p>
   const active=refs.find(x=>x.key===show)
-  const parts=r.answer!.split(new RegExp('('+referencePattern.source+')','g'))
   return <>
-    <p className="st-response">{parts.map((part,i)=>{
-      const ref=refs.find(x=>x.key===part)
-      return ref?<button key={i} type="button" className="st-cite" aria-haspopup="dialog"
-        aria-label={'核对依据 · '+ref.label} onClick={()=>setShow(ref.key)}>{ref.label}</button>:part
-    })}</p>
+    <StudioAnswer text={r.answer!} references={refs} open={setShow}/>
     {active&&<Overlay title={'核对依据 · '+active.label} sub={timeLabel(active.at??r.started)+' · 执行记录 '+r.id.slice(0,8)} close={()=>setShow('')}>
       <section className="st-reference st-stack">
         <strong>{active.title}</strong>

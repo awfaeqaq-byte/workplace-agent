@@ -62,7 +62,9 @@ try{await withTestWorkbench(async({p,root,btn,api,out})=>{
     const http=await route.fetch()
     const actual=await http.json()
     const record=actual.runs[0]
-    record.answer='需求 [D]，差额 [C]。另见供应方原文 [P1] 与需复查的 [P2]。网址 https://not-from-reader.example'
+    record.answer=['**已知事实**','','- 核实**需求 [D]**，差额 [C]。','- 另见供应方原文 [P1] 与需复查的 [P2]。',
+      '## 下一步','2. 先确认可调拨量','4. 再核对承诺时间','','| 设备 | 数据 |','|:--|--:|','| 数量 | 6 套 |',
+      '<a href="https://not-from-reader.example">不可点击</a>','![商业图片](https://not-from-reader.example/a.png)'].join('\n')
     record.computed='[{"合计":6}]'
     record.trace.unshift({tool:'research',status:'ok',title:'[P1] 供应方发货通知',at:record.started,detail:'周五可发货',source:'https://public.example.org/notice'})
     await route.fulfill({response:http,json:actual})
@@ -70,8 +72,17 @@ try{await withTestWorkbench(async({p,root,btn,api,out})=>{
   await p.reload()
   const web=btn('核对依据 · 网页 1')
   await web.waitFor()
+  assert.deepEqual(await response.locator('h4').allTextContents(),['已知事实','下一步'])
+  assert.equal(await response.locator('ul li').count(),2)
+  assert.deepEqual(await response.locator('ol li').evaluateAll(rows=>rows.map(r=>r.value)),[2,4])
+  assert.equal(await response.locator('table tbody tr td').last().innerText(),'6 套')
+  assert.equal(await response.locator('strong .st-cite').count(),1)
+  assert.equal(await response.locator('img,iframe,a').count(),0)
+  assert.match(await response.innerText(),/不可点击/)
+  assert.doesNotMatch(await response.innerText(),/\*\*已知事实|## 下一步/)
   for(const width of [1440,900,390,320]){
     await p.setViewportSize({width,height:width<700?770:940})
+    if(width===390||width===1440)await response.screenshot({path:out+'/studio-formatted-'+width+'.png'})
     await web.click()
     assert.equal(await dialog.getByRole('link').getAttribute('href'),'https://public.example.org/notice')
     assert.match(await dialog.innerText(),/周五可发货/)
