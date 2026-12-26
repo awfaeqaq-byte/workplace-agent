@@ -117,8 +117,12 @@ export function measure(input) {
   }
   if(!rows.length){
     const pairs=[...raw.matchAll(/(?:^|[\n；;，,。])\s*([^\n:：=，,；;。]{1,32})\s*[:：=]\s*([-+]?\d+(?:\.\d+)?\s*(?:[%％]|万元|美元|元|小时|分钟|台|件|吨|天|人|秒|次|个|千克|kg|ms|kWh)?)\s*(?=$|[\n；;，,。])/g)]
-    if(!pairs.length)return none
-    cols=pairs.map(x=>x[1].trim());rows=[pairs.map(x=>x[2].trim())]
+    // A clock at the end of a sentence also matches "label: number".
+    // Test the colon itself, keeping explicit units, equals signs and
+    // identifiers such as A01: 12 usable for actual measurements.
+    const readings=pairs.filter(([match])=>!/(?:^|[^a-z\d]|\d{4}-\d\d-\d\dT)(?:[01]?\d|2[0-3])\s*[:：]\s*[0-5]\d\s*$/i.test(match))
+    if(!readings.length)return none
+    cols=readings.map(x=>x[1].trim());rows=[readings.map(x=>x[2].trim())]
   }
   if(cols.length>60||cols.some(x=>!x||x.length>60)||new Set(cols).size!==cols.length)
     return {...none,warnings:['表头需唯一且非空，最多 60 列。已停止计算。']}

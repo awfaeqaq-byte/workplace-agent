@@ -8,6 +8,20 @@ function check(input:string,goal:string){
   return {data,fields,...runRules(input,{fields,terms:[]})}
 }
 
+test('规则 · 约定时间、时区和钟点不是数值指标，混排时只算明确数值',()=>{
+  for(const line of ['核查时间 2026-12-28 15:00','明天上午9：30','计划于17:05','15:30','预计交付 2026-12-31T22:45','UTC+08:00','7:06','提醒 09:30:45']){
+    const report=measure(line)
+    assert.equal(report.kind,'text',line)
+    assert.deepEqual(report.fields,[],line)
+    assert.deepEqual(report.metrics,[],line)
+  }
+  const mixed=measure('采购核查 2026-12-28 15:00\n停机时长：30分钟\n旧机残值：20000元')
+  assert.deepEqual(mixed.fields.map(f=>f.name),['停机时长','旧机残值'])
+  assert.equal(measure('设备A01: 12').metrics[0]?.value,12)
+  assert.equal(measure('产线2: 20台').metrics[0]?.value,20)
+  assert.equal(measure('停机时间(分钟)\n23').metrics[0]?.value,23)
+})
+
 test('规则 · 单价按表头单位比较，职责重复提到列名时定位有阈值的一处',()=>{
   for(const name of ['单价(元)','单价（元）','单价 / 元','单价 [元]']){
     const r=check('型号,'+name+'\nA-2,97000\nB-1,120000','关注单价走势，单价低于 100,000 元时复核')
