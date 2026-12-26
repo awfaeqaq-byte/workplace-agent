@@ -138,7 +138,14 @@ export function readTable(input) {
   return {cols,rows,groupCols,groupBy,warnings:[],structured}
 }
 export function measure(input) {
-  const {cols,rows,groupCols,groupBy,warnings}=readTable(input)
+  return measureTable(readTable(input),false)
+}
+// A machine's columns must be validated against its own observations. Copy
+// only those rows because compose() appends derived cells to the input.
+export function measureRows(table,rows){
+  return measureTable({...table,cols:table.cols.slice(),rows:rows.map(row=>row.slice()),warnings:[]},true)
+}
+function measureTable({cols,rows,groupCols,groupBy,warnings},history) {
   if(!rows.length)return {fields:[],metrics:[],groupBy,warnings,rows:0,kind:'text'}
   const metrics=[],fields=[]
   const formulas=compose(cols,rows,warnings)
@@ -171,10 +178,14 @@ export function measure(input) {
       const last=numeric(rs.at(-1)[i])
       if(!last){warnings.push(label+' 最后一行缺值或格式异常，不补零。');continue}
       const previous=rs.length>1?numeric(rs.at(-2)[i])?.value:undefined
-      const prior=rs.slice(0,-1).map(r=>numeric(r[i])?.value).filter(x=>x!=null).sort((x,y)=>x-y)
+      const values=rs.slice(0,-1).map(r=>numeric(r[i])?.value)
+      // Preserve gaps in the last ten observation dates. A much older value
+      // must not be substituted when comparing the same period on two lines.
+      const recent=history?values.slice(-10).filter(x=>x!=null):undefined
+      const prior=values.filter(x=>x!=null).sort((x,y)=>x-y)
       const n=prior.length
       const median=n>=3?(prior[Math.floor(n/2)]+prior[Math.floor((n-1)/2)])/2:undefined
-      metrics.push({label,groupBy,field:c,value:last.value,unit,previous,median,n})
+      metrics.push({label,groupBy,field:c,value:last.value,unit,previous,median,n,...(history&&{recent})})
     }
   }
   return {metrics,fields,groupBy,rows:rows.length,kind:fields.length?'table':'text',warnings:warnings.slice(0,10)}

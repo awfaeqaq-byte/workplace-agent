@@ -13,7 +13,7 @@ export type DiscoverySignal={
 export type QuoteCheck={
   source:number; record?:number; value?:number; currency?:'元'|'美元'
   state:'used'|'alternative'|'excluded'|'unresolved'
-  detail:string
+  detail:string; validTo?:string
 }
 
 export type Economics={
@@ -26,8 +26,22 @@ export type Economics={
   quoteChecks?:QuoteCheck[]
 }
 
+// Local-only equipment review. Department handoffs have an explicit allowlist.
+// Identity is independent of row order. A device price is never a group key.
+export type EquipmentReviewItem={
+  id:string; group:string; record:number; rows:number; observedOn?:string; period?:string
+  dimensions:string[]; evidence:string[]; gaps:string[]; action:string; revisionNote?:string
+  quoteState:'dated'|'conditional'|'blocked'|'conflict'|'missing'; quoteKey?:string
+  economics:Economics
+}
+export type EquipmentReview={
+  groupBy:string; total:number; omitted:number; invalidRows:number; costReview?:boolean
+  focusId:string; firstIds:string[]; reason:string; items:EquipmentReviewItem[]
+}
+
 export type Discovery={
   crm?:import('./research-crm.ts').CrmInsight
+  equipmentReview?:EquipmentReview
   summary:string; key:string; priority:'urgent'|'review'|'quiet'
   search?:string
   evidence:string[]; counter:string[]; next:string[]

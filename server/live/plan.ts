@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import type {LiveJob,LiveRun} from '../../shared/live.ts'
+import {equipmentChange} from '../../shared/equipment-update.ts'
 import {collectSources} from './sources.ts'
 import {discover} from './discovery.ts'
 import {recall} from './notebook.ts'
@@ -74,7 +75,17 @@ export async function planChecks(job:LiveJob,report:LiveRun,hits:string[],signal
   const now=final?.economics
   const correction=eventLine(report,job)
   const changedText=correction&&material.test(correction.quote)?correction:undefined
-  const sameItem=old?.goal===job.goal&&before&&now&&before.group===now.group&&before.currency===now.currency
+  const comparable=old?.goal===job.goal&&old.sourceEpoch===job.sourceEpoch&&old.evidence[0]?.url===report.evidence[0]?.url
+  const fleet=final?.equipmentReview
+  const prior=comparable?old.discovery?.equipmentReview:undefined
+  const multi=equipmentChange(prior,fleet)
+  // Use the previous observation to distinguish a genuine second reversal
+  // from a retry of the first. Row order, query text and raw prices stay out.
+  if(multi){
+    report.reassessment=multi
+    report.equipmentCycle=fingerprint([old.at,old.equipmentCycle,multi])
+  }else if(prior&&fleet&&old.equipmentCycle)report.equipmentCycle=old.equipmentCycle
+  const sameItem=!prior&&comparable&&before&&now&&before.group===now.group&&before.currency===now.currency
   if(sameItem&&before.mode==='estimate'){
     if(now.mode!=='estimate')report.reassessment='换新试算暂时失去依据，请先补齐或复核报价及成本。'
     else if(Math.sign(before.annualDifference!)!==Math.sign(now.annualDifference!))
@@ -88,6 +99,7 @@ export async function planChecks(job:LiveJob,report:LiveRun,hits:string[],signal
   if(hits.length||alert||report.drift||report.reassessment||final&&final.priority!=='quiet'){
     const label=report.drift?.split(' 当前为')[0]
     const parts=[job.goal,hits.slice().sort(),final?.key,label,changedText?.quote]
+    if(report.equipmentCycle)parts.push(report.equipmentCycle)
     if(report.research?.key)parts.push(report.research.key)
     report.signal=fingerprint(parts)
     if(changedText)report.findings.unshift('['+(changedText.i+1)+'] '+changedText.quote)
@@ -108,6 +120,10 @@ export async function planChecks(job:LiveJob,report:LiveRun,hits:string[],signal
 export function finalize(job:LiveJob,report:LiveRun,same:boolean){
   const d=report.discovery
   const prev=job.runs[0]
+  // A quiet rerun must not expire a pending cost correction solely because
+  // this round no longer crosses the break-even point.
+  if(same&&!report.signal&&report.equipmentCycle&&report.equipmentCycle===prev?.equipmentCycle&&
+    d?.key===prev.discovery?.key)report.signal=prev.signal
   if(!report.reviewAt&&report.signal&&!same){
     // Explicit thresholds and recovery conclusions remain visible as well.
     if(!report.attention||!report.metrics.length){

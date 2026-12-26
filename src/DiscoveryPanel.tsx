@@ -1,5 +1,6 @@
 import {ChevronDown, ScanLine} from 'lucide-react'
-import type {Discovery,QuoteCheck} from '../shared/discovery.ts'
+import type {Discovery,QuoteCheck,Economics} from '../shared/discovery.ts'
+import {EquipmentReview} from './EquipmentReview.tsx'
 import {CrmPanel} from './ResearchCrm.tsx'
 import {DiscoveryScenario} from './DiscoveryScenario.tsx'
 import {asEstimate} from './discovery-scenario.ts'
@@ -26,11 +27,39 @@ function QuoteEvidence({checks}:{checks:QuoteCheck[]}){
   </section>
 }
 
-export function DiscoveryPanel({data,hideSummary=false}:{data:Discovery;hideSummary?:boolean}){
-  const econ=data.economics
+function EquipmentEstimate({econ,reportKey,summary='',compact=false}:{econ:Economics;reportKey:string;summary?:string;compact?:boolean}){
+  const amount=(n:number)=>number(n)+econ.currency
   const source=asEstimate(econ)
+  return <>
+    <div className="nx-find-cost">
+      <strong>{econ.group&&econ.group+' · '}换新试算{econ.quoteIssue?' · 暂停计算':source&&' · 原报告'}</strong>
+      {!!econ.quoteChecks?.length&&<QuoteEvidence checks={econ.quoteChecks}/>}
+      {!!(econ.netInvestment!=null||econ.monthlySavings!=null)&&<div className="nx-find-math">
+        {econ.netInvestment!=null&&<span>净投入 <b>{amount(econ.netInvestment)}</b></span>}
+        {econ.monthlySavings!=null&&<span>月净节省 <b>{amount(econ.monthlySavings)}</b></span>}
+        {econ.paybackMonths!=null&&<span>静态回本 <b>{number(econ.paybackMonths)} 个月</b></span>}
+      </div>}
+      {!summary.endsWith(econ.conclusion)&&!econ.quoteChecks?.some(c=>c.detail===econ.conclusion)&&<p>{econ.conclusion}</p>}
+      {!!econ.missing.length&&<p className="nx-find-missing">待补充　{econ.missing.join('、')}</p>}
+      {!!econ.workings.length&&<details><summary>查看金额来源与计算过程 <ChevronDown size={14}/></summary>
+        <ul>{econ.workings.map((s,i)=><li key={i}>{s}</li>)}</ul>
+      </details>}
+    </div>
+    {source&&(compact?<details><summary>调整假设，比较换新成本 <ChevronDown size={14}/></summary>
+      <DiscoveryScenario key={JSON.stringify([reportKey,econ.group,source])} source={source}/>
+    </details>:<DiscoveryScenario key={JSON.stringify([reportKey,econ.group,source])} source={source}/>)}
+  </>
+}
+
+export function DiscoveryPanel({data,hideSummary=false}:{data:Discovery;hideSummary?:boolean}){
+  const review=data.equipmentReview
+  if(review?.items.length)return <section className={'nx-find nx-find-'+data.priority} aria-label="主动发现">
+    <header><span><ScanLine aria-hidden size={17}/>主动发现</span><strong>{tag[data.priority]}</strong></header>
+    <EquipmentReview key={review.focusId} review={review} detail={i=><EquipmentEstimate key={i.id} econ={i.economics} reportKey={data.key} compact/>}/>
+    {data.search&&<p className="nx-find-topic">建议公开检索词　<strong>{data.search}</strong></p>}
+  </section>
+  const econ=data.economics
   const rows=data.signals.filter(s=>s.state!=='missing').slice(0,3)
-  const amount=(n:number)=>number(n)+econ!.currency
   return <section className={'nx-find nx-find-'+data.priority} aria-label="主动发现">
     <header><span><ScanLine aria-hidden size={17}/>主动发现</span><strong>{tag[data.priority]}</strong></header>
     {!hideSummary&&<p className="nx-find-summary">{data.summary}</p>}
@@ -42,21 +71,7 @@ export function DiscoveryPanel({data,hideSummary=false}:{data:Discovery;hideSumm
         <small>{s.state==='recovered'?'先前参照 → 最新值':(s.basis==='rows'?'前 '+s.count+' 条':'前 '+s.count+' 批')+'中位数 → 最新值'}</small>
       </div>)}
     </div>}
-    {econ&&<div className="nx-find-cost">
-      <strong>{econ.group&&econ.group+' · '}换新试算{econ.quoteIssue?' · 暂停计算':source&&' · 原报告'}</strong>
-      {!!econ.quoteChecks?.length&&<QuoteEvidence checks={econ.quoteChecks}/>}
-      {!!(econ.netInvestment!=null||econ.monthlySavings!=null)&&<div className="nx-find-math">
-        {econ.netInvestment!=null&&<span>净投入 <b>{amount(econ.netInvestment)}</b></span>}
-        {econ.monthlySavings!=null&&<span>月净节省 <b>{amount(econ.monthlySavings)}</b></span>}
-        {econ.paybackMonths!=null&&<span>静态回本 <b>{number(econ.paybackMonths)} 个月</b></span>}
-      </div>}
-      {!data.summary.endsWith(econ.conclusion)&&<p>{econ.conclusion}</p>}
-      {!!econ.missing.length&&<p className="nx-find-missing">待补充　{econ.missing.join('、')}</p>}
-      {!!econ.workings.length&&<details><summary>查看金额来源与计算过程 <ChevronDown size={14}/></summary>
-        <ul>{econ.workings.map((s,i)=><li key={i}>{s}</li>)}</ul>
-      </details>}
-    </div>}
-    {source&&<DiscoveryScenario key={JSON.stringify([data.key,econ?.group,source])} source={source}/>}
+    {econ&&<EquipmentEstimate econ={econ} reportKey={data.key} summary={data.summary}/>}
     <div className="nx-find-actions">
       <strong>下一步</strong>{data.next.map((s,i)=><p key={i}>{s}</p>)}
     </div>

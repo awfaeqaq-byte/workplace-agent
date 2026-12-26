@@ -9,6 +9,15 @@ type Reading={group:string;groupBy:string;field:string;value:number;unit:string}
 type Amount={value:number;currency:Economics['currency'];source:number;label:string;field:string}
 type RecordCells=Record<string,string>
 type Candidate={amount:Amount;check:QuoteCheck}
+export type QuoteContext={
+  tables:Map<LiveEvidence,ReturnType<typeof readTable>>
+  groupBy:string; deviceId:string; costIssue?:string
+}
+export function deviceIdentity(groupBy:string,group:string){
+  const values=group.split(' / ')
+  const identity=groupBy.split(' / ').map((field,i)=>[field,values[i]]).sort(([a],[b])=>a<b?-1:a>b?1:0)
+  return createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0,24)
+}
 const norm=(s:string)=>s.normalize('NFKC').replace(/\s+/g,'').toLowerCase()
 const quoted=/报价|购置价|采购价|新机价|设备价格|单价|售价|quotation|quoted price/i
 const withdrawn=/撤销|撤回|作废|更正|纠正|勘误|失效|无效|取消|已过期|不再有效|废止|withdrawn|cancelled|expired|retracted/i
@@ -34,7 +43,7 @@ const asOf=(report:LiveRun)=>{
   const clock=Date.parse(report.at||report.evidence[0]?.at)
   return Number.isFinite(clock)?new Date(clock+8*3600000).toISOString().slice(0,10):''
 }
-function scoped(table:ReturnType<typeof readTable>,group:string){
+function scoped(table:ReturnType<typeof readTable>,group:string):{record:number;cells:RecordCells}[]{
   return table.rows.flatMap((row:string[],index:number)=>{
     const parts:string[]=table.groupCols.map((j:number)=>row[j])
     if(parts.some(v=>!v||v.includes(' / ')||v.includes(' · '))||parts.join(' / ')!==group)return []
@@ -49,11 +58,11 @@ function day(value:string){
   const t=Date.parse(date)
   if(Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===date)return date
 }
-type Verdict={detail:string;reject?:boolean;revoked?:boolean}
+type Verdict={detail:string;reject?:boolean;revoked?:boolean;validTo?:string}
 const invalid=(detail:string):Verdict=>({detail,reject:true})
 // Domestic price sheets are dated in Beijing time, inclusive of the last
 // valid day. An observation date describes the machine, not the quote.
-function verify(cells:RecordCells,today:string,v:Amount):Verdict{
+function verify(cells:RecordCells,today:string,v:Pick<Amount,'currency'>):Verdict{
   const dates=new Map<string,string>()
   const entries=Object.entries(cells).map(([field,value])=>[norm(field).replace(/^(?:新机|新设备|设备)(?=报价|价格)/,''),norm(value)] as const)
   for(const [field,value] of entries){
@@ -106,8 +115,20 @@ function verify(cells:RecordCells,today:string,v:Amount):Verdict{
   if(end&&end<today)return invalid('报价已于 '+end+' 到期。')
   if(!end&&date&&(Date.parse(today)-Date.parse(date))/86400000>30)
     return invalid('报价已超过 30 天且未注明有效期，请重新询价。')
-  if(end)return {detail:(start?'自 '+start+' 起，':'')+'有效至 '+end+'（北京时间）。'}
+  if(end)return {validTo:end,detail:(start?'自 '+start+' 起，':'')+'有效至 '+end+'（北京时间）。'}
   return {detail:(date?'报价日 '+date+'。':'')+'未标明有效期，采购前请核价。'}
+}
+
+// Do not read a later reduction from a withdrawn or future baseline. The
+// current row is checked separately at the actual investigation time.
+export function comparableQuoteHistory(cols:string[],values:string[][],dates:string[],unit:string){
+  if(!['元','万元','美元'].includes(unit)||dates.length!==values.length)return false
+  const currency=unit==='美元'?'美元':'元'
+  for(let i=Math.max(0,values.length-11);i<values.length-1;i++){
+    const cells=Object.fromEntries(cols.map((key,j)=>[key,values[i][j]]))
+    if(verify(cells,dates[i].length===10?dates[i]:'',{currency}).reject)return false
+  }
+  return true
 }
 
 // A newer quote cannot be selected by the cheapest price or a last-row
@@ -183,15 +204,17 @@ export function comparablePrice(report:LiveRun,source:number,m:Omit<Reading,'gro
 
 const where=(c:QuoteCheck)=>'['+c.source+'] '+(c.record?'第 '+c.record+' 条':'')
 export function reviewPrices(group:string,rows:Reading[],report:LiveRun,prior:Economics|undefined,
-    external:boolean,amount:(m:Reading,source:number)=>Amount|undefined,expectedCurrency?:Amount['currency']){
+    external:boolean,amount:(m:Reading,source:number)=>Amount|undefined,expectedCurrency?:Amount['currency'],context?:QuoteContext){
   const {evidence:docs,research}=report
-  const groupBy=rows[0]?.groupBy??''
+  const groupBy=rows[0]?.groupBy??context?.groupBy??''
   const today=asOf(report)
   const tables=new Set<number>()
   const checks:QuoteCheck[]=[]
   const candidates:Candidate[]=[]
   const rejected=new Set(prior?.rejectedQuotes??[])
-  const id=(v:Amount)=>createHash('sha256').update(JSON.stringify([groupBy,group,docs[v.source-1].url,v.currency,v.value])).digest('hex').slice(0,24)
+  const id=(v:Amount,device?:string)=>createHash('sha256').update(JSON.stringify([...(device?[device]:[groupBy,group]),docs[v.source-1].url,v.currency,v.value])).digest('hex').slice(0,24)
+  const deviceId=context?.deviceId??(groupBy&&group?deviceIdentity(groupBy,group):undefined)
+  const reject=(v:Amount)=>rejected.add(id(v,deviceId))
   const check=(source:number,record:number|undefined,detail:string,v?:Amount)=>{
     const c:QuoteCheck={source,record,state:'excluded',detail,...v&&{value:v.value,currency:v.currency}}
     checks.push(c)
@@ -202,7 +225,8 @@ export function reviewPrices(group:string,rows:Reading[],report:LiveRun,prior:Ec
     const source=i+1
     if(i&&(!external||!groupBy||!group||!doc.url||doc.title.includes('检索摘要')||research?.sources.some(s=>s.source===source)))continue
     if(doc.excerpt.length>30000||doc.excerpt.includes('…\n'))continue
-    const table=readTable(doc.excerpt)
+    const table=context?.tables.get(doc)??readTable(doc.excerpt)
+    context?.tables.set(doc,table)
     const fields:string[]=table.cols.filter(equipmentPrice)
     if(!fields.length)continue
     if(table.structured)tables.add(source)
@@ -212,6 +236,7 @@ export function reviewPrices(group:string,rows:Reading[],report:LiveRun,prior:Ec
     const current=fields.filter(f=>!nonCurrentPrice(f))
     if(fields.length!==current.length)check(source,undefined,'历史、预算、租赁或旧机报价不作新设备报价。')
     if(!current.length)continue
+    if(context&&records.every(({cells})=>current.every(f=>!cells[f])))continue
     if(current.length>1){
       blocked='有多个新机报价字段，请确认唯一的采购单价。'
       check(source,undefined,blocked)
@@ -246,10 +271,11 @@ export function reviewPrices(group:string,rows:Reading[],report:LiveRun,prior:Ec
         continue
       }
       const review=verify(cells,today,v)
-      if(review.revoked)rejected.add(id(v))
+      if(review.revoked)reject(v)
       const issue=!review.reject&&i?(expectedCurrency&&expectedCurrency!==v.currency?
         '报价与本机费用币种不同，不推算汇率。':checkSpecs(rows,values,docs[0].excerpt)):undefined
       const item=check(source,label,issue||review.detail,v)
+      if(review.validTo)item.validTo=review.validTo
       if(!issue&&!review.reject){
         if(unordered)item.state='unresolved'
         else candidates.push({amount:v,check:item})
@@ -261,12 +287,15 @@ export function reviewPrices(group:string,rows:Reading[],report:LiveRun,prior:Ec
   if(external&&priced&&priced.group===group&&priced.groupBy===groupBy&&docs[priced.source-1]?.url){
     const {source,value,currency}=priced
     const v:Amount={source,value,currency,field:'公开新机报价',label:'['+source+'] '+priced.model+' 公开新机报价 '+value.toLocaleString('zh-CN')+currency}
-    candidates.push({amount:v,check:check(source,undefined,'公开单价仅作条件试算，采购前须核实型号配置、税费和安装范围。',v)})
+    const item=check(source,undefined,'公开单价仅作条件试算，采购前须核实型号配置、税费和安装范围。',v)
+    const end=research?.sources.find(s=>s.source===source)?.quote?.asOf.match(/^有效至 (\d{4}-\d\d-\d\d)$/)?.[1]
+    if(end)item.validTo=end
+    candidates.push({amount:v,check:item})
   }
   const valid=candidates.filter(({amount:v,check:c})=>{
     const objection=withdrawal(docs,v,group,tables)
-    if(objection)rejected.add(id(v))
-    if(!rejected.has(id(v)))return true
+    if(objection)reject(v)
+    if(!rejected.has(id(v,deviceId))&&!rejected.has(id(v)))return true
     c.detail=objection||'此前报价已更正或撤销，原价重新出现不能证明其有效。请补充新报价。'
     return false
   })

@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto'
 import {measure} from '../../shared/monitor.mjs'
-import {equipmentPrice,nonCurrentPrice,reviewPrices} from './discovery-quotes.ts'
+import {deviceIdentity,equipmentPrice,nonCurrentPrice,reviewPrices,type QuoteContext} from './discovery-quotes.ts'
+import {prepareEquipment,equipmentHistory,evaluateEquipment} from './discovery-equipment.ts'
 import type {LiveJob,LiveRun,LiveEvidence} from '../../shared/live.ts'
 import type {Discovery,DiscoverySignal as Signal,Economics} from '../../shared/discovery.ts'
 
@@ -199,7 +200,7 @@ function includedCosts(costs:Map<Charge,Amount>,warnings:string[]){
   }
 }
 
-function economics(group:string,rows:Reading[],report:LiveRun,equipment:boolean,prior?:Economics):Economics|undefined{
+function economics(group:string,rows:Reading[],report:LiveRun,equipment:boolean,prior?:Economics,context?:QuoteContext):Economics|undefined{
   const costs=new Map<Charge,Amount>()
   const warnings:string[]=[]
   const duplicate=new Set<Charge>()
@@ -232,7 +233,7 @@ function economics(group:string,rows:Reading[],report:LiveRun,equipment:boolean,
   }
   const currencies=new Set([...costs.values()].map(v=>v.currency))
   const withExternal=equipment||costs.has('resale')||rows.some(m=>charge(m.field)==='price')
-  const prices=reviewPrices(group,rows,report,prior,withExternal,amount,currencies.size===1?[...currencies][0]:undefined)
+  const prices=reviewPrices(group,rows,report,prior,withExternal,amount,currencies.size===1?[...currencies][0]:undefined,context)
   let {alternative}=prices
   const {price:chosen,quoteIssue,rejected,quoteChecks}=prices
   if(chosen)costs.set('price',chosen)
@@ -255,6 +256,7 @@ function economics(group:string,rows:Reading[],report:LiveRun,equipment:boolean,
     result.workings.unshift(quoteIssue)
     if(!costs.has('price'))return {...result,quoteIssue,conclusion:quoteIssue}
   }
+  if(context?.costIssue)return {...result,conclusion:context.costIssue}
   if(alternative&&(included.test(alternative.field)||included.test(costs.get('price')?.field??''))){
     result.workings.push('报价包含额外费用，需核对安装与切换范围，未将外部价格直接代入。')
     alternative=undefined
@@ -329,12 +331,20 @@ export function discover(job:LiveJob,report:LiveRun):Discovery|undefined{
   const previous=prior[0]
   const last=previous?.discovery
   const old=last?.signals??[]
-  const current=read(doc.excerpt)
-  if(!current.length&&!old.length)return
-  const {snapshots,series}=history(doc,prior)
+  const prepared=prepareEquipment(doc,job.goal,report.at)
+  const current=prepared?prepared.devices.flatMap(d=>d.metrics.map(reading)):read(doc.excerpt)
+  if(!current.length&&!old.length&&!prepared)return
+  const identify=(m:Parameters<typeof reading>[0])=>identity(reading(m))
+  const {snapshots,series}=prepared?equipmentHistory(prepared,prior,identify):history(doc,prior)
+  const byGroup=new Map(prepared?.devices.map(d=>[d.group,d]))
+  const usable=(m:Reading)=>{
+    const d=byGroup.get(m.group)
+    return !d?.timingIssue&&!d?.invalid.has(m.field)&&!(d?.unconfirmedHistory&&equipmentPrice(m.field))
+  }
   const signals:Signal[]=[]
-  const readings=new Set(current.map(identity))
+  const readings=new Set(current.filter(usable).map(identity))
   for(const m of current){
+    if(!usable(m))continue
     if(nonCurrentPrice(m.field)||/日期|序号|编号|流水号|时间戳|批号|批次|序列号|^index$|^year$/i.test(m.field))continue
     const previousSignal=old.find(s=>identity(s)===identity(m))
     if(previousSignal&&previous?.evidence[0]?.digest===doc.digest){
@@ -344,12 +354,16 @@ export function discover(job:LiveJob,report:LiveRun):Discovery|undefined{
     const signal=assess(m,series.get(identity(m))??[],snapshots.has(identity(m))?'runs':'rows',job.goal,previousSignal)
     if(signal)signals.push(signal)
   }
+  const present=new Set(prepared?.devices.map(d=>d.group)??current.map(m=>m.group))
   for(const s of old){
+    // A departed device is recorded separately by the fleet reassessment.
+    // Never promote it into today's focus or attach its signal to another row.
+    if(last?.equipmentReview&&present.size&&!present.has(s.group))continue
     if(!nonCurrentPrice(s.field)&&!readings.has(identity(s))&&s.state!=='recovered')signals.push({...s,state:'missing'})
   }
   const severity={adverse:5,missing:4,unusual:3,recovered:2,opportunity:1}
   signals.sort((a,b)=>severity[b.state]-severity[a.state]||a.field.localeCompare(b.field))
-  const groups=[...new Set([...signals.map(s=>s.group),...current.map(m=>m.group)])]
+  const groups=prepared?prepared.devices.map(d=>d.group):[...new Set([...signals.map(s=>s.group),...current.map(m=>m.group)])]
   const formulas=new Map<string,string>()
   for(const f of measure(doc.excerpt).fields)if(f.formula)formulas.set(f.name,f.formula)
   const dependent=(s:Signal,peers:Signal[])=>{
@@ -360,33 +374,54 @@ export function discover(job:LiveJob,report:LiveRun):Discovery|undefined{
     const adverse=signals.filter(s=>s.group===g&&s.state==='adverse')
     return new Set(adverse.filter(s=>!dependent(s,adverse)).map(s=>s.dimension))
   }
-  // Count distinct dimensions in one group. Two spellings of one quality
-  // measure or observations from unrelated machines do not corroborate.
-  const flagged=new Set(signals.map(s=>s.group))
-  groups.sort((a,b)=>risks(b).size-risks(a).size||Number(flagged.has(b))-Number(flagged.has(a))||a.localeCompare(b,'zh-CN'))
-  const group=groups[0]??''
-  const rows=current.filter(m=>m.group===group)
-  const equipment=/设备|机械臂|产线|生产线|换新|停机|维保/.test(job.goal+' '+rows.map(m=>m.field).join(' '))
-  const priceDrop=(s:Signal)=>s.dimension==='采购价'&&s.state==='opportunity'
-  const economy=economics(group,rows,report,equipment&&(
-    signals.some(s=>s.group===group&&(s.state==='adverse'||priceDrop(s)))||/换新|设备购置|设备更新/.test(job.goal)),
-    prior.find(r=>r.discovery?.economics?.rejectedQuotes?.length)?.discovery?.economics)
-  // Keep operational anomalies, but do not promote a discarded input price
-  // as an opportunity or use it to corroborate a production problem.
-  if(economy?.quoteChecks?.length&&!economy.quoteChecks.some(c=>c.source===1&&c.state==='used')){
+  // A rejected offer must not corroborate an operational anomaly.
+  const removeDiscarded=(group:string,e:Economics|undefined)=>{
+    if(!e?.quoteChecks?.length||e.quoteChecks.some(c=>c.source===1&&c.state==='used'))return
     for(let i=signals.length-1;i>=0;i--)if(signals[i].group===group&&equipmentPrice(signals[i].field))signals.splice(i,1)
   }
+  const previousPrice=(name:string,id?:string)=>prior.map(r=>{
+      const data=r.discovery
+      return data?.equipmentReview?.items.find(item=>item.id===id)?.economics??
+        (data?.economics?.group===name?data.economics:undefined)
+    }).find(e=>e?.rejectedQuotes?.length)
+  const equipmentReview=prepared&&evaluateEquipment(prepared,signals,series,identify,d=>{
+    const e=economics(d.group,d.metrics.map(reading),report,true,previousPrice(d.group,d.id),d.context)!
+    removeDiscarded(d.group,e)
+    return e
+  })
+  const flagged=new Set(signals.map(s=>s.group))
+  const reviewByGroup=new Map(equipmentReview?.items.map(i=>[i.group,i]))
+  const rank=(group:string)=>{
+    const item=reviewByGroup.get(group)
+    if(!item)return 0
+    if(equipmentReview?.firstIds.includes(item.id))return 3
+    if(item.economics.quoteIssue)return 2
+    return item.economics.mode==='estimate'?1:0
+  }
+  groups.sort((a,b)=>Number(rank(b)===3)-Number(rank(a)===3)||risks(b).size-risks(a).size||
+    Number(flagged.has(b))-Number(flagged.has(a))||rank(b)-rank(a)||a.localeCompare(b,'zh-CN'))
+  const group=groups[0]??''
+  const rows=current.filter(m=>m.group===group)
+  const equipment=!!prepared||/设备|机械臂|产线|生产线|换新|停机|维保/.test(job.goal+' '+rows.map(m=>m.field).join(' '))
+  const priceDrop=(s:Signal)=>s.dimension==='采购价'&&s.state==='opportunity'
+  const selected=reviewByGroup.get(group)
+  if(equipmentReview&&selected)equipmentReview.focusId=selected.id
+  const economy=equipmentReview?.costReview===false?undefined:selected?.economics??economics(group,rows,report,equipment&&(
+    signals.some(s=>s.group===group&&(s.state==='adverse'||priceDrop(s)))||/换新|设备购置|设备更新/.test(job.goal)),
+    previousPrice(group,rows[0]?.groupBy?deviceIdentity(rows[0].groupBy,group):undefined))
+  if(!selected)removeDiscarded(group,economy)
   const focus=signals.filter(s=>s.group===group)
-  const rest=signals.filter(s=>s.group!==group)
+  const rest=equipmentReview?[]:signals.filter(s=>s.group!==group)
   const adverse=focus.filter(s=>s.state==='adverse')
   const opportunities=focus.filter(s=>s.state==='opportunity')
   const missing=focus.filter(s=>s.state==='missing')
   const recovered=focus.filter(s=>s.state==='recovered')
   const hasPrice=opportunities.some(priceDrop)
-  const dimensions=risks(group)
+  const dimensions=selected?new Set(selected.dimensions):risks(group)
   const urgent=dimensions.size>=2
   const requested=!!economy&&/换新|设备购置|设备更新|设备替换/.test(job.goal)&&!!economy.quoteChecks?.length
-  const affected=adverse.map(s=>s.field).slice(0,3).join('、')
+  const affected=adverse.filter(s=>!selected||!urgent||dimensions.has(s.dimension)&&!['元','万元','美元'].includes(s.unit))
+    .map(s=>s.field).slice(0,3).join('、')
   const subject=group?group+' · ':''
   const summary=subject+(
     urgent?affected+' 同时向不利方向变化，优先核查。'+(economy?.quoteIssue||(hasPrice?'新机报价也在下降，可复核换新成本。':'')):
@@ -403,7 +438,8 @@ export function discover(job:LiveJob,report:LiveRun):Discovery|undefined{
   )
   const priority=urgent?'urgent':adverse.length||missing.length||recovered.length||hasPrice||focus.some(s=>s.state==='unusual')||economy?.quoteIssue||economy?.mode==='estimate'||requested?'review':'quiet'
   const evidence=[...focus,...rest].slice(0,8).map(explain)
-  if(!signals.length)evidence.push('[1] 本轮读取 '+current.length+' 项数值。同一对象、同一单位至少要有 3 条先前读数，才判断偏离。')
+  if(selected&&!focus.length)evidence.push(...selected.evidence.map(text=>'[1] '+selected.group+' · '+text))
+  if(!evidence.length)evidence.push('[1] 本轮读取 '+rows.length+' 项数值。同一对象、同一单位至少要有 3 条先前读数，才判断偏离。')
   const counter:string[]=[],next:string[]=[]
   if(adverse.length){
     if(adverse.some(s=>dependent(s,adverse)))counter.push('部分变化由同一批数值推导，不能当作独立证据重复计数。')
@@ -433,5 +469,5 @@ export function discover(job:LiveJob,report:LiveRun):Discovery|undefined{
   // Keys ignore collection time, row order across groups and minor drift.
   const key=hash([scope(doc),job.goal,priority,signals.map(s=>identity(s)+'|'+s.state+'|'+s.direction).sort(),
     economy?.mode,Math.sign(economy?.annualDifference??0),economy?.quoteIssue?[economy.quoteIssue,economy.rejectedQuotes]:null])
-  return {summary,key,priority,search,evidence,counter,next,signals,economics:economy}
+  return {summary,key,priority,search,evidence,counter,next,signals,economics:economy,...equipmentReview&&{equipmentReview}}
 }

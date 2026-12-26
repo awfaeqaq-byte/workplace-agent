@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import type {LiveCommand,LiveEvidence,LiveInput,LiveJob,LiveMetric,LiveRun,LiveState} from '../shared/live.ts'
 import {people,type Actor} from '../shared/flows.ts'
+import {equipmentLines} from '../shared/equipment-update.ts'
 import {Loading,Overlay} from './ui.tsx'
 import {acknowledge,badgeChanged,unread} from './live-badges.ts'
 import {watchEntry,watchDraft,unrecognizedPeriod,type WatchDraft} from './watch-intent.ts'
@@ -368,6 +369,7 @@ function report(job:LiveJob,run:LiveRun){
     ...(run.policy?policyLines(run.policy,job.policyReviews):[]),
     ...(run.policy?proofLines(job,run.policy):[]),
     ...(run.discovery?.crm?crmLines(run.discovery.crm):[]),
+    ...(run.discovery?.equipmentReview?equipmentLines(run.discovery.equipmentReview):[]),
     ...sections.flatMap(([title,rows])=>rows.length?['',title,...rows.map(row=>'• '+row)]:[]),
     '',...run.metrics.map(m=>m.label+'　'+m.value+m.unit+(m.previous!=null?'　上次 '+m.previous+m.unit:'')),
     ...run.evidence.flatMap((e,i)=>['','['+(i+1)+'] '+e.title,e.url,e.at,e.excerpt,'摘要值 '+e.digest]),
@@ -412,7 +414,7 @@ function Metric({metric:m}:{metric:LiveMetric}){
 }
 function Results({run,job,past=false,busy,submit}:{run:LiveRun;job:LiveJob;past?:boolean;busy?:boolean;submit?:Submit}){
   const raw=run.metrics.length>0&&<div className="live-metrics">{run.metrics.map((m,i)=><Metric key={i} metric={m}/>)}</div>
-  const prominent=run.discovery&&(run.discovery.priority!=='quiet'||!!run.discovery.crm)
+  const prominent=run.discovery&&(run.discovery.priority!=='quiet'||!!run.discovery.crm||!!run.discovery.equipmentReview)
   return <section className={'live-stack'+(past?'':' panel live-results')}>
     <div className="live-line">
       <h2><SearchCheck size={19} className="live-panel-icon"/>{past?'历史结论':job.status==='active'?'本次调查':'最近一次完成的调查'}</h2>

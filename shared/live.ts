@@ -57,6 +57,8 @@ export type LiveRun = {
   research?:ResearchReport
   goal?:string; reviewAt?:string; attention?:{at:string; text:string}
   replaces?:string; reassessment?:string
+  /** Local cycle key for a material change on any reviewed machine. */
+  equipmentCycle?:string
   discovery?:Discovery; signal?:string; researched?:string; drift?:string; single?:boolean; steps?:string[]
   at:string; summary:string; findings:string[]; next:string[]; changes:string[];
   evidence:LiveEvidence[]; metrics:LiveMetric[]; warnings:string[]; trace:string[];
