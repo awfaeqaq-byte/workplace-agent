@@ -1,0 +1,35 @@
+.mck{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mck button{display:inline-flex;align-items:center;gap:5px;min-height:36px;padding:6px 11px;border-radius:9px;color:var(--muted);font-size:13px;font-weight:600}
+.mck button:hover{background:var(--surface-soft)}
+.mck button[aria-pressed=true]{background:var(--accent-soft);color:var(--green)}
+.mck b{font-size:12px;font-variant-numeric:tabular-nums}
+.mck small{margin-inline-start:auto}
+.mck-entry,.mck-source>div{border-top:1px solid var(--rule);padding:10px 0}
+.mck-entry{overflow-wrap:anywhere;font-size:14px}
+.mck-entry p,.mck-entry details{margin:.25rem 0 0;white-space:pre-wrap}
+.mck-missing>p{font-size:13px;color:var(--muted);line-height:1.65;margin:0 0 10px}
+.mm-item .mck-source{max-height:420px;overflow:auto;scrollbar-gutter:stable}
+.mm-item .mck-source>div:first-child{border-top:0;padding-top:0}
+.mm-item .mck-source>div:last-child{padding-bottom:0}
+.mm-item .mck-source p{margin:3px 0 0;font-size:13px}
+.mck-source mark{background:#fff0c9;color:#5f430d;border-radius:3px}
+.mck-source [data-selected=true] mark{background:#d2eee4;color:#154c44}
+.mck-source [data-selected=true] small{font-weight:700;color:var(--green)}
+.mm-item .mck-what{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.mm-item .mck-what span{border-radius:5px;font-size:12px;padding:2px 7px;background:#fff1db;color:#80501b;font-weight:600}
+@media(min-width:960px){
+  .mm .mck-review{grid-template-columns:minmax(0,1fr)}
+  .mck-review .mm-item{grid-template-columns:minmax(0,1fr) minmax(210px,36%);gap:5px 18px}
+  .mck-review .mm-item>:is(small,p){grid-column:1}
+  .mck-review .mm-item>.actions-row{grid-column:2;grid-row:1 / span 2;justify-content:end;align-self:center;flex-wrap:wrap}
+  .mck-review .mck-source{grid-column:1/-1;margin-top:6px;display:grid;gap:15px;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr))}
+  .mck-review .mck-source>div{border:0;padding:0}
+  .mck-review .mck-source>div+div{border-left:1px solid var(--rule);padding-left:14px}
+  .mck-review .mck-source>small{grid-column:1/-1}
+}
+@media(max-width:650px){
+  .mck{gap:3px}
+  .mck button{font-size:12px;padding:6px 7px;min-height:40px}
+  .mck small{margin:3px 0 0;width:100%}
+  .mm-item .mck-source button{margin-left:0}
+}

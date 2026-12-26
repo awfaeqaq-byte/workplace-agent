@@ -102,6 +102,28 @@ const revision=/更正|改到|改为|改成|改至|改期|顺延|推迟|延到|�
 const cancel=/取消|作废|撤回|撤销|不用再|不再(?:需要|跟进|提交|处理)|无需再|先不做/
 const unsure=/能否|能不能|是否|可不可以|可以吗|[?？]|要不要|建议|希望|或|可能|考虑|争取|不确定|有空再/
 const negative=/不要|不必|不会|不能|未承诺|不承诺|并未|未同意|并不|没说|不负责|别再|不能确认|没有承诺|假设/
+// An explicit correction can invalidate an earlier statement. It cannot
+// establish a replacement deadline, owner, or approval by itself.
+const reported=/据说|听说|听到|转述|代为|别人|如果|假如|可能|建议|[“”「」"？?]|(?:他|她|他们|我们)刚才|(?:否认|不|别|没|没有|尚未|并未)(?:要|能|会)?(?:撤回|说错|说反|收回)/
+export const withdrawnDecision=/(?:撤回|收回|取消|撤销|作废).{0,36}(?:决定|决议|结论)|(?:决定|决议|结论)(?:已经|已|予以|正式|先)?(?:撤回|收回|作废|撤销|取消)(?=[，,。！？；;]|$)/
+export function spokenCorrection(text:string){
+  if(!/(?:说|讲|弄|搞)[错反]|我.{0,5}报错了|口误|记错了|(?:更正|纠正|不对)(?:一下)?[，,：:]?不是/.test(text))return
+  const wrong=text.match(/不是\s*([^，,。！？；;]{1,40}?)(?=而是|[，,。！？；;]|$)/)?.[1].trim()
+  const direct=text.match(/^(?:(?:等一下|不对|不好意思)[，,])?(?:(?:我|刚才|刚刚|之前|前面|那个|这个|这里|有点|是我)[，,]?){0,3}(?:(?:说|讲|弄|搞)[错反]|报错|口误|记错|不对|(?:更正|纠正)(?:一下)?)了?/)
+  const names=text.slice(direct?.[0].length??0).split('不是',1)[0].split(/[，,]/)
+    .map(part=>part.split(/是|为/,1)[0].trim()).filter(Boolean)
+  return {wrong,names,clear:!!wrong&&!!direct&&!reported.test(text)}
+}
+function retractsPromise(text:string){
+  return !reported.test(text)&&/^(?:(?:刚才|刚刚)(?:说的)?(?:那个|这个)?(?:先|暂时)?不(?:发|交|做|提交|处理|跟进)了[，,])?(?:我(?:现在|本人)?)?(?:撤回|收回|撤销|取消)(?:我)?(?:刚才|刚刚|前面|之前|上一条)(?:说过|给出|做出)?(?:的)?(?:承诺|安排|任务)[。！]?$/.test(text)
+}
+export function matchesCorrection(original:string,wrong:string,names:string[]=[]){
+  const at=original.indexOf(wrong)
+  if(at<0||names.some(name=>!original.includes(name))||/(?:不|未|没有)(?:是|采用|使用|选择)?$/.test(original.slice(0,at)))return false
+  const numeric=/[0-9零一二三四五六七八九十百千万亿两.]/
+  return !(numeric.test(wrong[0])&&numeric.test(original[at-1]??''))&&
+    !(numeric.test(wrong.at(-1)!)&&numeric.test(original[at+wrong.length]??''))
+}
 function conditionOf(text:string){
   const start=text.match(/(?:如果|假如|只有|前提是|除非|一旦|若|等到|待)[^，。；,]{1,55}(?=[，,]|我(?:来|会)|才|再)/)?.[0]
     ??text.match(/(?:收到|拿到|取得|通过|确认|获批|核准|等)[^，。；,]{0,36}?(?:以后|之后|后|再)/)?.[0]
@@ -220,7 +242,32 @@ function collect(raw:string,day:string,history?:History):MeetingItem[]{
       /(?:点半?|分|[:：]\d\d)(?:去|来)?(?:核对|核查|复核|盘点|排查|查证|整理|准备|提交|完成|联系|检查)/.test(body)&&
       !/可能|也许|如果|有没有|(?:想|能|要|好|行)吗|看看|讨论|大概|考虑|预计|待定|的话|不|没/.test(body)
     const explicit=timedSelf||/我(?:会|来|负责|承诺|答应|将|去)|负责|承诺|我.{0,12}前|由.+(?:来|处理)|安排给/.test(body)
-    if(/(?:不|未|别|没有|无法|不能|尚未)(?:取消|撤回|撤销|作废)|不改期|不要改|不改到|不能改/.test(body))continue
+    if(withdrawnDecision.test(body)||/(?:不|未|别|没有|无法|不能|尚未)(?:取消|撤回|撤销|作废)|不改期|不要改|不改到|不能改/.test(body))continue
+    const retract=retractsPromise(quote.text)
+    const correction=spokenCorrection(quote.text)
+    if((retract||correction?.clear)&&quote.speaker&&!/^(未知|发言人|说话人|Speaker|主持人|匿名)/i.test(quote.speaker)){
+      const active=history?.active.get(quote.speaker)
+      const pool=history?[...active??[]]:items.filter(item=>(item.kind==='commitment'||item.kind==='revised')&&
+        !item.condition&&item.owner===quote.speaker&&item.quotes[0].speaker===quote.speaker)
+      const possible=retract?pool:pool.filter(item=>matchesCorrection(item.quotes.at(-1)!.text,correction!.wrong!,correction!.names))
+      if(possible.length===1){
+        const item=possible[0]
+        item.kind=retract?'cancelled':'change'
+        item.quotes.push(quote)
+        item.deadline=item.due=''
+        active?.delete(item)
+        seen.delete(quote.speaker+'\n'+item.quotes[0].text)
+        seen.add(signature)
+        continue
+      }
+      // There may be two projects or two people using the same display name.
+      // Keep each original separate, with no inferred new date or owner.
+      for(const item of possible){
+        item.kind='question'
+        item.deadline=item.due=''
+        active?.delete(item)
+      }
+    }
     if((changed||cancelled)&&!question&&!negative.test(body)&&!condition&&owner===quote.speaker){
       const target=history?reviewChange(history,quote,body,cancelled||!!info.due):matching(items,quote,body)
       if(target&&target.owner===owner&&(cancelled||info.deadline)){

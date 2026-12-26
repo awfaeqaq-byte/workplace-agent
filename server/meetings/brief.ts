@@ -23,6 +23,19 @@ const assertDates=(s:string,context:string)=>{
   const tokens=new Set(digits(context))
   if(digits(s).some(n=>!tokens.has(n)))throw Error('无依据的数字')
 }
+// A valid line number and a matching name do not prove the assertion. In a
+// decision, "采用东仓" is also a substring of "不采用东仓". Only accept a
+// literal supported phrase and display the whole local clause for context.
+function supportedPhrase(text:string,source:string,owner?:string){
+  const normalize=(v:string)=>condensed(v).replace(/[，,。！；;：:·]/g,'')
+  const quote=normalize(source)
+  let phrase=normalize(text)
+  if(owner&&phrase.startsWith(owner))phrase=phrase.slice(owner.length)
+  const at=quote.indexOf(phrase)
+  if(at<0||phrase.length<2)return false
+  const before=quote.slice(0,at)
+  return !/(?:不|没|未|禁止|暂缓|暂停|拒绝|放弃|取消|不能|无需|不得|不会|不可|不要|没有)(?:再|继续|允许|使用|同意|直接)?$/.test(before)
+}
 function reconcile(entry:z.infer<typeof item>,source:MinuteItem[],day:string,body:string){
   if(entry.kind!=='action'&&entry.kind!=='decision')return
   // An early quotation may be verbatim and still be obsolete. Match the
@@ -31,15 +44,23 @@ function reconcile(entry:z.infer<typeof item>,source:MinuteItem[],day:string,bod
   const reported=deadlineOf(entry.text,day).deadline
   const candidates=cited.filter(x=>x.kind===entry.kind)
   const current=candidates[0]
-  if(candidates.length===1&&current.refs.every(n=>entry.refs.includes(n))){
-    if(entry.kind==='decision')return
+  if(candidates.length===1&&current.refs.every(n=>entry.refs.includes(n))&&supportedPhrase(entry.text,current.text,entry.owner)){
+    if(entry.kind==='decision'){
+      entry.text=current.text
+      delete entry.owner
+      delete entry.deadline
+      return
+    }
     const uncertain=/如果|除非|待定|能否|暂缓|是否|待审批|不确定|撤回|取消|暂不|可能|建议|[？?]/.test(body)
     const consistent=[entry.deadline,reported].every(value=>{
       if(!value)return true
       const when=condensed(value).replace(/前$/,'')
       return !!when&&!!current.deadline&&condensed(current.deadline).includes(when)
     })
-    if(!uncertain&&entry.owner&&entry.owner===current.owner&&consistent)return
+    if(!uncertain&&entry.owner&&entry.owner===current.owner&&consistent){
+      entry.text=current.text
+      return
+    }
   }
   entry.kind='open'
   delete entry.owner
@@ -47,10 +68,10 @@ function reconcile(entry:z.infer<typeof item>,source:MinuteItem[],day:string,bod
   const changes=cited.filter(x=>x.kind==='change'||x.refs.length>1)
   if(changes.length===1){
     const changed=changes[0]
-    entry.text=(changed.kind==='change'?'原说法已撤回，请核对变更记录。':'请按更正后的发言核对安排。')+changed.text
+    entry.text=(changed.revision==='withdrawn'?'原说法已撤回，请核对变更记录。':'请按更正后的发言核对安排。')+changed.text
     // Always retain the original and the most recent correction.
     entry.refs=changed.refs.length<=5?changed.refs:[changed.refs[0],...changed.refs.slice(-4)]
-  }else if(cited.length===1)entry.text='请核对原话。'+cited[0].text
+  }else entry.text=cited.length===1?'请核对原话。'+cited[0].text:'原文未能唯一支持这项说法，请逐句核对。'
 }
 export function validateBrief(raw:string,text:string,day=localDate()):MinuteBrief{
   const parsed=result.parse(parseRecord(raw))

@@ -1,10 +1,11 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {ArrowRight,Bookmark,ChevronDown,Download,LoaderCircle,NotebookPen,Quote,Sparkles} from 'lucide-react'
-import {minuteCounts,localMinutes,minutesMarkdown,type MinuteBrief,type MinuteItem,type MinuteRecord} from '../shared/meeting-minutes.ts'
+import {inspectMinutes,minuteCounts,localMinutes,minutesMarkdown,revisionNames,type MinuteBrief,type MinuteItem,type MinuteRecord} from '../shared/meeting-minutes.ts'
 import {transcriptLimit} from '../shared/meeting-desk.ts'
 import {meetingRequest} from './meeting-audio.ts'
 import {Confirm} from './ui.tsx'
 import ArchivePanel from './MinutesArchive.tsx'
+import {Checks,SourceTrail,Unlisted,type View} from './MinutesChecks.tsx'
 import {workspaceOwner} from './workspace-intent.ts'
 import {useMeetingActivity} from './meeting-leave.tsx'
 import {containsPrivateGoal} from './workbench-intent.ts'
@@ -74,18 +75,23 @@ export function MeetingMinutes({record,sessionRev,expanded,options,locate,review
   const [saved,setSaved]=useState(cached?.saved)
   const [evidence,view]=useState<{key:string;line:number}>()
   const [showAll,expand]=useState(false)
+  const [mode,filter]=useState<View>('all')
   const [useModel,setUseModel]=useState(cached?.useModel??false)
   const id=useRef<StorageKey|undefined>(undefined)
   const active=useRef<AbortController|undefined>(undefined)
   const local=useMemo(()=>open?localMinutes(raw,day):undefined,[open,raw,day])
   const brief=useModel&&generated?generated:local
-  const groups=brief?minuteCounts(brief).filter(s=>s.items.length):[]
+  const checks=useMemo(()=>brief?inspectMinutes(raw,brief):undefined,[raw,brief])
+  const groups=!brief||!checks?[]:mode==='changes'?[{
+    kind:'change',label:'变更记录',items:checks.changes.toSorted((a,b)=>a.refs.at(-1)!-b.refs.at(-1)!)
+  }]:minuteCounts(brief).filter(s=>s.items.length)
   const lines=useMemo(()=>open?raw.split('\n'):[],[open,raw])
   const subject=title.trim()||brief?.title||'会议记录'
   const md=useMemo(()=>brief?minutesMarkdown({...brief,title:subject},raw,day,notes,audio):'',[brief,subject,raw,day,notes,audio])
   const stored=saved?.key===md&&!removed?.has(saved.id)
   const label=brief?.method==='codex'?'Codex 整理':'本机提炼'
   const latest=useRef({raw,day,memory})
+  useLayoutEffect(()=>{filter('all');view(undefined);expand(false)},[brief,record.id])
   useLayoutEffect(()=>{
     if(latest.current.memory!==memory){rename('');annotate('');edit(false)}
     if(latest.current.raw!==raw||latest.current.day!==day){
@@ -134,7 +140,7 @@ export function MeetingMinutes({record,sessionRev,expanded,options,locate,review
         </button>
       </div>
     </div>
-    {open&&brief&&<>
+    {open&&brief&&checks&&<>
       <div className="mm-summary">
         <div className="meet-line"><h3>{subject}</h3>
           <button className="text-button" disabled={!!busy} onClick={()=>edit(!editing)}>{editing?'收起编辑':'改标题和补充'}</button>
@@ -147,29 +153,40 @@ export function MeetingMinutes({record,sessionRev,expanded,options,locate,review
         {!!autoCount&&<small>本场曾自动建立 {autoCount} 项提醒。可查看已有职责，其他问题仍可逐条核对。</small>}
         {audio&&<small>含机器转写，请先核对人名、数字和时间。独立入会的姓名由参会者填写。多人共用麦克风或混合音轨时，无法区分发言人。</small>}
         {brief.limited&&<small>内容较多，当前展示部分要点。请同时保留完整原文。</small>}
+        {!!checks.clipped.size&&<small>有 {checks.clipped.size} 行引用较长。存档和 Markdown 只保留每行开头的摘录，请另行导出原文。</small>}
       </div>
-      {!groups.length?<p>还没有可整理的有效发言，请补充原话。</p>:<div className="mm-groups">
+      <Checks mode={mode} select={v=>{filter(v);view(undefined);expand(false)}} all={brief.items.length}
+        changes={checks.changes.length} unlisted={checks.unlisted.length}/>
+      {mode==='unlisted'?<Unlisted quotes={checks.unlisted} locate={locate} lines={lines} byLine={brief.method==='codex'}/>:
+        !groups.length?<p>还没有可整理的有效发言，请补充原话。</p>:<div className={'mm-groups'+(mode==='changes'?' mck-review':'')}>
         {groups.map(g=><div className="mm-group" key={g.kind} data-kind={g.kind}>
           <h4>{g.label} <span>{g.items.length}</span></h4>
-          {g.items.slice(0,showAll?undefined:4).map((item,i)=>{
+          {g.items.slice(0,showAll||mode==='changes'?undefined:4).map((item,i)=>{
             const existing=ongoing?.(item)
             return <div key={i} className="mm-item">
-            {(item.owner||item.deadline)&&<small>{[item.owner,item.deadline].filter(Boolean).join('　')}{item.kind==='open'&&' · 待核对'}</small>}
+            {(item.owner||item.speaker||item.deadline||item.revision)&&<small className="mck-what">
+              {item.revision&&<span>{revisionNames[item.revision]}</span>}
+              {[item.owner||item.speaker&&'发言人 '+item.speaker,item.deadline].filter(Boolean).join('　')}
+              {item.kind==='open'&&!item.revision&&' · 待核对'}</small>}
             <p>{item.text}</p>
+            {item.refs.some(ref=>checks.clipped.has(ref))&&<small>长引用会截短，点行号可看完整原话。</small>}
             {existing?.progress&&<small>{existing.progress}</small>}
             <div className="actions-row">
               {item.refs.map(ref=><button key={ref} className="mm-ref" aria-expanded={evidence?.key===g.kind+i&&evidence.line===ref}
                 onClick={()=>view(evidence?.key===g.kind+i&&evidence.line===ref?undefined:{key:g.kind+i,line:ref})}>
                 <Quote size={11}/>第 {ref} 行</button>)}
+              {(item.fragmentIds?.length??0)>1&&<button className="text-button" aria-expanded={evidence?.key===g.kind+i}
+                onClick={()=>view(evidence?.key===g.kind+i?undefined:{key:g.kind+i,line:item.refs.at(-1)!})}>
+                {evidence?.key===g.kind+i?'收起对照':'对照前后'}</button>}
               {existing?<a className="text-button" href={'#/live?job='+encodeURIComponent(existing.id)}>查看已有职责 <ArrowRight size={13}/></a>:
-                review&&(g.kind==='action'||g.kind==='open')&&<button className="text-button" disabled={!!busy} onClick={()=>review(item)}>核对跟进 <ArrowRight size={13}/></button>}
+                review&&(item.kind==='action'||item.kind==='open')&&<button className="text-button" disabled={!!busy} onClick={()=>review(item)}>核对跟进 <ArrowRight size={13}/></button>}
             </div>
-            {evidence?.key===g.kind+i&&item.refs.includes(evidence.line)&&<blockquote>{lines[evidence.line-1]}
-              {locate&&<button className="text-button" onClick={()=>locate(evidence.line)}>查看原文位置</button>}</blockquote>}
+            {evidence?.key===g.kind+i&&item.refs.includes(evidence.line)&&<SourceTrail item={item} selected={evidence.line}
+              lines={lines} locate={locate} evidence={checks.evidence}/>}
           </div>})}
         </div>)}
       </div>}
-      {groups.some(g=>g.items.length>4)&&<button className="text-button" onClick={()=>expand(!showAll)}>{showAll?'收起更多条目':'展开全部要点'}</button>}
+      {mode==='all'&&groups.some(g=>g.items.length>4)&&<button className="text-button" onClick={()=>expand(!showAll)}>{showAll?'收起更多条目':'展开全部要点'}</button>}
       <div className="meet-line mm-tools">
         <div className="actions-row">
           {generated&&<button className="text-button" onClick={()=>{setUseModel(!useModel);view(undefined)}}>{useModel?'对照本机提炼':'查看 Codex 版'}</button>}
@@ -178,7 +195,7 @@ export function MeetingMinutes({record,sessionRev,expanded,options,locate,review
           {busy==='send'&&<button className="text-button" onClick={cancel}>停止整理</button>}
         </div>
         <div className="actions-row">
-          {options?.archive&&<button className="btn" disabled={!!busy||!day||stored||!groups.length&&!notes.trim()} onClick={()=>confirm('save')}>
+          {options?.archive&&<button className="btn" disabled={!!busy||!day||stored||!brief.items.length&&!notes.trim()} onClick={()=>confirm('save')}>
             <Bookmark size={15}/>{stored?'已保存到本机':busy==='save'?'正在保存':'保存到本机'}</button>}
           <button className="btn primary" disabled={!!busy} onClick={()=>download(day+' '+subject,md)}><Download size={15}/>导出 Markdown</button>
           <button className="text-button" onClick={()=>download(day+' 会议原文',raw,'txt')}>导出原文</button>
