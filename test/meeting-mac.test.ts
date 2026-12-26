@@ -49,7 +49,11 @@ async function serve(mode:string){
   const stop=registerMacAudio(app,async(req,key)=>{
     if(!allowed||req.headers['x-session-revision']!=='1'||key!==id)throw Object.assign(Error('forbidden'),{statusCode:403})
     return room
-  },async(_req,_id,_event,line)=>{lines.push(line)}, {
+  },async(_req,_id,_event,line)=>{
+    if(mode==='write-revoked')throw Object.assign(Error('forbidden'),{statusCode:403})
+    if(mode==='write-failed')throw Error('storage unavailable')
+    lines.push(line)
+  }, {
     list:async()=>parseTargets(JSON.stringify([mode==='changed'&&listedTimes++>0 ? {...target,launch:target.launch+30} : target])),
     start:app=>{
       assert.equal(app.pid,7351)
@@ -62,6 +66,7 @@ async function serve(mode:string){
       assert.ok(pcm.length>=8000)
       if(mode==='restricted')return '密码：仅限测试的虚构内容'
       if(mode==='empty')return ''
+      if(mode==='asr-revoked')allowed=false
       if(mode==='delayed')await wait(300)
       return '周五核对交付日期。'
     },
@@ -75,6 +80,18 @@ async function serve(mode:string){
   const start={op:'start',lease,choice:listed.apps[0].choice,consent:true}
   return {app,room,lines,post,start,id,lease,stop,revoke:()=>{allowed=false},stats:()=>({launched,ended})}
 }
+
+for(const mode of ['asr-revoked','write-revoked','write-failed'])test('Mac 听会 · '+mode+' 区分撤权与音频故障，清空在途片段并释放采集',async t=>{
+  const h=await serve(mode)
+  t.after(async()=>{await h.stop(h.id);await h.app.close()})
+  const report=await (await h.post(h.start)).text()
+  assert.equal(h.lines.length,0)
+  assert.doesNotMatch(report,/周五核对|forbidden|storage unavailable/)
+  assert.match(report,mode==='write-failed'?/应用音频中断/:/页面或本场授权已失效/)
+  assert.equal(h.stop.active(h.id),false)
+  for(let i=0;i<80&&h.stats().ended!==1;i++)await wait(25)
+  assert.deepEqual(h.stats(),{launched:1,ended:1})
+})
 
 test('Mac 听会 · 同源、当次授权、单次选择和会中不重复启动',async t=>{
   const h=await serve('tail')

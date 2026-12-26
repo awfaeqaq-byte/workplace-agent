@@ -159,10 +159,18 @@ function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string
       const text=(await driver.transcribe(pcm,abort.signal)).trim().replace(/[\r\n]+/g,' ')
       if(ended||!text)return
       if(text.length>1600||sensitive(text)){end('restricted');return}
-      await validate(req,id)
-      if(ended)return
-      const at=Math.max(0,Math.min(14400000,started-Date.parse(room.started)+offset))
-      await write(req,id,randomUUID(),{source:'mac',at,text})
+      // The last utterance can beat the next heartbeat. Both revalidation
+      // and the append itself may observe a revoked meeting first.
+      try{
+        await validate(req,id)
+        if(ended)return
+        const at=Math.max(0,Math.min(14400000,started-Date.parse(room.started)+offset))
+        await write(req,id,randomUUID(),{source:'mac',at,text})
+      }catch(error){
+        const status=(error as {statusCode?:number}|null)?.statusCode
+        end(status&&[401,403,404,409,410].includes(status)?'expired':'failed')
+        return
+      }
       if(!ended){count++;emit('heard')}
     }).catch(()=>end('failed')).finally(()=>{pending--;pcm.fill(0)})
   })
