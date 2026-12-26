@@ -18,7 +18,7 @@ import { changeFlow,flowView,oaRoute } from './flows.ts'
 import { answerProgress } from './progress.ts'
 import {registerCompanion} from './companion/index.ts'
 import {today} from './today.ts'
-import {reviewFeed} from './review-feed.ts'
+import {reviewBriefing,reviewFeed} from './review-feed.ts'
 import {registerStudio} from './kernel/http.ts'
 import {registerMeetings} from './meetings/http.ts'
 import { registerLive } from './live/http.ts'
@@ -172,6 +172,12 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     const user=await auth(req)
     if(req.headers['x-session-revision']!==String(user.rev))fail(409,'请刷新后查看当前岗位。')
     return reviewFeed(pool,user)
+  })
+  app.get('/v1/today/briefing',async(req,reply)=>{
+    const user=await auth(req)
+    if(req.headers['x-session-revision']!==String(user.rev))fail(409,'请刷新后查看当前岗位。')
+    reply.header('Cache-Control','private, no-store')
+    return reviewBriefing(pool,user)
   })
   app.get('/v1/health',async()=>{
     await pool.query('SELECT 1')

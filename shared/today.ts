@@ -10,6 +10,18 @@ export type ReviewEntry={
   limited:boolean
 }
 export type ReviewFeed={actor:Actor;entries:ReviewEntry[];more:boolean}
+export type BriefTopic='due'|'bidCandidate'|'bidResult'|'bidHold'|'policyDraft'|'policyHold'|'policy'|'crm'|
+  'quoteConflict'|'equipment'|'estimate'|'gap'|'signal'|'recovered'|'recheck'|'web'
+export type BriefRound=Pick<ReviewEntry,'at'|'decision'|'changed'|'limited'>&{topic?:BriefTopic|null}
+export type BriefSubject=Pick<ReviewEntry,'id'|'area'|'title'>&{
+  state:'watching'|'busy'|'failed'
+  // Newest first. Results from earlier goals and file bindings are counted
+  // separately. No detail from a different binding is sent to the browser.
+  rounds:BriefRound[]
+  prior:number
+  capped:boolean
+}
+export type ReviewBriefing={actor:Actor;at:string;start:string;subjects:BriefSubject[];more:boolean}
 
 export type Area = 'meeting' | 'live' | 'handoff' | 'bridge' | 'studio' | 'companion'
 export const areas: Record<Area, string> = {

@@ -8,7 +8,7 @@ import {initSchema,type Context} from '../server/store.ts'
 import {initStudio} from '../server/kernel/store.ts'
 import {initLiveStore} from '../server/live/store.ts'
 import {rememberRun} from '../server/live/notebook.ts'
-import {reviewFeed} from '../server/review-feed.ts'
+import {reviewFeed,reviewBriefing} from '../server/review-feed.ts'
 import type {LiveJob,LiveRun} from '../shared/live.ts'
 
 const stamp=(i:number)=>new Date(Date.UTC(2026,11,24,10,i)).toISOString()
@@ -66,7 +66,7 @@ test('后台记录 · 两种来源按核对时间排列，只发本岗必要元�
     }
     const live=await addLive('采购询价',[
       {...result(7),receipt:'quiet',warnings:['私密网址失效']},
-      {...result(5),receipt:'notice',changes:['私有变更']},
+      {...result(5),receipt:'notice',changes:['私有变更'],discovery:{equipmentReview:{items:[{quoteState:'conflict',group:'私密机组'}]}}},
       {...result(3),attention:{at:stamp(3),text:'负责人电话'}},result(1)])
     const watch=await addWatch('产线汇总')
     await addWatch('已停用工具','stopped')
@@ -92,5 +92,55 @@ test('后台记录 · 两种来源按核对时间排列，只发本岗必要元�
     assert.equal(recent.more,true)
     assert.equal(recent.entries.length,30)
     assert.equal(recent.entries.at(-1)?.at,stamp(110))
+    const report=async()=>reviewBriefing(pool,user,Date.parse(stamp(140)))
+    const brief=await report()
+    assert.equal(brief.actor,'lin')
+    assert.equal(brief.at,stamp(140))
+    assert.equal(brief.start,stamp(140-1440))
+    assert.equal(brief.more,false)
+    assert.equal(brief.subjects.length,6)
+    assert.equal(brief.subjects.filter(x=>x.capped).length,4)
+    assert.equal(brief.subjects.reduce((n,x)=>n+x.rounds.length,0),48)
+    const bid=brief.subjects.find(x=>x.id===live)!
+    assert.equal(bid.rounds[0].limited,true)
+    assert.equal(bid.rounds[1].at,stamp(5))
+    assert.equal(bid.rounds[1].decision,'notice')
+    assert.equal(bid.rounds[1].topic,'quoteConflict')
+    assert.equal(brief.subjects.find(x=>x.id===watch)?.rounds[0].decision,'due')
+    assert.doesNotMatch(JSON.stringify(brief),/私密|私有|内部摘录|已撤销|其他工作区|其他岗位|已停用|已暂停|团队信息|负责人电话|digest|version/)
+    const stale=await addLive('更新后报价',[
+      {...result(1),goal:'旧版内容不能被重新归类',receipt:'notice'},
+      {...result(0),goal:'更新后报价',sourceEpoch:'旧文件版本',receipt:'notice'}])
+    const invalid=await addLive('本次未能完成',[],'failed')
+    const pending=await addLive('等待首次核查',[],'queued')
+    const edge=await addLive('边界核对',[
+      {...result(141),receipt:'notice'},{...result(140),receipt:'initial'},
+      {...result(141-1440),receipt:'quiet'},{...result(140-1440),receipt:'notice'}])
+    const {subjects}=await report()
+    assert.equal(subjects.find(x=>x.id===stale)?.prior,2)
+    assert.equal(subjects.find(x=>x.id===stale)?.rounds.length,0)
+    assert.doesNotMatch(JSON.stringify(subjects),/旧版内容|旧文件版本/)
+    assert.equal(subjects.find(x=>x.id===invalid)?.state,'failed')
+    assert.equal(subjects.find(x=>x.id===pending)?.state,'busy')
+    assert.deepEqual(subjects.find(x=>x.id===edge)?.rounds.map(r=>r.at),[stamp(140),stamp(141-1440)])
+    const later=await reviewBriefing(pool,user,Date.parse(stamp(2000)))
+    assert.ok(later.subjects.every(x=>!x.capped&&!x.rounds.length))
+    const topics={
+      due:{reviewAt:stamp(13)},bidResult:{bid:{state:'result'}},bidCandidate:{bid:{state:'candidate'}},
+      bidHold:{bid:{state:'withdrawn'}},policyDraft:{policy:{stage:'draft'}},policyHold:{policy:{stage:'expired'}},
+      policy:{policy:{stage:'dated'}},crm:{discovery:{crm:{contact:'私密客户名字'}}},
+      equipment:{discovery:{equipmentReview:{items:[{quoteState:'missing'}]}}},
+      estimate:{discovery:{economics:{mode:'estimate',monthlySavings:864312}}},
+      gap:{discovery:{economics:{mode:'partial'}}},recheck:{reassessment:'私密补充信息'},
+      signal:{discovery:{signals:[{state:'unusual'}]}},recovered:{discovery:{signals:[{state:'recovered'}]}},
+      web:{research:{steps:['私密查询词']}}
+    }
+    for(const [label,flags] of Object.entries(topics))await addLive('subject-'+label,[{...result(32),...flags}])
+    const activity=(await report()).subjects.filter(r=>r.title.startsWith('subject-'))
+    assert.equal(activity.length,Object.keys(topics).length)
+    for(const v of activity)assert.equal(v.rounds[0].topic,v.title.slice(8))
+    assert.doesNotMatch(JSON.stringify(activity),/私密|864312|monthlySavings|steps/)
+    await assert.rejects(reviewBriefing(pool,{...user,rev:2}),/身份已切换/)
+    await assert.rejects(reviewBriefing(pool,{...user,actor:'status'}),/不能读取/)
   }finally{await db.stop()}
 })

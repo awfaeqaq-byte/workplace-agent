@@ -5,6 +5,7 @@ import {people,type Actor} from '../shared/flows.ts'
 import type {TeamIdentity} from '../shared/team.ts'
 import {offerWatch} from './watch-intent.ts'
 import {InspectionButton} from './Inspection.tsx'
+import {Briefing} from './Briefing.tsx'
 import {meetingEntry} from './meeting-intent.ts'
 import {chatEntry,containsPrivateGoal,planGoal,reviewEntry,type GoalChoice} from './workbench-intent.ts'
 import {openDowntimeSample,sendToStudio} from './studio-client.ts'
@@ -178,9 +179,11 @@ export function Today({actor,rev,team}:Props) {
         <Composer actor={actor} rev={rev} allowComputer={allowComputer}/>
         {data&&<>
           <div className="td-section"><h2>{starter?'试试示例资料':'工作动态'}</h2>
+            <div className="bf-actions">
+            {(data.metrics.live>0||data.metrics.tracking>0)&&<Briefing key={actor+rev} actor={actor} revision={rev}/>}
             <button onClick={()=>void load(true)} aria-label="刷新" disabled={busy} title="刷新">
               <time dateTime={data.at}>{time(data.at)} 更新</time><RefreshCw size={14} className={busy?'spin':''}/>
-            </button></div>
+            </button></div></div>
           {starter?<div className="td-board td-welcome">
             <Starter actor={actor} rev={rev}/>
             <InspectionButton rev={rev} kind="home" apply={sample=>offerWatch({...sample,urls:[],minutes:0,
