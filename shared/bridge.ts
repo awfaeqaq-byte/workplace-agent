@@ -9,12 +9,16 @@ export type ActionView=BusinessAction&{
   job?:string;caseId?:string;rev:number;status:keyof typeof statusLabels;receipt:string;note:string;expires:string;updated:string
   report?:ReportRef
 }
+// Presentation hints only. Approval still revalidates the destination,
+// original job, report and revision in the server-side transaction.
+export type BridgeEntry=ActionView&{currentService:boolean;previewReady:boolean}
 export type BridgeState={
   service?:{name:string;kinds:Kind[]}
-  jobs:{id:string;goal:string;rev:number;active:boolean;cases:{id:string;title:string}[]}[]
+  reports:boolean
+  jobs:{id:string;goal:string;rev:number;active:boolean;paused:boolean;cases:{id:string;title:string}[]}[]
   keys:{id:string;job:string;target:string;expires:string}[]
   inbox:(Incoming&{job:string;at:string;processed:boolean})[]
-  outbox:ActionView[]
+  outbox:BridgeEntry[]
   audit:{at:string;detail:string;ref:string}[]
   issued?:{secret:string;id:string}
 }

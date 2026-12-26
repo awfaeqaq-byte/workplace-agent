@@ -2,7 +2,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify'
 import type {Pool} from 'pg'
 import {z} from 'zod'
 import {fail,scoped,type Context,type Client} from '../store.ts'
-import type {BridgeState} from '../../shared/bridge.ts'
+import type {ActionView,BridgeState} from '../../shared/bridge.ts'
 import {redact} from '../../shared/bridge.ts'
 import {sensitive} from '../chat/content.ts'
 import {WorkFiles,reportRef,reportSource} from '../agent/files.ts'
@@ -22,17 +22,31 @@ const command=z.discriminatedUnion('op',[
 ])
 
 async function state(c:Client,s:Context,service?:Connector):Promise<BridgeState>{
-  const {rows:jobs}=await c.query(`SELECT id,(body->>'rev')::int AS rev,body->>'goal' AS goal,
+  const allowed=service&&authorized(service,s)?service:undefined
+  const {rows:jobs}=await c.query<BridgeState['jobs'][number]>(`SELECT id,(body->>'rev')::int AS rev,body->>'goal' AS goal,
+    body->>'status'='paused' AS paused,
     (body->>'status'='active' AND jsonb_array_length(body->'runs')>0) AS active,
     COALESCE((SELECT jsonb_agg(jsonb_build_object('id',v->>'key','title',v->>'title'))
       FROM jsonb_array_elements(body#>'{book,cases}') v WHERE v->>'state'='tracking'),'[]'::jsonb) AS cases
     FROM live_jobs WHERE body->>'status'<>'revoked' ORDER BY body->>'createdAt' DESC`)
   const {rows:keys}=await c.query('SELECT id,job,target,expires FROM bridge_keys WHERE NOT revoked AND expires>clock_timestamp()')
   const {rows:inbox}=await c.query('SELECT job,target,event,version,state,at,processed FROM bridge_events ORDER BY at DESC LIMIT 60')
-  const {rows:outbox}=await c.query('SELECT '+projection+' FROM bridge_out ORDER BY updated DESC LIMIT 60')
+  // Historical rows cannot inherit the current service's name just because
+  // the two services support the same action. Never expose endpoint hashes.
+  type Row=ActionView&{currentService:boolean;source_rev:number;fresh:boolean}
+  const {rows}=await c.query<Row>(`SELECT ${projection},source_rev,expires>clock_timestamp() AS fresh,
+    (endpoint=$1 AND kind=ANY($2::text[])) AS "currentService"
+    FROM bridge_out ORDER BY updated DESC LIMIT 60`,[allowed?.endpoint??'',allowed?.kinds??[]])
+  const byId=new Map(jobs.map(j=>[j.id,j]))
+  const outbox=rows.map(({source_rev,fresh,...entry})=>{
+    const job=entry.job?byId.get(entry.job):undefined
+    const validSource=entry.job?!!job?.active&&job.rev===source_rev:source_rev===0&&!!entry.report
+    return {...entry,previewReady:entry.status==='preview'&&fresh&&entry.currentService&&validSource&&
+      (!entry.report||localBrowserMode)}
+  })
   const {rows:audit}=await c.query('SELECT ref,detail,at FROM bridge_audit ORDER BY at DESC LIMIT 60')
-  return {jobs,keys,inbox,outbox,audit,
-    service:service&&authorized(service,s)?{name:service.name,kinds:service.kinds}:undefined}
+  return {jobs,keys,inbox,outbox,audit,reports:localBrowserMode,
+    service:allowed?{name:allowed.name,kinds:allowed.kinds}:undefined}
 }
 
 export async function registerBridge(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>){
