@@ -4,7 +4,8 @@ import {modes,type Intent,type Mode,type StudioState,type ToolSpec} from '../sha
 import {type Draft,engineFor,makeIntent,studioApi} from './studio-client.ts'
 import {StudioFiles} from './StudioFiles.tsx'
 import {RecordPreview} from './RecordPreview.tsx'
-import {Confirm,Overlay} from './ui.tsx'
+import {Overlay} from './ui.tsx'
+import {useDraftFiles} from './DraftFiles.tsx'
 
 type Props={reload:()=>Promise<void>;state:StudioState;rev:number;d:Draft;set:(d:Draft)=>void;busy:boolean;start:(i:Intent)=>void;warn:(s:string)=>void;tryShortfall:()=>void}
 const help:Record<Mode,string>={
@@ -67,37 +68,16 @@ export function StudioForm(props:Props){
   const missingText=needsText&&!d.text.trim()
   const [preview,previewSet]=useState<Intent>()
   const file=useRef<HTMLInputElement>(null)
-  const latest=useRef(d)
-  latest.current=d
-  const importId=useRef(0)
-  const [readingFile,readFile]=useState(false)
-  const [replacement,replace]=useState<{text:string;original:Draft}>()
-  useEffect(()=>()=>{importId.current++},[])
+  const imports=useDraftFiles({form:'studio',scope:d,text:d.text,locked:busy||d.kind!=='note'||remote,
+    apply:text=>set({...d,text}),warn})
   const enabled=state.skills.filter(s=>s.enabled)
   const choose=(mode:Mode)=>{
     const selected=mode==='summarize'&&engine.id==='rules'?state.models.find(m=>m.available&&m.location==='local')?.id:d.model
     set({...d,mode,model:selected??''})
   }
-  const importFile=async(f?:File)=>{
-    if(!f)return
-    const id=++importId.current
-    readFile(true);warn('')
-    try{
-      if(!/\.(csv|json|tsv|txt|log|md)$/i.test(f.name)||f.size>400000)throw Error('请上传 400 KB 以内的 CSV、TSV、JSON 或纯文本。')
-      const text=new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer())
-      if(importId.current!==id)return
-      if(latest.current!==d){warn('读文件时委托已修改，已保留新输入。若仍需导入，请重新选择文件。');return}
-      if(text.length>100000)throw Error('资料超过十万字，请先截取需要的部分。')
-      if(!text.trim())throw Error('文件没有可用文字，已保留原资料。')
-      if(d.text&&d.text!==text)replace({text,original:d})
-      else set({...d,text})
-    }catch(e){
-      if(importId.current===id)warn(e instanceof TypeError?'请先将文件转为 UTF-8 编码。':(e as Error).message)
-    }finally{if(importId.current===id)readFile(false)}
-  }
   return <form className="panel st-new" onSubmit={e=>{
     e.preventDefault()
-    if(busy||readingFile||replacement)return
+    if(busy||imports.blocked)return
     if(needsModel){warn('整理与核查需要可用的模型。');return}
     if(missingText){warn('请先选择一份资料或填写文本。');return}
     try{
@@ -127,9 +107,9 @@ export function StudioForm(props:Props){
             <button key={k} type="button" aria-pressed={d.kind===k} onClick={()=>set({...d,kind:k})}>{['本次输入','工作区文件','调查结果'][i]}</button>)}</div>
           {d.kind==='note'&&<>
             <input hidden type="file" ref={file} accept=".csv,.tsv,.txt,.log,.md,.json" onChange={e=>{
-              void importFile(e.target.files?.[0]);e.target.value=''
+              void imports.select(e.target.files?.[0]);e.target.value=''
             }}/>
-            <button type="button" className="st-link" disabled={busy} onClick={()=>file.current?.click()}><FileUp size={15}/>{readingFile?'读取中…':'选文件'}</button></>}
+            <button type="button" className="st-link" disabled={busy} onClick={()=>file.current?.click()}><FileUp size={15}/>{imports.reading?'读取中…':'选文件'}</button></>}
         </div>
         {d.kind==='note'?<textarea className="st-data" aria-label="本次资料" value={d.text} required={needsText} rows={5} maxLength={100000}
           onChange={e=>set({...d,text:e.target.value})} placeholder={'粘贴原始记录、CSV 或 JSON，也可以导入本机文件。'+(supportsWeb&&d.lookup?'仅查公开资料时可留空。':'')}/>:
@@ -185,7 +165,7 @@ export function StudioForm(props:Props){
     </>}
     <div className="st-line st-submit">
       <small><LockKeyhole size={13}/>{missingText?'请填写资料或选择其他来源':remote?'先预览，不会直接调用':engine.location==='operator'||supportsWeb&&d.lookup?'发送前将请你核对范围':'资料仅在当前服务处理'}</small>
-      <button className="btn primary" disabled={busy||readingFile||missingText||d.goal.trim().length<2||remote&&!d.remote||!engine.available||needsModel}>
+      <button className="btn primary" disabled={busy||imports.blocked||missingText||d.goal.trim().length<2||remote&&!d.remote||!engine.available||needsModel}>
         <Play size={14} fill="currentColor"/>{busy?'正在提交':remote?'预览参数':'交给管家'}</button>
     </div>
     {preview&&<Overlay title="核对本次数据流向" close={()=>previewSet(undefined)}>
@@ -199,11 +179,6 @@ export function StudioForm(props:Props){
           <button type="button" className="btn primary" onClick={()=>{previewSet(undefined);start(preview)}}>仅本次允许</button></div>
       </div>
     </Overlay>}
-    {replacement&&<Confirm title="替换本次资料？" copy={'当前输入包含 '+d.text.length+' 个字符，新文件包含 '+replacement.text.length+' 个字符。替换只修改这份委托草稿，不会提交或改动原文件。'}
-      ok="确认替换" close={()=>replace(undefined)} onConfirm={()=>{
-        if(!busy&&replacement.original===d)set({...d,text:replacement.text})
-        else warn('委托已变化，请重新选择文件。')
-        replace(undefined)
-      }}/>}
+    {imports.dialog}
   </form>
 }

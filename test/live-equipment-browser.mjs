@@ -94,6 +94,7 @@ await withTestWorkbench(async({p,root,btn,api,settled,clip,browser})=>{
   await p.locator('#lv-goal').fill('巡检装配线设备运行情况，核对每台的换新成本')
   const sample=await readFile(new URL('../docs/examples/equipment-inspection.csv',import.meta.url))
   await p.locator('.live-upload input[type=file]').setInputFiles({name:'equipment-inspection.csv',mimeType:'text/csv',buffer:sample})
+  await p.getByRole('dialog',{name:'替换本次资料？'}).getByRole('button',{name:'确认替换'}).click()
   await p.waitForFunction(()=>document.querySelector('#lv-notes').value.includes('AX-06'))
   await btn('保存并重新调查').click()
   const sheetJob=await settled(j=>j.id===job.id&&j.runs.length===4)

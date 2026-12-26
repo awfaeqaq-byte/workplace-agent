@@ -16,6 +16,7 @@ import {deviceZone,LiveCalendar,periodDraft,type PeriodDraft} from './LiveCalend
 import {useOpeningDraft} from './use-opening-draft.ts'
 import {checkedFromLink} from './review-link.ts'
 import {productionSample} from './workspace-samples.ts'
+import {useDraftFiles} from './DraftFiles.tsx'
 import {InspectionButton} from './Inspection.tsx'
 import {LivePlan} from './LivePlan.tsx'
 import {SourceChoices,WorkSourceCard,WorkSourceConsent,WorkSourcePicker,WorkVersion,useWorkSource,type SourceMode} from './LiveWorkSource.tsx'
@@ -137,7 +138,6 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
   const [checkingOrigin,checkOrigin]=useState(false)
   useEffect(()=>()=>verifying.current?.abort(),[])
   const [invalid,setInvalid]=useState('')
-  const [uploading,setUploading]=useState(false)
   const picker=useRef<HTMLInputElement>(null)
   // Consent follows the exact plan. Do not leave a one-render window where
   // a changed destination or schedule can use the previous authorization.
@@ -187,17 +187,9 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
     setGoal('关注 Python 官方下载页，核对发布版本与更新说明。')
     setAddresses('https://www.python.org/downloads/');setPeriod({minutes:'1440'});setInvalid('')
   }
-  async function upload(file:File){
-    if(file.size>128000){setInvalid('文件过大，请先截取 30,000 字以内的文本。');return}
-    setUploading(true)
-    try{
-      const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()).replace(/\r\n?/g,'\n')
-      if(text.includes('\0')||!text.trim())throw Error()
-      if(text.length>30000){setInvalid('文件内容超过 30,000 字，请截取后再导入。');return}
-      setNotes(text);preserve(goal,text);setInvalid('')
-    }catch{setInvalid('无法读取文件，请选择 UTF-8 编码的 CSV、TSV、JSON、TXT、LOG 或 Markdown 纯文本。')}
-    finally{setUploading(false)}
-  }
+  const imports=useDraftFiles({form:'live',scope,text:notes,locked:busy||checkingOrigin||watching||!!conflict,
+    apply:text=>{setNotes(text);preserve(goal,text);setInvalid('')},warn:setInvalid})
+  const uploading=imports.blocked
   const urls=bid||crm?[]:Array.from(new Set(addresses.split(/\n/).map(v=>v.trim()).filter(Boolean)))
   const publicQuery=bid||crm?'':query.trim()
   async function save(e:FormEvent){
@@ -256,7 +248,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
   }
   return <form className={'live-form'+(standalone?' lv-setup':' lv-modal-form')} onSubmit={save}>
     <section className={standalone?'panel lv-source':'lv-source'}>
-    <fieldset disabled={busy||uploading||checkingOrigin}>
+    <fieldset disabled={busy||checkingOrigin}>
       {keepDraft&&<p className="nx-draft-note" role="status">已保留另一份未提交的草稿。本次带入的内容只在此页编辑，离开前请确认是否开始调查。</p>}
       {!job&&draft?.studio&&<p className="nx-draft-note" role="status">
         来自执行中心。{hint?'请核对文件版本并确认读取范围。':draft.notes?'导入的是当时的文字，资料有变化时请补充新证据。':'需要补充核查资料。'}分析结论未作为资料带入。
@@ -300,9 +292,9 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
             <input type="file" aria-label="选择资料文件" accept=".txt,.md,.csv,.tsv,.json,.log" ref={picker} onChange={e=>{
               const chosen=e.target.files?.[0]
               e.target.value=''
-              if(chosen)void upload(chosen)
+              if(chosen)void imports.select(chosen)
             }}/>
-            <button type="button" className="text-button" onClick={()=>picker.current?.click()}><FileUp size={15}/>{uploading?'读取中…':notes?'从文件替换':'导入文件'}</button>
+            <button type="button" className="text-button" onClick={()=>picker.current?.click()}><FileUp size={15}/>{imports.reading?'读取中…':notes?'从文件替换':'导入文件'}</button>
           </div>}
         </div>
         <SourceChoices mode={mode} pick={source} locked={!!job?.bindingLost}/>
@@ -338,7 +330,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
     </fieldset>
     </section>
     <aside className={standalone?'panel lv-schedule':'lv-schedule'}>
-    <fieldset disabled={busy||uploading||checkingOrigin}>
+    <fieldset disabled={busy||checkingOrigin}>
       <div className="live-line lv-heading"><h2><Clock3 size={18}/>复查计划</h2></div>
       {!job&&origin&&<p className="live-fine">{checkingOrigin?'正在核对原建议…':goal.trim()===original?
         '创建成功后，可从原收件箱建议查看进度。':'目标已修改，将独立创建职责，原收件箱建议不会关联。'}</p>}
@@ -365,6 +357,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
       <button className="btn primary" type="submit" disabled={busy||checkingOrigin||uploading||conflict||!!calendar&&!isCalendarSchedule(calendar)||(!watching&&notes.length>30000)||workspace&&!work.grant}>{busy||checkingOrigin?<LoaderCircle size={16} className="spin"/>:<ArrowRight size={16}/>}{!job?'开始调查':job.status==='paused'?'保存资料，保持暂停':'保存并重新调查'}</button>
     </div>
     </aside>
+    {imports.dialog}
   </form>
 }
 
