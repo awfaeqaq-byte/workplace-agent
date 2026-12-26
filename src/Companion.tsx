@@ -1,4 +1,6 @@
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
+import {offerWatch} from './watch-intent.ts'
+import {companionGoal,watchCadence,type CompanionOrigin,type CompanionProgress} from '../shared/companion.ts'
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {AlarmClock,ArrowRight,BellOff,BookmarkCheck,CalendarClock,Check,ChevronDown,Clock3,FileText,History,Inbox,LockKeyhole,Plus,Quote,Search,Settings2,Trash2,X} from 'lucide-react'
 import {people,type Actor} from '../shared/flows.ts'
@@ -6,9 +8,9 @@ import {isCompanionPending,isCompanionScheduled,maxReminderDelay,memoryKinds,rem
 import './live.css'
 import './companion.css'
 
-type Props={actor:Actor;sessionRev:number;team?:boolean;onDraft:(goal:string,notes:string,reviewAt?:string)=>void}
-type Tab=MemoryItem['status']|'scheduled'
-const tabs={pending:'待确认',scheduled:'已安排',saved:'已记住',observing:'待观察'} as const
+type Props={actor:Actor;sessionRev:number;team?:boolean}
+type Tab=MemoryItem['status']|'scheduled'|'started'
+const tabs={pending:'待确认',scheduled:'已安排',started:'已建职责',saved:'已记住',observing:'待观察'} as const
 const time=(s:string|number)=>{
   const d=new Date(s)
   return d.toLocaleString('zh-CN',{year:d.getFullYear()!==new Date().getFullYear()?'numeric':undefined,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
@@ -21,6 +23,7 @@ function queue(item:MemoryItem,now:number):Tab|undefined{
   if(isCompanionScheduled(item,now))return 'scheduled'
   if(item.status!=='pending')return item.status
   if(isCompanionPending(item,now))return 'pending'
+  if(item.progress)return 'started'
 }
 const ordered=(a:MemoryItem,b:MemoryItem)=>a.remindAt&&b.remindAt?
   a.remindAt.localeCompare(b.remindAt):a.remindAt?-1:b.remindAt?1:0
@@ -64,9 +67,11 @@ function ConfirmRemoval({action,view,busy,submit,close}:{action:Removal;view:Com
   const [history,include]=useState(false)
   const [version]=useState({inbox:view.rev,chat:view.historyRev})
   const stale=version.inbox!==view.rev||history&&version.chat!==view.historyRev
+  const linked=action.op==='withdraw'&&view.items.some(item=>item.id===action.id&&item.progress)
   const labels={
     clear:['清空当前身份的全部收件箱内容，关闭自动收集与引用。此操作不可恢复。','确认清空','已清空并停止自动整理与引用。'],
-    withdraw:['这条记忆将回到待确认，保留原始依据，不再用于新回答。','确认撤回','已撤回，回到待确认。'],
+    withdraw:linked?['这条建议在「已建职责」保留，不再用于新回答。原职责继续按已有设置运行。','确认撤回','已撤回记忆，原职责保持不变。']:
+      ['这条记忆将回到待确认，保留原始依据，不再用于新回答。','确认撤回','已撤回，回到待确认。'],
     forget:['删除这条记忆与依据，30 天内不再建议相同内容。','确认删除','已删除，30 天内不再建议相同内容。'],
   }[action.op]
   const apply=async()=>{
@@ -145,7 +150,7 @@ type Forms=Map<string,FormDraft>
 // in-memory create response. Compare explicit values, including the evidence.
 const recordVersion=(i:MemoryItem)=>JSON.stringify([i.id,i.kind,i.status,i.createdAt,i.text,i.expiresAt,i.originalExpiresAt,i.remindAt,
   i.citations.map(c=>[c.source,c.ref,c.at,c.quote])])
-type CardProps={item:MemoryItem;busy:boolean;submit:Submit;onDraft:Props['onDraft'];view:CompanionView;select:(tab:Tab)=>void;forms:Forms}
+type CardProps={item:MemoryItem;busy:boolean;submit:Submit;onDraft:(goal:string,origin:CompanionOrigin)=>void;view:CompanionView;select:(tab:Tab)=>void;forms:Forms}
 function Reminder({item,view,busy,submit,close,select,forms}:Omit<CardProps,'onDraft'>&{close:()=>void}){
   const now=Date.parse(view.asOf)
   const scheduled=isCompanionScheduled(item,now)
@@ -199,8 +204,35 @@ function Reminder({item,view,busy,submit,close,select,forms}:Omit<CardProps,'onD
   </div>
 }
 
+const phase={queued:'等待首次检查',running:'正在复查',active:'持续跟进',paused:'已暂停',revoked:'已撤销',failed:'复查失败',deleted:'原职责已删除'}
+const progressReason={due:'已到核查时间，请查看原职责。',changes:'上次检查记录了变化，请核对结果。',quiet:'最近一次检查已完成。',error:'复查遇到问题，请检查原职责的资料与授权。',updated:'建议或职责目标已修改，请核对当前内容。',permission:'文件授权已失效，请到原职责重新选择资料并授权。'}
+function cycle(n:number){
+  if(n===10080)return '每周'
+  if(n===1440)return '每天'
+  if(n===60)return '每小时'
+  return n%60===0?'每 '+n/60+' 小时':'每 '+n+' 分钟'
+}
+function Progress({progress:p}:{progress:CompanionProgress}){
+  const stopped=p.status==='paused'||p.status==='revoked'||p.status==='deleted'
+  return <section className="cm-progress" aria-label="已转入的职责">
+    <div className="live-line">
+      <strong><Clock3 size={15}/>{phase[p.status]}{!stopped&&p.minutes?' · '+cycle(p.minutes):''}</strong>
+      {p.job&&<a className="text-button" href={'#/live?job='+encodeURIComponent(p.job)}>查看原职责<ArrowRight size={14}/></a>}
+    </div>
+    {p.reason==='updated'?<p>{progressReason.updated}</p>:<>
+      {p.checkedAt&&<p>最近复查　{time(p.checkedAt)}{p.checks?' · 共 '+p.checks+' 次':''}</p>}
+      {!stopped&&p.nextAt&&<p>下次复查　{time(p.nextAt)}</p>}
+      {!stopped&&p.reason&&p.reason!=='quiet'&&<p>{progressReason[p.reason]}</p>}
+    </>}
+    {!stopped&&<small>本机服务在线时，关闭页面后仍会复查。建议过期或移除后，可在「主动调查」继续查看。</small>}
+    {p.status==='paused'&&<small>{p.reason==='permission'?progressReason.permission:'请到原职责核对资料并恢复复查。'}</small>}
+  </section>
+}
+
 function Card({item,busy,submit,onDraft,view,select,forms}:CardProps){
   const saved=item.status==='saved'
+  const stopped=item.progress?.status==='revoked'||item.progress?.status==='deleted'
+  const [again,restart]=useState(false)
   const now=Date.parse(view.asOf)
   const scheduled=isCompanionScheduled(item,now)
   const due=!!item.remindAt&&!scheduled
@@ -222,15 +254,14 @@ function Card({item,busy,submit,onDraft,view,select,forms}:CardProps){
     if(await submit({op:'save',id:item.id,text,expiresAt},'已加入个人记忆，不会自动创建职责。'))discard()
   }
   async function cancelReminder(){
-    const result=await submit({op:'unschedule',id:item.id},'已取消提醒，建议留在待确认。')
-    if(result)select('pending')
+    const result=await submit({op:'unschedule',id:item.id},item.progress?'已取消站内提醒，原职责保持不变。':'已取消提醒，建议留在待确认。')
+    if(result)select(item.progress?'started':'pending')
   }
-  async function draft(){
-    const view=await submit({op:'draft',id:item.id})
+  async function draft(replace=false){
+    const view=await submit({op:'draft',id:item.id,...replace?{restart:true as const}:{}})
     const current=view?.items.find(e=>e.id===item.id)
-    if(!current)return
-    const goal=current.kind==='interest'?'持续关注'+current.text:current.text
-    onDraft(goal,'')
+    if(!current||view?.draft?.id!==item.id)return
+    onDraft(companionGoal(current),view.draft)
   }
   const reminderFirst=!!item.remindAt||item.kind==='task'
   const reminder=item.status==='pending'&&<button className={reminderFirst?'btn primary':'btn'} disabled={busy} onClick={()=>{forms.set(version,{mode:'remind'});schedule(true)}}>
@@ -255,20 +286,32 @@ function Card({item,busy,submit,onDraft,view,select,forms}:CardProps){
       </div>
     </div>:<div className="cm-content">
       <h3>{item.text}</h3>
-      {!saved&&<p className="live-fine">{scheduled?'到点后将回到待确认。'+(restoredExpiry(item,now)!==Date.parse(item.expiresAt)?'现在取消会将保留期缩短至 '+time(restoredExpiry(item,now))+'。':''):
+      {!saved&&(!item.progress||item.remindAt)&&<p className="live-fine">{scheduled?'到点后将回到待确认。'+(restoredExpiry(item,now)!==Date.parse(item.expiresAt)?'现在取消会将保留期缩短至 '+time(restoredExpiry(item,now))+'。':''):
         due?'这是你安排的站内提醒。核对后可移除时间，或再次提醒。':
         item.suggestedAt?'从原话识别到 '+time(item.suggestedAt)+'，确认后才会提醒。':reason(item)}</p>}
     </div>}
+    {item.progress&&<Progress progress={item.progress}/>}
+    {item.kind==='decision'&&[...new Set(item.citations.filter(c=>c.source==='decision').map(c=>c.ref.split(':')[0]))]
+      .map((id,i,list)=><a className="text-button" key={id} href={'#/live?job='+encodeURIComponent(id)}>
+        查看来源职责{list.length>1?' '+(i+1):''}<ArrowRight size={14}/></a>)}
     <details className="cm-proof">
       <summary><Quote size={14}/>查看依据 · {item.citations.length} 条<ChevronDown size={14}/></summary>
       {item.citations.map(c=><blockquote key={c.ref}><small>{sourceLabels[c.source]} · {time(c.at)} · {c.ref.slice(0,8)}</small>{c.quote}</blockquote>)}
     </details>
     {remove&&<ConfirmRemoval action={remove} view={view} busy={busy} submit={submit} close={()=>confirm(undefined)}/>}
     {scheduling&&<Reminder item={item} view={view} busy={busy} submit={submit} select={select} forms={forms} close={discard}/>}
-    {!editing&&!remove&&!scheduling&&<div className="actions-row cm-actions">
+    {again&&stopped&&<div className="cm-once">
+      <p>重新起草只带入原建议和建议周期。旧资料和授权不会恢复，仍需在主动调查里确认创建。</p>
+      <div className="actions-row">
+        <button className="btn primary" disabled={busy} onClick={()=>void draft(true)}>确认重新起草</button>
+        <button className="btn" disabled={busy} onClick={()=>restart(false)}>取消</button>
+      </div>
+    </div>}
+    {!editing&&!remove&&!scheduling&&!(again&&stopped)&&<div className="actions-row cm-actions">
       {reminderFirst&&reminder}
       {item.remindAt&&<button className="btn" disabled={busy} onClick={cancelReminder}>{scheduled?'取消提醒':'移除时间'}</button>}
-      {!scheduled&&item.kind!=='preference'&&item.status!=='observing'&&<button className={reminderFirst?'btn':'btn primary'} disabled={busy} onClick={draft}>起草职责<ArrowRight size={14}/></button>}
+      {!scheduled&&!item.progress&&item.kind!=='decision'&&item.kind!=='preference'&&item.status!=='observing'&&<button className={reminderFirst?'btn':'btn primary'} disabled={busy} onClick={()=>void draft()}>起草职责<ArrowRight size={14}/></button>}
+      {!scheduled&&stopped&&<button className="btn primary" disabled={busy} onClick={()=>restart(true)}>重新起草</button>}
       {!scheduled&&!saved&&<button className={item.kind==='preference'&&!due?'btn primary':'btn'} disabled={busy} onClick={approve}><BookmarkCheck size={15}/>记住 30 天</button>}
       {!reminderFirst&&reminder}
       {!item.remindAt&&<button className="btn ghost" disabled={busy} onClick={()=>update(item.text,localDate(item.expiresAt))}>编辑</button>}
@@ -278,7 +321,7 @@ function Card({item,busy,submit,onDraft,view,select,forms}:CardProps){
   </article>
 }
 
-export function Companion({actor,sessionRev,onDraft,team}:Props){
+export function Companion({actor,sessionRev,team}:Props){
   const [view,setView]=useState<CompanionView>()
   const [busy,setBusy]=useState(false),[error,fail]=useState(''),[message,notice]=useState('')
   const [tab,setTab]=useState<Tab>(routeTab)
@@ -379,10 +422,11 @@ export function Companion({actor,sessionRev,onDraft,team}:Props){
   }
   if(!view)return <div className="panel no-access">{error?<><p role="alert">{error}</p><button className="btn" onClick={refresh}>重新读取</button></>:'正在核对个人收件箱…'}</div>
   const now=Date.parse(view.asOf)
-  const lists:Record<Tab,MemoryItem[]>={pending:[],scheduled:[],observing:[],saved:[]}
+  const lists:Record<Tab,MemoryItem[]>={pending:[],scheduled:[],started:[],observing:[],saved:[]}
   for(const item of view.items){
     const key=queue(item,now)
     if(key)lists[key].push(item)
+    if(item.progress&&key!=='started')lists.started.push(item)
   }
   const query=search.trim().normalize('NFKC').toLowerCase()
   const filtered=lists[tab].filter(e=>!query||
@@ -397,12 +441,16 @@ export function Companion({actor,sessionRev,onDraft,team}:Props){
     setNote('')
     select(target??'pending')
     notice(target==='observing'?'只看到一次提及，已放入待观察。':target==='scheduled'?'这条建议已有提醒，原有时间保留。':
-      target==='saved'?'这条内容已记住。':added&&added.citations.length>1?'已合并相同主题，可展开查看依据。':'')
+      target==='started'?'这条建议已转入职责，请查看原进度。':target==='saved'?'这条内容已记住。':added&&added.citations.length>1?'已合并相同主题，可展开查看依据。':'')
+  }
+  function onDraft(goal:string,companion:CompanionOrigin){
+    if(owner===workspaceOwner())offerWatch({goal,urls:[],...watchCadence(goal),companion},sessionRev,actor)
   }
   function example(text:string){setNote(text);input.current?.focus()}
   const empty={
     pending:['没有待确认的建议',lists.scheduled.length?'已安排的建议到点会出现在这里。':'写下一句偏好、待办或跟进意向，也可以选择自动整理的范围。'],
     scheduled:['暂无待提醒的建议','在「待确认」里点「稍后提醒」。到点后，原建议会回到待确认。'],
+    started:['还没有从这里创建的职责','选择建议并起草职责。到主动调查中补充资料、确认创建后，可在这里找回进度。'],
     saved:['还没有确认的记忆','点击建议中的「记住 30 天」，也可以在编辑中自选到期时间。'],
     observing:['尚未发现需要观察的主题','同一兴趣被提及两次后，管家会将它移到待确认。'],
   }[tab]
@@ -416,7 +464,8 @@ export function Companion({actor,sessionRev,onDraft,team}:Props){
     <div className="cm-columns">
       <div className="live-stack cm-main">
         <section className="panel cm-intake">
-          <div className="live-line"><h2><Inbox size={19}/>{pending.length?pending.length+' 条建议等你确认':lists.scheduled.length?lists.scheduled.length+' 条提醒已安排':'有什么想让管家记得？'}</h2>
+          <div className="live-line"><h2><Inbox size={19}/>{pending.length?pending.length+' 条建议等你确认':lists.scheduled.length?lists.scheduled.length+' 条提醒已安排':
+            lists.started.length?lists.started.length+' 条建议已建立职责':'有什么想让管家记得？'}</h2>
             {view.quiet&&<span className="cm-owner"><BellOff size={14}/>勿扰中</span>}</div>
           <div className="cm-compose">
             <input ref={input} aria-label="补充本人需求" placeholder={view.items.length?'写下一句待办、关注或偏好':'明天上午九点提醒我核对交期'} value={note} maxLength={240} disabled={busy} onChange={e=>setNote(e.target.value)}
@@ -449,6 +498,10 @@ export function Companion({actor,sessionRev,onDraft,team}:Props){
               {tabs[key]}<b>{lists[key].length}</b></button>)}
           </div>
           {tab==='scheduled'&&due>0&&<button className="text-button cm-due-link" onClick={()=>select('pending')}><AlarmClock size={15}/>{due} 条提醒已到，查看待确认<ArrowRight size={14}/></button>}
+          {tab==='pending'&&lists.started.length>0&&<button className="text-button cm-due-link" onClick={()=>select('started')}>
+            <Clock3 size={15}/>{lists.started.length} 条建议已转入职责，查看进度<ArrowRight size={14}/></button>}
+          {tab==='started'&&lists.started.length>0&&<button className="text-button cm-due-link" disabled={busy} onClick={()=>void refresh()}>
+            <History size={15}/>刷新进度</button>}
           {(lists[tab].length>3||search)&&<div className="cm-search">
             <Search size={16}/><input type="search" aria-label="搜索当前列表" value={search} placeholder="搜索建议、类别或原话" onChange={e=>setSearch(e.target.value)}/>
             {search&&<button className="icon" aria-label="清除搜索" onClick={()=>setSearch('')}><X size={15}/></button>}

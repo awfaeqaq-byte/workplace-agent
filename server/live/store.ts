@@ -8,12 +8,13 @@ import {type Client, type Context, fail, scoped, setScope, tx} from '../store.ts
 import {applyProof,retireProofs,reviseReview,type Captured} from './policy-proof.ts'
 import {bidScope} from './bid.ts'
 import {meetingClaim} from '../../shared/meeting-minutes.ts'
+import {bindWorkFile,pendingWorkFiles,saveGrant,sourceAuthority,workSnapshot,workVersion,type WorkGrant,type WorkSnapshot} from './work-files.ts'
 
 // Live jobs use wall time. They never enter the sales simulator's clock or worker queue.
 // ready_at is the next check for an idle job, the lease deadline for a running job,
 // or NULL for a paused/revoked job. rev fences both user commands and late workers.
 const scopeOf=(s:Context)=>'live-'+s.actor
-export type Claim={tenant:string; scope:string; job:LiveJob; startedAt:number; fileChange?:boolean}
+export type Claim={tenant:string; scope:string; job:LiveJob; startedAt:number; fileChange?:boolean; work?:WorkSnapshot; grant?:WorkGrant}
 export type Outcome={result:LiveRun}|{error:string}|{interrupted:true}
 
 export async function initLiveStore(pool:Pool) {
@@ -24,6 +25,8 @@ export async function initLiveStore(pool:Pool) {
         scope text NOT NULL, ready_at timestamptz, body jsonb NOT NULL
       );
       CREATE INDEX IF NOT EXISTS live_owner ON live_jobs(tenant,scope);
+      ALTER TABLE live_jobs ADD COLUMN IF NOT EXISTS work_binding jsonb;
+      CREATE INDEX IF NOT EXISTS live_grants ON live_jobs(ready_at,id) WHERE work_binding IS NOT NULL;
       CREATE INDEX IF NOT EXISTS live_due ON live_jobs(ready_at) WHERE ready_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS live_files ON live_jobs(id)
         WHERE ready_at IS NOT NULL AND body @> '{"feed":true,"onFileChange":true}';
@@ -113,6 +116,7 @@ async function invalidateReplies(c:Client,id:string){
 // The review worker has already locked the current source and its still-valid
 // replies. Never copy a reply to a run or reschedule a regular check here.
 export async function saveReplyRun(c:Client,job:LiveJob,run:LiveRun,scheduled:Date){
+  if(job.sourceEpoch)run.sourceEpoch=job.sourceEpoch
   run.trace.unshift('收到岗位答复，已复算本岗资料。核查意见仅在有效工单内展示，未联网、未调用模型。')
   if(job.approved!==run.tool?.version)delete job.approved
   rememberRun(job,run)
@@ -151,6 +155,7 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
       }
       await c.query('INSERT INTO live_jobs(id,tenant,scope,ready_at,body) VALUES($1,$2,$3,$4,$5)',
         [job.id,s.tenant,scopeOf(s),now,job])
+      if(job.workFile)await saveGrant(c,job.id,await bindWorkFile(c,s,job.workFile))
       const state=await list(c)
       return cmd.key?{...state,createdId:job.id,replayed:false}:state
     }
@@ -197,9 +202,19 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
         break
       case 'update': {
         const input=cmd.input
+        let changedFile=false
+        if(input.workFile||job.workFile){
+          const before=job.workFile?(await c.query<{work_binding:WorkGrant|null}>('SELECT work_binding FROM live_jobs WHERE id=$1',[job.id])).rows[0].work_binding:null
+          const after=input.workFile?await bindWorkFile(c,s,input.workFile):null
+          // A new version of the same file is comparable. A new file, even
+          // with an identical name, starts a new baseline and keeps history.
+          changedFile=!before||!after||before.bindingId!==after.bindingId
+          if(changedFile)job.sourceEpoch=randomUUID()
+          await saveGrant(c,job.id,after)
+        }
         if(job.bid&&(!input.bid||bidScope(input.bid)!==bidScope(job.bid)))fail(409,'投标核查绑定原项目、标段和主体。其他对象请单独建立职责。')
         const changedResearch=!isDeepStrictEqual(job.research,input.research)||!isDeepStrictEqual(job.policy,input.policy)||!isDeepStrictEqual(job.crm,input.crm)||!isDeepStrictEqual(job.bid,input.bid)
-        const changedSource=changedResearch||!!job.feed!==!!input.feed||!!job.notes!==!!input.notes||JSON.stringify(job.urls)!==JSON.stringify(input.urls)
+        const changedSource=changedResearch||changedFile||!!job.feed!==!!input.feed||!!job.notes!==!!input.notes||JSON.stringify(job.urls)!==JSON.stringify(input.urls)
         if(changedSource||job.goal!==input.goal||job.notes!==input.notes||job.query!==input.query||!!job.onSignal!==!!input.onSignal)
           await invalidateReplies(c,job.id)
         if(changedSource||job.goal!==input.goal||job.notes!==input.notes)retireProofs(job,new Date().toISOString(),'职责、资料或来源已调整，需重新验收。')
@@ -207,7 +222,7 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
           delete job.book.samples
           delete job.book.lastSignal
         }
-        if(changedResearch||job.goal!==input.goal||!!job.onSignal!==!!input.onSignal||job.query!==input.query||!!job.notes!==!!input.notes||!!job.feed!==!!input.feed||
+        if(changedResearch||changedFile||job.goal!==input.goal||!!job.onSignal!==!!input.onSignal||job.query!==input.query||!!job.notes!==!!input.notes||!!job.feed!==!!input.feed||
           JSON.stringify(job.urls)!==JSON.stringify(input.urls))
           delete job.approved
         // The editor submits the whole input. Omission must not leave an
@@ -217,6 +232,8 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
           refreshPending(job)
         }
         Object.assign(job,input)
+        if(!input.workFile)delete job.workFile
+        if(job.bindingLost){delete job.bindingLost;delete job.bindingLostAt;delete job.error}
         if(!input.crm)delete job.crm
         if(!input.policy)delete job.policy
         if(!input.reviewAt)delete job.reviewAt
@@ -235,6 +252,9 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
         job.nextAt=null
         delete job.error
         if(cmd.op==='revoke'){
+          if(job.workFile)await saveGrant(c,job.id,null)
+          delete job.bindingLost
+          delete job.bindingLostAt
           retireProofs(job,new Date().toISOString(),'本职责已撤销。')
           delete job.approved
           delete job.research
@@ -244,6 +264,12 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
         break
       case 'resume':
         if(job.status!=='paused')fail(409,'只能恢复暂停中的任务。')
+        if(job.workFile){
+          const grant=(await c.query<{work_binding:WorkGrant|null}>('SELECT work_binding FROM live_jobs WHERE id=$1',[job.id])).rows[0].work_binding
+          if(!grant||grant.owner.rev!==s.rev||grant.owner.device!==s.device||grant.owner.tenant!==s.tenant||
+              grant.owner.actor!==s.actor||!await workVersion(c,job.workFile,grant))
+            fail(409,'原文件或授权已失效，请编辑职责，重新选择工作文件并确认授权。')
+        }
         queue(job)
         break
       case 'run':
@@ -269,6 +295,48 @@ export async function monitoredFiles(pool:Pool){
   const {rows}=await pool.query<{id:string}>(`SELECT id FROM live_jobs
     WHERE ready_at IS NOT NULL AND body @> '{"feed":true,"onFileChange":true}'`)
   return rows.map(r=>r.id)
+}
+
+async function stopLostSource(c:Client,job:LiveJob){
+  job.status='paused'
+  job.bindingLost=true
+  job.bindingLostAt=new Date().toISOString()
+  job.nextAt=null
+  job.error='工作文件已移除、内容不可用或原授权已失效。请编辑职责并重新选择文件。'
+  delete job.fileCheckAt
+  delete job.approved
+  retireProofs(job,new Date().toISOString(),'文件来源已失效，需重新核对。')
+  await invalidateReplies(c,job.id)
+  await saveGrant(c,job.id,null)
+  await write(c,job)
+}
+type WorkKey={tenant:string;scope:string;work_binding:WorkGrant|null}
+// Unlike an OS file, the workbench file has a stable row identity. Recheck
+// the binding under lock so a late sampler cannot resume a cancelled duty.
+export async function refreshWorkFiles(pool:Pool){
+  let changed=0
+  for(const {id} of await pendingWorkFiles(pool)){
+    const woke=await tx(pool,async c=>{
+      const {rows:[key]}=await c.query<WorkKey>(
+        'SELECT tenant,scope,work_binding FROM live_jobs WHERE id=$1 AND work_binding IS NOT NULL FOR UPDATE SKIP LOCKED',[id])
+      if(!key?.work_binding)return false
+      const grant=key.work_binding
+      const authority=await sourceAuthority(c,key.tenant,key.scope,grant)
+      await setScope(c,key.tenant,key.scope)
+      const job=await lockJob(c,id)
+      if(!job?.workFile||job.status==='revoked')return false
+      const version=authority&&await workVersion(c,job.workFile,grant)
+      if(!version){await stopLostSource(c,job);return true}
+      if(version===grant.seen||!job.onFileChange||job.fileCheckAt||!['active','failed'].includes(job.status))return false
+      const cooldown=job.lastFileCheckAt?Date.parse(job.lastFileCheckAt)+10_000:0
+      job.fileCheckAt=new Date(Math.max(Date.now(),cooldown)).toISOString()
+      if(!job.nextAt||job.fileCheckAt<job.nextAt)job.nextAt=job.fileCheckAt
+      await write(c,job)
+      return true
+    })
+    if(woke)changed++
+  }
+  return changed
 }
 
 // A changed file stamp is only a hint. Resolve the owner, lock the visible row,
@@ -303,26 +371,35 @@ export async function wakeForFile(pool:Pool,id:string,now=Date.now(),firstSeenCh
 // A slow investigation holds no connection or row lock while it reads its sources.
 export async function claimLive(pool:Pool,leaseMs:number):Promise<Claim|null>{
   return tx(pool,async c=>{
-    const {rows:[key]}=await c.query<{id:string;tenant:string;scope:string}>(`
-      SELECT id,tenant,scope FROM live_jobs WHERE ready_at<=clock_timestamp()
+    const {rows:[key]}=await c.query<WorkKey&{id:string}>(`
+      SELECT id,tenant,scope,work_binding FROM live_jobs WHERE ready_at<=clock_timestamp()
       ORDER BY ready_at,id FOR UPDATE SKIP LOCKED LIMIT 1`)
     if(!key)return null
+    const grant=key.work_binding
+    const granted=grant&&await sourceAuthority(c,key.tenant,key.scope,grant)
     await setScope(c,key.tenant,key.scope)
     const job=await lockJob(c,key.id)
     if(!job||job.status==='paused'||job.status==='revoked')return null
+    const work=job.workFile&&granted&&grant?await workSnapshot(c,job.workFile,grant):undefined
+    if(job.workFile&&!work){await stopLostSource(c,job);return null}
+    if(grant&&work&&grant.seen!==work.version){
+      grant.seen=work.version
+      await saveGrant(c,job.id,grant)
+    }
     job.status='running'
     job.nextAt=null
     const startedAt=Date.now()
     const fileChange=!!job.fileCheckAt
     delete job.fileCheckAt
-    if(job.onFileChange&&job.feed)job.lastFileCheckAt=new Date(startedAt).toISOString()
+    if(job.onFileChange&&(job.feed||work))job.lastFileCheckAt=new Date(startedAt).toISOString()
     await write(c,job,new Date(startedAt+leaseMs).toISOString())
-    return {tenant:key.tenant,scope:key.scope,job,startedAt,fileChange}
+    return {tenant:key.tenant,scope:key.scope,job,startedAt,fileChange,...work&&grant?{work,grant}:{}}
   })
 }
 
 export async function renewLive(pool:Pool,claim:Claim,leaseMs:number):Promise<boolean>{
   return tx(pool,async c=>{
+    if(claim.grant&&!await sourceAuthority(c,claim.tenant,claim.scope,claim.grant))return false
     await setScope(c,claim.tenant,claim.scope)
     const ack=await c.query(`UPDATE live_jobs SET ready_at=clock_timestamp()+$1::int*interval '1 millisecond'
       WHERE id=$2 AND body->>'rev'=$3 AND body->>'status'='running' AND ready_at>clock_timestamp()`,
@@ -333,18 +410,36 @@ export async function renewLive(pool:Pool,claim:Claim,leaseMs:number):Promise<bo
 
 export async function finishLive(pool:Pool,claim:Claim,outcome:Outcome):Promise<boolean>{
   return tx(pool,async c=>{
+    const granted=claim.grant&&await sourceAuthority(c,claim.tenant,claim.scope,claim.grant)
     await setScope(c,claim.tenant,claim.scope)
     const {rows:[current]}=await c.query<{body:LiveJob}>(`
       SELECT body FROM live_jobs WHERE id=$1 AND ready_at>clock_timestamp() FOR UPDATE`,[claim.job.id])
     const job=current?.body
     if(!job||job.status!=='running'||job.rev!==claim.job.rev)return false
+    if(job.workFile){
+      const latest=granted&&claim.grant&&await workVersion(c,job.workFile,claim.grant)
+      if(!latest||!claim.work){await stopLostSource(c,job);return false}
+      if(latest!==claim.work.version){
+        // A new version won the race. Never file or alert on a stale report.
+        const now=Date.now()
+        const at=job.onFileChange?Math.max(now,claim.startedAt+10000):now+job.everyMinutes*60_000
+        job.status=job.onFileChange?'queued':'failed'
+        job.nextAt=new Date(watchDeadline(job,at)).toISOString()
+        if(job.onFileChange)job.fileCheckAt=job.nextAt
+        else job.error='核对期间文件有更新，本轮未保留。可立即复查最新版本。'
+        await write(c,job)
+        return false
+      }
+      if('result' in outcome)outcome.result.workVersion=latest
+    }
     if('interrupted' in outcome){
       queue(job)
     }else{
       const bridgePending=await finishBridgeEvents(c,job,'result' in outcome?outcome.result:undefined)
       if('result' in outcome){
         const run=outcome.result
-        if(claim.fileChange)run.trace.unshift('发现专属 CSV 文件变更，已合并重复事件并提前复查。')
+        if(job.sourceEpoch)run.sourceEpoch=job.sourceEpoch
+        if(claim.fileChange)run.trace.unshift(job.workFile?'工作文件有更新，已合并变更并提前复查。':'发现专属 CSV 文件变更，已合并重复事件并提前复查。')
         if(job.approved!==run.tool?.version)delete job.approved
         rememberRun(job,run)
         job.runs=[run,...job.runs.slice(0,9)]
@@ -373,8 +468,10 @@ export async function finishLive(pool:Pool,claim:Claim,outcome:Outcome):Promise<
 // The other screens need change stamps only, never full evidence.
 export const liveBadges=(pool:Pool,s:Context)=>scoped(pool,s,scopeOf(s),async c=>{
   const result=await c.query<{id:string;at:string}>(`
-    SELECT id, coalesce(body #>> '{pendingDue,at}',body #>> '{runs,0,attention,at}') AS at FROM live_jobs
+    SELECT id, CASE WHEN body->>'status'='paused' THEN coalesce(body->>'bindingLostAt',body->>'createdAt')
+      ELSE coalesce(body #>> '{pendingDue,at}',body #>> '{runs,0,attention,at}') END AS at FROM live_jobs
     WHERE (body->>'status' IN ('active','running','queued','failed') AND body #>> '{pendingDue,at}' IS NOT NULL)
+       OR (body->>'status'='paused' AND body->>'bindingLost'='true')
        OR (body->>'status' IN ('active','running','queued') AND body #>> '{runs,0,attention,at}' IS NOT NULL)`)
   return result.rows
 })

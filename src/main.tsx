@@ -438,7 +438,7 @@ function App(){
           real?(!session?<Loading/>:<Suspense fallback={<Loading/>}>
             {page==='today'?<Today rev={session.rev} actor={actor} team={session.team||undefined}/>:page==='studio'?<Studio actor={actor} sessionRev={session.rev}/>:page==='team'?<Team team={session.team} actor={actor} sessionRev={session.rev}/>:
              page==='bridge'?<Bridge sessionRev={session.rev} actor={actor}/>:
-             page==='companion'?<Companion team={!!session.team} sessionRev={session.rev} actor={actor} onDraft={onDraft}/>:
+             page==='companion'?<Companion team={!!session.team} sessionRev={session.rev} actor={actor}/>:
              page==='meeting-desk'?<MeetingDesk actor={actor} sessionRev={session.rev} onDraft={onDraft}/>:
              page==='handoff'?<Handoff actor={actor} sessionRev={session.rev} onDraft={onDraft}/>:
              page==='live'?<Live sessionRev={session.rev} actor={actor}/>:<LiveDesk sessionRev={session.rev} actor={actor}/>}

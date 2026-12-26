@@ -1,5 +1,5 @@
 import type {Actor} from '../shared/flows.ts'
-import {isDirectWatch} from '../shared/companion.ts'
+import {isDirectWatch,watchCadence,type CompanionOrigin} from '../shared/companion.ts'
 import {pendingDraft} from './workspace-intent.ts'
 
 // User-authored text only. A candidate cannot start work, contact the web,
@@ -9,10 +9,9 @@ export function watchDraft(text:string){
   const urls=[...new Set(goal.match(/https?:\/\/[^\s，。；、！？<>“”"'）]+/gi)||[])]
   if(goal.length<2||goal.length>300||!isDirectWatch(urls.reduce((s,u)=>s.replaceAll(u,'网页'),goal)))return
   if(urls.length>4||urls.some(u=>!URL.canParse(u)||!!new URL(u).username||!!new URL(u).password))return
-  const minutes=goal.includes('每周')?10080:goal.includes('每天')?1440:60
-  return {goal,urls,minutes}
+  return {goal,urls,...watchCadence(urls.reduce((s,u)=>s.replaceAll(u,'网页'),goal))}
 }
-export type WatchDraft=NonNullable<ReturnType<typeof watchDraft>>&{notes?:string;reviewAt?:string}
+export type WatchDraft=NonNullable<ReturnType<typeof watchDraft>>&{notes?:string;reviewAt?:string;companion?:CompanionOrigin}
 export const watchEntry=pendingDraft<{rev:number;actor:Actor;draft:WatchDraft}>()
 export function offerWatch(draft:WatchDraft,rev:number,actor:Actor){
   watchEntry.offer({draft,rev,actor})

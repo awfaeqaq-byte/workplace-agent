@@ -40,7 +40,7 @@
 }
 .cm-once .actions-row{margin-top:10px}
 .cm-page .cm-queue{padding:0}
-.cm-tabs{gap:clamp(13px,2.6vw,32px);border-bottom:1px solid var(--rule);padding:0 var(--cm-pad)}
+.cm-tabs{gap:clamp(6px,1.4vw,22px);border-bottom:1px solid var(--rule);padding:0 var(--cm-pad);flex-wrap:wrap}
 .cm-tabs button{font-size:14px;font-weight:550;padding:16px 0 13px;border-bottom:2px solid transparent;color:var(--cm-secondary);white-space:nowrap}
 .cm-tabs button[aria-pressed=true]{border-color:var(--cm-accent);color:var(--cm-accent)}
 .cm-tabs button:hover{color:var(--cm-accent)}
@@ -65,6 +65,11 @@
 .cm-item h3,.cm-empty h3{font-size:16px;line-height:1.55;color:var(--ink);text-wrap:pretty}
 .cm-content{display:grid;gap:4px}
 .cm-content h3{white-space:pre-wrap;overflow-wrap:anywhere}
+.cm-progress{background:var(--cm-bg);padding:12px 15px;border-radius:10px;display:grid;gap:4px;color:var(--cm-secondary)}
+.cm-progress strong{display:flex;align-items:center;gap:6px;color:var(--cm-accent);font-size:14px}
+.cm-progress p{font-size:13px;line-height:1.6;font-variant-numeric:tabular-nums;margin:0}
+.cm-progress small{padding-top:5px}
+.cm-progress .live-line{flex-wrap:wrap;gap:6px}
 .cm-page .cm-actions{gap:6px}
 .cm-page .cm-actions .btn{padding:7px 11px}
 .cm-page .cm-actions .ghost{padding-inline:8px;color:var(--cm-secondary)}
@@ -142,6 +147,13 @@
   .cm-tabs{padding-inline:8px;gap:2px}
   .cm-tabs button{font-size:12px;gap:3px}
   .cm-samples small{display:none}
+}
+@media(max-width:465px){
+  .cm-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:0 8px;gap:2px}
+  .cm-tabs button{flex-direction:column-reverse;align-items:center;gap:4px;font-size:12px;padding:10px 0}
+  .cm-progress{padding:10px 12px}
+  .cm-item:has(.cm-progress) .cm-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cm-item:has(.cm-progress) .cm-actions:has(> :last-child:nth-child(odd)) > .primary:first-child{grid-column:1/-1}
 }
 @media(prefers-reduced-motion:reduce){.cm-toggle input,.cm-toggle input::after,.cm-page summary svg:last-child{transition:none}}
 @media(forced-colors:active){.cm-toggle input{appearance:auto}.cm-toggle input::after{display:none}}

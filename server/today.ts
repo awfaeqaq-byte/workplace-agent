@@ -20,15 +20,22 @@ export async function today(pool:Pool,s:Context):Promise<Snapshot>{
     const {metrics,counts,focus,next,history,waiting,running}=view
     const entries=await c.query<{
       id:string;title:string;status:string;checked:string|null;next:string|null;due:string|null;flag:string|null;cases:Mission[]
-      checks:number;silent:number;changed:boolean;created:string
+      checks:number;silent:number;changed:boolean;created:string;lost:string|null
     }>(`SELECT id,body->>'goal' title,body->>'status' status,body#>>'{runs,0,at}' checked,body->>'nextAt' next,
       body#>>'{pendingDue,at}' due,body#>>'{runs,0,attention,at}' flag,body#>'{book,cases}' cases,
       coalesce((body#>>'{book,checks}')::int,0) checks,coalesce((body#>>'{book,silent}')::int,0) silent,
-      coalesce(jsonb_array_length(body#>'{runs,0,changes}'),0)>0 changed, body->>'createdAt' created
-      FROM live_jobs WHERE body->>'status' NOT IN ('paused','revoked')`)
+      coalesce(jsonb_array_length(body#>'{runs,0,changes}'),0)>0 changed, body->>'createdAt' created,
+      body->>'bindingLostAt' lost
+      FROM live_jobs WHERE body->>'status' NOT IN ('paused','revoked')
+        OR (body->>'status'='paused' AND body->>'bindingLost'='true')`)
     const last=(a:{at:string},b:{at:string})=>Date.parse(b.at)-Date.parse(a.at)
     for(const r of entries.rows){
       const href='#/live?job='+r.id
+      if(r.status==='paused'){
+        focus.push({id:r.id,area:'live',title:r.title,href,at:r.lost??r.created,level:'verify',
+          reason:'文件或授权失效，已暂停。请重新选择工作文件并确认。'})
+        continue
+      }
       metrics.checks+=r.checks;metrics.silent+=r.silent;metrics.live++
       const busy=r.status==='running'||r.status==='queued'
       const cases=r.cases??[]

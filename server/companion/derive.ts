@@ -9,7 +9,7 @@ export const iso=(n:number)=>new Date(n).toISOString()
 export const digest=(s:string)=>createHash('sha256').update(s).digest('hex')
 export const normal=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[\p{P}\s]/gu,'')
 export type Suggestion={kind:MemoryKind;text:string;citation:Citation;weak?:boolean}
-export type Card=MemoryItem&{fingerprint:string}
+export type Card=MemoryItem&{fingerprint:string;registration?:string;previousRegistration?:string;generation?:number}
 export type Notebook={
   settings:CompanionSettings;entries:Card[];ignored:{key:string;until:string}[]
   lastAt?:string;nextAt?:string;fromDecision?:string;fromChat?:string;version?:string
@@ -131,6 +131,7 @@ export function collect(book:Notebook,hint:Suggestion|undefined,now:number){
   }
   if(book.entries.length>=100)return
   const card:Card={id:randomUUID(),kind,text,fingerprint,citations:[citation],
+    ...(kind!=='preference'&&kind!=='decision'?{registration:randomUUID()}:{}),
     status:hint.weak?'observing':'pending',createdAt:iso(now),expiresAt:iso(now+3*day)}
   book.entries.unshift(card)
   return card

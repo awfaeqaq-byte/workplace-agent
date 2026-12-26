@@ -6,6 +6,13 @@
 
 | 关注点 | 正式回归 | 关键断言 |
 |---|---|---|
+| 入口和复查记录 | [意图分流](../test/workbench-routing.mjs)、[历史定位](../test/review-feed-browser.mjs) | 先展示操作范围，跳转保持草稿，只在原岗位定位到当轮结果 |
+| 文件持续跟进 | [工作文件](../test/live-work-files.test.ts)、[完整操作](../test/live-work-source-browser.mjs) | 同一份文件更新才延续基线。授权或文件失效时暂停。复查中途换版会丢弃旧结果 |
+| 建议登记与回执 | [收件箱](../test/companion-duty-browser.mjs) | 双标签并发创建一次，重访直接定位原职责。同名建议不能互相代替 |
+| 本机网页 | [同批对照](../test/local-web-comparison.test.ts)、[真实界面](../test/local-web-review.mjs) | 只并排展示两段已读正文或视频简介，禁止把推荐栏当作简介 |
+| 听会中离开 | [页面切换](../test/meeting-leave-browser.mjs)、[实时音轨](../test/meeting-leave-livekit.mjs) | 离开时能取消，确认退出后停止收音，迟到的旧回执不会重开音轨 |
+| 会后跟进 | [历史迁移](../test/meeting-minutes-migration.mjs)、[跟进回查](../test/meeting-minutes-followup.mjs) | 核对原话和职责，重复提交不重复创建 |
+| 本机服务 | [连接与超时](../test/service-http.mjs)、[启动和停机](../test/service-check.mjs) | 遇到端口过渡期断开可重试。拒绝重定向和错误实例，不向其他进程发送控制请求 |
 | 首页与会话 | [多屏工作台](../test/workbench-browser.mjs)、[请求守卫](../test/workspace-stamp.test.ts) | 14 档宽度、退出弹层焦点、当前岗位投影、同名同版本重建会话后拒绝旧提交 |
 | 提交与结果 | [工具识别](../test/overview.test.ts)、[两批结果](../test/result-comparison.test.ts) | 同版重复不推荐、权限隔离、前次结果按需读取、同名组比较、缺失值不补零。保存工具不清除原试算对比 |
 | 未完成的编辑 | [岗位答复](../test/team-handoff-browser.mjs)、[工作文件](../test/workspace-ui.mjs) | 短暂断线后仅恢复同一版草稿，重新受理清空旧意见。文件被另一窗口更新后可回看草稿，不覆盖新版 |

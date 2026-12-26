@@ -40,12 +40,18 @@ export function feedSampler(ids:()=>Promise<string[]>,wake:(id:string,since?:num
     if(failed)throw Error('文件状态检查失败。')
   }
 }
-export function watchFeedChanges(ids:()=>Promise<string[]>,wake:(id:string,since?:number)=>Promise<void>){
+// These two sources have different failure modes. A failure must not starve
+// the other source, or let another poll overlap its still-running work.
+export async function sampleFileSources(os:()=>Promise<void>,work?:()=>Promise<void>){
+  const outcomes=await Promise.allSettled([os,work].map(run=>Promise.resolve().then(()=>run?.())))
+  if(outcomes.some(item=>item.status==='rejected'))throw Error('文件状态检查失败。')
+}
+export function watchFeedChanges(ids:()=>Promise<string[]>,wake:(id:string,since?:number)=>Promise<void>,work?:()=>Promise<void>){
   const sample=feedSampler(ids,wake)
   let ongoing:Promise<void>|undefined,warning=false
   function poll(){
     if(ongoing)return
-    ongoing=sample().then(()=>{warning=false}).catch(()=>{
+    ongoing=sampleFileSources(sample,work).then(()=>{warning=false}).catch(()=>{
       if(!warning)console.warn('[live] 文件状态检查暂不可用，仍按常规周期复查。')
       warning=true
     }).finally(()=>{ongoing=undefined})

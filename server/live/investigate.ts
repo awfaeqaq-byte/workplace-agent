@@ -151,7 +151,7 @@ async function focus(job:LiveJob,report:LiveRun,signal:AbortSignal){
 // A reply permits no additional network or model use. Mixed and specialised
 // jobs keep their own schedule and can be checked against saved evidence only.
 export function localReplySource(job:LiveJob){
-  return !!(job.notes||job.feed)&&!job.query&&!job.urls.length&&!job.research&&!job.policy&&!job.crm&&!job.bid
+  return !!(job.notes||job.feed||job.workFile)&&!job.query&&!job.urls.length&&!job.research&&!job.policy&&!job.crm&&!job.bid
 }
 export async function recheckLocalSource(job:LiveJob,signal:AbortSignal){
   if(!localReplySource(job))throw Error('此职责只能使用既有依据核对答复。')
@@ -161,6 +161,8 @@ export async function investigateLive(job:LiveJob,signal:AbortSignal,transport?:
   return investigate(job,signal,false,transport)
 }
 async function investigate(job:LiveJob,signal:AbortSignal,localOnly:boolean,transport?:Network):Promise<LiveRun>{
+  if(job.sourceEpoch)job={...job,runs:job.runs.filter(r=>r.sourceEpoch===job.sourceEpoch)}
+  if(job.workFile&&!job.notes)throw Error('未能核实工作文件版本，请重新选择并授权。')
   if(job.bid)return investigateBid(job,signal)
   if(job.crm)return investigateCrm(job,signal,transport)
   if(job.policy)return investigatePolicy(job,signal,transport)
@@ -172,7 +174,7 @@ async function investigate(job:LiveJob,signal:AbortSignal,localOnly:boolean,tran
     await collectSources({goal:job.goal,query:job.onSignal?'':job.query,urls:job.urls},signal,transport)
   signal.throwIfAborted()
   if(local.trim()){
-    evidence.unshift({title:job.feed?'持续读取的本机文件':'本机资料',url:'',excerpt:local,digest:digest(local),at})
+    evidence.unshift({title:job.feed?'持续读取的本机文件':job.workFile?'工作区文件 · '+job.workFile.name:'本机资料',url:'',excerpt:local,digest:digest(local),at})
     trace.unshift(job.feed?'重新读取本机专属 CSV，未发送到站外。':'读取当前身份的本机资料，未作为公开检索词。')
   }
   const report:LiveRun={goal:job.goal,at,summary:'',findings:[],next:[],changes:[],evidence,metrics:[],warnings,trace,reused:false}

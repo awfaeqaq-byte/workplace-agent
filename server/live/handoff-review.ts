@@ -6,11 +6,12 @@ import type {LiveJob,LiveRun} from '../../shared/live.ts'
 import {setScope,tx,type Client} from '../store.ts'
 import {localReplySource,recheckLocalSource} from './investigate.ts'
 import {saveReplyRun} from './store.ts'
+import {saveGrant,sourceAuthority,workSnapshot,workVersion,type WorkGrant,type WorkSnapshot} from './work-files.ts'
 
 type Key={tenant:string;scope:string;id:string}
 type Participant=Pick<Ticket,'sender'|'recipient'>
 type Pending=Participant&{id:string;updated:Date}
-type Batch=Key&{job:LiveJob;token:string;mode:'local'|'snapshot'|'merged'}
+type Batch=Key&{job:LiveJob;token:string;mode:'local'|'snapshot'|'merged';grant?:WorkGrant;work?:WorkSnapshot}
 type Reply=Participant&Pick<Ticket,'id'|'rev'|'question'|'excerpt'|'reply'>
 
 // Rules select a verification question, not an action. Return a bounded code
@@ -86,21 +87,24 @@ const free=`NOT EXISTS (SELECT 1 FROM live_handoffs b WHERE b.job=j.id AND b.ten
   AND b.review_until>clock_timestamp() AND b.status='answered' AND b.expires>clock_timestamp())`
 
 async function claim(c:Client):Promise<Batch|undefined>{
-  const {rows:[key]}=await c.query<Key>(`SELECT j.id,j.tenant,j.scope FROM live_handoffs h JOIN live_jobs j
+  const {rows:[key]}=await c.query<Key&{rev:string;bound:boolean;grant:WorkGrant|null}>(`
+    SELECT j.id,j.tenant,j.scope,j.body->>'rev' rev,j.body ? 'workFile' bound,j.work_binding AS grant
+    FROM live_handoffs h JOIN live_jobs j
     ON h.job=j.id AND h.tenant=j.tenant AND 'live-'||h.sender=j.scope
     WHERE ${due} AND ${free} AND j.ready_at>clock_timestamp() AND j.body->>'status' IN ('active','failed')
     ORDER BY h.updated,h.id LIMIT 1`)
   if(!key)return
+  const grant=key.bound&&key.grant&&await sourceAuthority(c,key.tenant,key.scope,key.grant)?key.grant:undefined
   const roles=await authorize(c,key)
   // Lock source before ticket, the same order as scope edits and revocation.
   const locked=await c.query(`SELECT id FROM live_jobs WHERE id=$1
-    AND ready_at>clock_timestamp() AND body->>'status' IN ('active','failed') FOR UPDATE SKIP LOCKED`,[key.id])
+    AND ready_at>clock_timestamp() AND body->>'status' IN ('active','failed') AND body->>'rev'=$2 FOR UPDATE SKIP LOCKED`,[key.id,key.rev])
   if(!locked.rowCount)return
   const {rows}=await c.query<Pending>(`SELECT h.id,h.sender,h.recipient,h.updated
     FROM live_handoffs h JOIN live_jobs j ON h.job=j.id AND h.tenant=j.tenant AND 'live-'||h.sender=j.scope
     WHERE h.job=$1 AND ${due} AND ${free} ORDER BY h.updated,h.id LIMIT 64 FOR UPDATE OF h`,[key.id])
   const valid=roles()
-  const active=rows.filter(t=>valid.includes(t.sender)&&valid.includes(t.recipient))
+  const active=rows.filter(t=>(!key.bound||!!grant)&&valid.includes(t.sender)&&valid.includes(t.recipient))
   if(active.length!==rows.length)await c.query(`UPDATE live_handoffs SET review='{"state":"blocked"}',
     review_token=NULL,review_until=NULL WHERE id=ANY($1::uuid[])`,[rows.filter(r=>!active.includes(r)).map(r=>r.id)])
   if(!active.length)return
@@ -109,12 +113,16 @@ async function claim(c:Client):Promise<Batch|undefined>{
     review_until=clock_timestamp()+interval '30 seconds' WHERE id=ANY($2::uuid[])`,[token,active.map(t=>t.id)])
   const {rows:[{body:job}]}=await c.query<{body:LiveJob}>('SELECT body FROM live_jobs WHERE id=$1',[key.id])
   // A scheduled/manual run started after every reply can serve both purposes.
+  const local=localReplySource(job)
+  const work=local&&job.workFile&&grant?await workSnapshot(c,job.workFile,grant):undefined
   const checked=job.status==='active'&&Date.parse(job.runs[0]?.at)>active.at(-1)!.updated.getTime()
-  return {...key,job,token,mode:checked?'merged':localReplySource(job)?'local':'snapshot'}
+    &&(!job.workFile||!!work&&job.runs[0].workVersion===work.version)
+  return {...key,job,token,grant,work,mode:checked?'merged':local?'local':'snapshot'}
 }
 
 async function finish(c:Client,batch:Batch,run:LiveRun|undefined,signal:AbortSignal){
   const {id,token,mode}=batch
+  const granted=batch.grant&&await sourceAuthority(c,batch.tenant,batch.scope,batch.grant)
   const roles=await authorize(c,batch)
   const {rows:[current]}=await c.query<{body:LiveJob;idle:boolean;scheduled:Date}>(`SELECT body,ready_at>clock_timestamp() AS idle,ready_at AS scheduled
     FROM live_jobs WHERE id=$1 FOR UPDATE`,[id])
@@ -125,6 +133,16 @@ async function finish(c:Client,batch:Batch,run:LiveRun|undefined,signal:AbortSig
     await c.query(`UPDATE live_handoffs SET review='{"state":"pending"}',review_token=NULL,review_until=NULL
       WHERE job=$1 AND review_token=$2 AND status='answered'`,[id,token])
     return
+  }
+  if(job.workFile){
+    const latest=granted&&batch.grant&&await workVersion(c,job.workFile,batch.grant)
+    const checked=mode==='local'?batch.work?.version:job.runs[0]?.workVersion
+    if(!latest||checked!==latest){
+      await c.query(`UPDATE live_handoffs SET review=$3,review_token=NULL,review_until=NULL
+        WHERE job=$1 AND review_token=$2 AND status='answered'`,[id,token,{state:latest?'stale':'blocked'}])
+      return
+    }
+    if(run)run.workVersion=latest
   }
   // Drop a lapsed grant before selecting the reply body. A device can
   // disappear while a CSV is being read without locking the whole team.
@@ -154,7 +172,10 @@ async function finish(c:Client,batch:Batch,run:LiveRun|undefined,signal:AbortSig
         AND review_until>clock_timestamp() AND expires>clock_timestamp()`,[review,t.id,t.rev,token])
     if(saved.rowCount&&review.state==='done')applied=true
   }
-  if(applied&&run)await saveReplyRun(c,job,run,current.scheduled)
+  if(applied&&run){
+    if(run.workVersion&&batch.grant)await saveGrant(c,id,{...batch.grant,seen:run.workVersion})
+    await saveReplyRun(c,job,run,current.scheduled)
+  }
 }
 
 export async function reviewNextHandoff(pool:Pool,signal:AbortSignal,recheck=recheckLocalSource){
@@ -164,8 +185,9 @@ export async function reviewNextHandoff(pool:Pool,signal:AbortSignal,recheck=rec
   // No row lock or connection during source access. No response text in the
   // input to a tool, model, file path, browser, public query, run or notebook.
   let run:LiveRun|undefined
-  if(batch.mode==='local'&&!signal.aborted){
-    try{run=await recheck(batch.job,AbortSignal.any([signal,AbortSignal.timeout(15_000)]))}
+  if(batch.mode==='local'&&!signal.aborted&&(!batch.job.workFile||batch.work)){
+    const input=batch.work?{...batch.job,notes:batch.work.text}:batch.job
+    try{run=await recheck(input,AbortSignal.any([signal,AbortSignal.timeout(15_000)]))}
     catch{/* Record only the fact of failure. Never persist the exception. */}
   }
   await tx(pool,c=>finish(c,batch,run,signal))

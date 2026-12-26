@@ -4,7 +4,7 @@ import {z} from 'zod'
 import type {CompanionCommand} from '../../shared/companion.ts'
 import {fail,type Context} from '../store.ts'
 import {readThread} from '../chat/history.ts'
-import {badge,command,tickCompanion} from './store.ts'
+import {badge,checkCompanionDraft,command,tickCompanion} from './store.ts'
 
 const rev=z.number().int().min(0)
 const hhmm=z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
@@ -20,7 +20,7 @@ const schema=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('remind'),rev,id:z.uuid(),remindAt:z.iso.datetime(),expiresAt:z.iso.datetime()}),
   z.strictObject({op:z.literal('unschedule'),rev,id:z.uuid()}),
   z.strictObject({op:z.enum(['withdraw','forget']),rev,id:z.uuid(),history}),
-  z.strictObject({op:z.literal('draft'),rev,id:z.uuid()}),
+  z.strictObject({op:z.literal('draft'),rev,id:z.uuid(),restart:z.literal(true).optional()}),
   z.strictObject({op:z.enum(['save','edit']),rev,id:z.uuid(),text,expiresAt:z.iso.datetime()}),
 ])
 
@@ -32,6 +32,11 @@ export async function registerCompanion(app:FastifyInstance,pool:Pool,auth:(req:
   }
   app.get('/v1/companion',async req=>command(pool,await owner(req)))
   app.get('/v1/companion/badge',async req=>badge(pool,await owner(req)))
+  app.post('/v1/companion/draft',async req=>{
+    const s=await owner(req)
+    const input=z.strictObject({id:z.uuid(),version:rev.positive(),goal:z.string().trim().min(2).max(300)}).parse(req.body)
+    return checkCompanionDraft(pool,s,input,input.goal)
+  })
   app.post('/v1/companion',async req=>{
     const s=await owner(req)
     const cmd:CompanionCommand=schema.parse(req.body)

@@ -9,12 +9,12 @@ import {snapshot,pinOf} from './store.ts'
 export {rememberTurn as recordCompanionTurn} from './store.ts'
 
 export async function companionPin(c:Client,s:Context):Promise<string>{
-  return pinOf(s,(await snapshot(c,s,Date.now())).book)
+  return pinOf(s,(await snapshot(c,s,Date.now(),false,'memory')).book)
 }
 
 export async function companionContext(pool:Pool,s:Context,text:string):Promise<{pin:string;prompt:string;refs:Ref[]}>{
   return scoped(pool,s,'companion-'+s.actor,async c=>{
-    const {book}=await snapshot(c,s,Date.now())
+    const {book}=await snapshot(c,s,Date.now(),false,'memory')
     const selected=relevant(book,text)
     if(!selected.length)return {pin:'',prompt:'',refs:[]}
     const refs=selected.map(item=>({id:'personal-'+item.id,title:'本人确认 · '+memoryKinds[item.kind],quote:item.text}))

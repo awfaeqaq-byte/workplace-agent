@@ -5,7 +5,7 @@ import type {LiveCommand} from '../../shared/live.ts'
 import {type Context,fail} from '../store.ts'
 import {home,readOnlyAddress} from '../agent/network.ts'
 import {sensitive} from '../chat/content.ts'
-import {applyLive,initLiveStore,liveBadges,readLive,wakeForFile,monitoredFiles} from './store.ts'
+import {applyLive,initLiveStore,liveBadges,readLive,wakeForFile,monitoredFiles,refreshWorkFiles} from './store.ts'
 import {startLiveRuntime} from './runtime.ts'
 import {registerHandoff} from './handoff.ts'
 import {reviewNextHandoff} from './handoff-review.ts'
@@ -15,10 +15,13 @@ import {crmThemes} from '../../shared/research-crm.ts'
 import {proofSchema,readProofPage,type Captured} from './policy-proof.ts'
 import {bidSchema,bidScope} from './bid.ts'
 import {investigateLive} from './investigate.ts'
+import {WorkFiles} from '../agent/files.ts'
+import {textFile} from '../../shared/workspace.ts'
 
 const safe=(max:number,min=0)=>z.string().trim().min(min).max(max).refine(t=>!sensitive(t))
 const input=z.strictObject({
   goal:safe(300,2), notes:safe(30_000), query:safe(100),
+  workFile:z.strictObject({name:safe(140,1).refine(name=>textFile.test(name)),version:z.uuid(),confirmed:z.literal(true)}).optional(),
   research:researchSchema.optional(),
   bid:bidSchema.optional(),
   crm:z.strictObject({confirmed:z.literal(true),complete:z.boolean(),source:safe(80,2),publications:safe(12_000)}).optional(),
@@ -53,28 +56,30 @@ export function parseLive(raw:unknown):LiveCommand{
   const cmd=parsed.data
   if('input' in cmd){
     const data=cmd.input
+    if(data.workFile&&(data.feed||data.notes))fail(422,'工作区文件、专属 CSV 和粘贴的资料只能选择一种。')
+    const local=!!(data.workFile||data.feed||data.notes)
     if(data.bid){
       if(data.crm||data.policy||data.query||data.urls.length||data.onSignal||data.research)
         fail(422,'投标结果核验仅使用本机档案，不传出目标、项目或主体资料。')
-      if(!data.notes&&!data.feed)fail(422,'请先导入公告档案，或指定持续读取的本机文件。')
+      if(!local)fail(422,'请先导入公告档案，或指定持续读取的本机文件。')
       try{bidScope(data.bid)}catch(e){fail(422,e instanceof Error?e.message:'请核对投标回执。')}
     }
     if(data.crm){
-      if(!data.notes&&!data.feed)fail(422,'请导入本岗位获准查阅的 CRM 询盘明细。')
+      if(!local)fail(422,'请导入本岗位获准查阅的 CRM 询盘明细。')
       if(data.policy||data.query||data.urls.length||data.onSignal)fail(422,'询盘核查只能使用本地资料和单独授权的行业词。')
       if(data.research&&(data.research.topic!=='public'||!crmThemes.some(t=>t===data.research?.subject)||data.research.domains.length))
         fail(422,'请选择公开行业词，不能将客户、项目或自定网址用于询盘检索。')
     }
     if(data.policy){
-      if(!data.notes&&!data.feed)fail(422,'请提供本部门制度文本或获准的本机制度文件。')
+      if(!local)fail(422,'请提供本部门制度文本或获准的本机制度文件。')
       if(data.policy.text?data.urls.length!==0:data.urls.length!==1)fail(422,'请粘贴一份政策原文，或只指定一个公开原文地址。')
       if(data.query||data.onSignal||data.research&&data.research.topic!=='public')
         fail(422,'政策比对只使用指定原文，查找反证可另行授权自定公开主题。')
     }
-    if(data.onSignal&&(!data.query||!(data.notes||data.feed||data.urls.length)))fail(422,'按需搜索需要填写公开搜索词，同时指定一份可独立检查的资料。')
-    if(data.onFileChange&&!data.feed)fail(422,'提前复查需要明确选择持续读取本机文件。')
+    if(data.onSignal&&(!data.query||!(local||data.urls.length)))fail(422,'按需搜索需要填写公开搜索词，同时指定一份可独立检查的资料。')
+    if(data.onFileChange&&!data.feed&&!data.workFile)fail(422,'提前复查需要明确选择持续读取本机文件。')
     if(data.feed&&data.notes)fail(422,'本机数据文件和粘贴的资料只能选择一种。')
-    if(!data.research&&!data.feed&&!data.notes&&!data.query&&!data.urls.length)fail(422,'请添加公开网址、公开搜索词或本地资料。')
+    if(!data.research&&!local&&!data.query&&!data.urls.length)fail(422,'请添加公开网址、公开搜索词或本地资料。')
     if(data.reviewAt)data.reviewAt=new Date(data.reviewAt).toISOString()
     // readOnlyAddress checks syntax and blocks secrets. The fetcher resolves and
     // validates the actual IP on every request, including redirects.
@@ -102,11 +107,18 @@ export async function registerLive(app:FastifyInstance,pool:Pool,auth:(req:Fasti
     runtime=startLiveRuntime(pool,investigateLive,reviewNextHandoff)
     stopWatching=watchFeedChanges(()=>monitoredFiles(pool),async(id,since)=>{
       if(await wakeForFile(pool,id,Date.now(),since))runtime.kick()
+    },async()=>{
+      if(await refreshWorkFiles(pool))runtime.kick()
     })
   })
   app.addHook('preClose',async()=>{
     await stopWatching?.()
     await runtime?.close()
+  })
+  app.get('/v1/live/work-files',async req=>{
+    const s=await auth(req)
+    if(req.headers['x-session-revision']!==String(s.rev))fail(409,'请刷新后查看当前岗位。')
+    return {files:await new WorkFiles(pool,s).list()}
   })
   app.get('/v1/live/badges',async req=>liveBadges(pool,await auth(req)))
   app.get('/v1/live',async req=>{

@@ -10,7 +10,8 @@ import type {LiveInput,LiveJob,LiveRun} from '../shared/live.ts'
 import type {ReplyReview} from '../shared/handoff.ts'
 import {initSchema,type Context} from '../server/store.ts'
 import {initTeams} from '../server/team/session.ts'
-import {initLiveStore,applyLive,readLive,claimLive,finishLive} from '../server/live/store.ts'
+import {initWorkFiles,WorkFiles} from '../server/agent/files.ts'
+import {initLiveStore,applyLive,readLive,claimLive,finishLive,refreshWorkFiles} from '../server/live/store.ts'
 import {initHandoffs} from '../server/live/handoff.ts'
 import {replyCheck,reviewNextHandoff} from '../server/live/handoff-review.ts'
 import {recheckLocalSource} from '../server/live/investigate.ts'
@@ -33,6 +34,7 @@ before(async()=>{
   pool=db.pool
   await initSchema(pool)
   await initTeams(pool)
+  await initWorkFiles(pool)
   await initLiveStore(pool)
   await initHandoffs(pool)
 })
@@ -75,6 +77,55 @@ async function enqueue(job:LiveJob,excerpt=''){
 async function read(id:string):Promise<ReplyReview|null|undefined>{
   return (await pool.query('SELECT review FROM live_handoffs WHERE id=$1',[id])).rows[0]?.review
 }
+
+test('已授权的工作文件 · 以最新版本复核一次，答复不写入资料，换版中的结果作废',async()=>{
+  const files=new WorkFiles(pool,owner)
+  const [first]=await files.put('条款.txt',Buffer.from(input.notes))
+  const job=await create({...input,notes:'',workFile:{name:first.name,version:first.version,confirmed:true}})
+  const ticket=await enqueue(job)
+  const [second]=await files.update(first.name,first.version,Buffer.from('复核版。'+input.notes))
+  assert.equal(await review(),true)
+  assert.equal((await read(ticket) as {mode:string}).mode,'local')
+  const done=await current()
+  assert.equal(done.notes,'')
+  assert.equal(done.runs[0].workVersion,second.version)
+  assert.equal(done.nextAt,job.nextAt)
+  assert.ok(done.runs[0].evidence[0]?.excerpt.includes('复核版'))
+  assert.ok(!JSON.stringify(done).includes(reply))
+  const another=await enqueue(done)
+  await reviewNextHandoff(pool,signal,async(j,signal)=>{
+    const run=await recheckLocalSource(j,signal)
+    await files.update(first.name,second.version,Buffer.from('已换版。'+input.notes))
+    return run
+  })
+  assert.deepEqual(await read(another),{state:'stale'})
+  assert.equal((await current()).rev,done.rev)
+})
+
+test('已授权的工作文件 · 原设备过期后不等待下次到点，已暂停的也会提示重选',async()=>{
+  const [file]=await new WorkFiles(pool,owner).put('采购单.txt',Buffer.from(input.notes))
+  const job=await create({...input,notes:'',workFile:{name:file.name,version:file.version,confirmed:true}})
+  await applyLive(pool,owner,{op:'pause',id:job.id,rev:job.rev})
+  await pool.query('UPDATE team_devices SET expires_at=clock_timestamp() WHERE id=$1',[owner.device])
+  assert.equal(await refreshWorkFiles(pool),1)
+  const {rows:[row]}=await pool.query('SELECT body,work_binding FROM live_jobs WHERE id=$1',[job.id])
+  assert.equal(row.body.status,'paused')
+  assert.equal(row.body.bindingLost,true)
+  assert.equal(row.work_binding,null)
+  assert.equal(await refreshWorkFiles(pool),0)
+})
+
+test('已授权的工作文件 · 新设备接替原岗位不能继承已失效的文件授权',async()=>{
+  const [file]=await new WorkFiles(pool,owner).put('审批.txt',Buffer.from(input.notes))
+  const job=await create({...input,notes:'',workFile:{name:file.name,version:file.version,confirmed:true}})
+  const id=await enqueue(job)
+  await pool.query("INSERT INTO team_devices(id,tenant,actor,label,secure) VALUES ($1,$2,'lin','新设备',false)",[randomUUID(),owner.tenant])
+  await pool.query('UPDATE team_devices SET ended_at=clock_timestamp() WHERE id=$1',[owner.device])
+  let calls=0
+  await reviewNextHandoff(pool,signal,async()=>{calls++;throw Error('不应读取文件')})
+  assert.equal(calls,0)
+  assert.deepEqual(await read(id),{state:'blocked'})
+})
 
 test('答复只选择核对事项，时长、价格或指令均不作为执行依据',()=>{
   assert.equal(replyCheck(input.notes,'核对账期',reply),'credit')

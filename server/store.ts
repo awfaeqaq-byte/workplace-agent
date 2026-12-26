@@ -29,14 +29,16 @@ export async function setScope(c:Client,tenant:string,scope:string) {
   await c.query('SET LOCAL ROLE nexus_desk')
   await c.query("SELECT set_config('nexus.tenant',$1,true),set_config('nexus.scope',$2,true)",[tenant,scope])
 }
+// Lock the original authority during a short local transaction. A scheduled
+// read must pass exactly the same check as a request from that device.
+export async function checkSession(c:Client,session:Context){
+  if(session.device)return validateTeamSession(c,session)
+  const s=await c.query('SELECT actor,rev FROM sessions WHERE id=$1 FOR SHARE',[session.tenant])
+  if(!s.rowCount||s.rows[0].rev!==session.rev||s.rows[0].actor!==session.actor)fail(409,'身份已切换，请重新读取')
+}
 export async function scoped<T>(pool:Pool,session:Context,scope:string,fn:(c:Client)=>Promise<T>):Promise<T>{
   return tx(pool,async c=>{
-    // The session lock linearizes a role change against open requests.
-    if(session.device)await validateTeamSession(c,session)
-    else{
-      const s=await c.query('SELECT actor,rev FROM sessions WHERE id=$1 FOR SHARE',[session.tenant])
-      if(!s.rowCount || s.rows[0].rev!==session.rev || s.rows[0].actor!==session.actor) fail(409,'身份已切换，请重新读取')
-    }
+    await checkSession(c,session)
     await setScope(c,session.tenant,scope)
     return fn(c)
   })

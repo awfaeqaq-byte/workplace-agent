@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react'
+import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from 'react'
 import {
   AlertCircle,ArrowRight,ArrowUpRight,Check,ChevronDown,ClipboardList,Clock3,Copy,Download,FileText,
   FileUp,Globe2,History,LoaderCircle,LockKeyhole,Pause,Pencil,Play,Plus,Radar,RefreshCw,
@@ -9,10 +9,12 @@ import {people,type Actor} from '../shared/flows.ts'
 import {Loading,Overlay} from './ui.tsx'
 import {acknowledge,badgeChanged,unread} from './live-badges.ts'
 import {watchEntry,type WatchDraft} from './watch-intent.ts'
+import {watchCadence,type CompanionOrigin} from '../shared/companion.ts'
 import {useOpeningDraft} from './use-opening-draft.ts'
 import {checkedFromLink} from './review-link.ts'
 import {productionSample} from './workspace-samples.ts'
 import {LivePlan} from './LivePlan.tsx'
+import {SourceChoices,WorkSourceCard,WorkSourceConsent,WorkSourcePicker,WorkVersion,useWorkSource,type SourceMode} from './LiveWorkSource.tsx'
 import {RecordPreview} from './RecordPreview.tsx'
 import './live-plan.css'
 import {editorMemory,workspaceOwner,workspaceFetch} from './workspace-intent.ts'
@@ -35,7 +37,8 @@ type Submit=(cmd:LiveCommand)=>Promise<boolean>
 const status:Record<LiveJob['status'],string>={
   queued:'等待调查',running:'调查中',active:'持续跟进',paused:'已暂停',failed:'调查失败',revoked:'已撤权',
 }
-const statusFor=(j:LiveJob)=>j.status==='failed'&&j.feed&&j.error?.startsWith('等待本机数据')?'等待文件':status[j.status]
+const statusFor=(j:LiveJob)=>j.status==='paused'&&j.bindingLost?'待重新授权':
+  j.status==='failed'&&j.feed&&j.error?.startsWith('等待本机数据')?'等待文件':status[j.status]
 const inProgress=(j:LiveJob)=>j.status==='queued'||j.status==='running'
 const when=(at:string)=>new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
 function cadence(minutes:number){
@@ -77,6 +80,7 @@ function localMinute(value?:string){
 // underlying configuration is unchanged, and never override another editor.
 function sameSettings(a:LiveJob,b:LiveJob){
   return a.id===b.id&&a.goal===b.goal&&a.notes===b.notes&&a.query===b.query&&a.everyMinutes===b.everyMinutes
+    &&a.workFile?.name===b.workFile?.name&&a.workFile?.version===b.workFile?.version&&a.bindingLost===b.bindingLost
     &&JSON.stringify(a.research)===JSON.stringify(b.research)
     &&JSON.stringify(a.bid)===JSON.stringify(b.bid)
     &&JSON.stringify(a.crm)===JSON.stringify(b.crm)
@@ -84,15 +88,20 @@ function sameSettings(a:LiveJob,b:LiveJob){
     &&!!a.onFileChange===!!b.onFileChange&&!!a.onSignal===!!b.onSignal&&Boolean(a.feed)===Boolean(b.feed)&&(a.reviewAt||'')===(b.reviewAt||'')
     &&a.urls.join('\n')===b.urls.join('\n')&&b.status!=='revoked'&&(a.status==='paused')===(b.status==='paused')
 }
-const dutyDraft=editorMemory<{goal:string;notes:string}>()
-function JobForm({job,submit,busy,cancel,error,conflict,draft,standalone=false}:{standalone?:boolean;draft?:WatchDraft;job?:LiveJob;submit:Submit;busy:boolean;cancel?:()=>void;error:string;conflict?:boolean}){
+const dutyDraft=editorMemory<{goal:string;notes:string;companion?:CompanionOrigin}>()
+function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,draft,standalone=false}:{sessionRev:number;standalone?:boolean;draft?:WatchDraft;job?:LiveJob;submit:Submit;busy:boolean;cancel?:()=>void;error:string;clearError:()=>void;conflict?:boolean}){
   const [owner]=useState(workspaceOwner)
   const [saved]=useState(()=>!job&&!draft?dutyDraft.read(owner):undefined)
+  const origin=draft?.companion??saved?.companion
+  const original=draft?.goal??saved?.goal
+  const plan=draft??(saved?.companion?watchCadence(saved.goal):undefined)
+  const intervalNote=plan?.cadenceNote??(plan?.minutes===0?'请选择固定的复查周期，原建议的时间不能用固定间隔表示。':'')
   const [restored,restore]=useState(!!saved)
   const [goal,setGoal]=useState(job?.goal??draft?.goal??saved?.goal??'')
   const [addresses,setAddresses]=useState((job??draft)?.urls.join('\n')??'')
   const [notes,setNotes]=useState(job?.notes??draft?.notes??saved?.notes??'')
-  const [feed,setFeed]=useState(Boolean(job?.feed))
+  const [mode,setMode]=useState<SourceMode>(job?.bindingLost||job?.workFile?'workspace':job?.feed?'feed':'notes')
+  const feed=mode==='feed',workspace=mode==='workspace',watching=feed||workspace
   const [research,setResearch]=useState<LiveInput['research']>(job?.research)
   const [policy,setPolicy]=useState<LiveInput['policy']>(job?.policy)
   const [bid,setBid]=useState<LiveInput['bid']>(job?.bid)
@@ -101,21 +110,35 @@ function JobForm({job,submit,busy,cancel,error,conflict,draft,standalone=false}:
   const [review,setReview]=useState(localMinute(job?.reviewAt??draft?.reviewAt))
   const [query,setQuery]=useState(job?.query??'')
   const [conditional,setConditional]=useState(!!job?.onSignal)
-  const [minutes,setMinutes]=useState(String(job?.everyMinutes??draft?.minutes??60))
+  const [minutes,setMinutes]=useState(!job&&intervalNote?'':String(job?.everyMinutes??plan?.minutes??60))
+  const verifying=useRef<AbortController|undefined>(undefined)
+  const [checkingOrigin,checkOrigin]=useState(false)
+  useEffect(()=>()=>verifying.current?.abort(),[])
   const [invalid,setInvalid]=useState('')
   const [uploading,setUploading]=useState(false)
   const picker=useRef<HTMLInputElement>(null)
-  // Retain an operation ID only in this editor. Reopening a new form is a
-  // deliberate new registration, even for a goal with the same wording.
+  // Consent follows the exact plan. Do not leave a one-render window where
+  // a changed destination or schedule can use the previous authorization.
+  const scope=useMemo(()=>({}),[mode,goal,onFileChange,minutes,review,addresses,query,conditional,research,policy,crm,bid])
+  const work=useWorkSource(workspace,sessionRev,scope,job?.bindingLost?undefined:job?.workFile)
+  function source(next:SourceMode){
+    if(next===mode||job?.bindingLost)return
+    setMode(next);setInvalid('');clearError()
+    setFileChange(next==='workspace'?(!job?.workFile||!!job.onFileChange):next==='feed'&&!!job?.feed&&!!job.onFileChange)
+  }
+  // An ordinary editor has its own registration. Confirmed inbox suggestions
+  // keep their issued request ID across tabs, even if a response gets lost.
   const registration=useRef<{key:string;body:string}|undefined>(undefined)
-  const full=Boolean(research||policy||crm||bid||goal||addresses||notes||query||feed)
+  const full=Boolean(research||policy||crm||bid||goal||addresses||notes||query||watching)
   const preserve=(nextGoal:string,nextNotes:string)=>{
     if(job)return
     restore(false)
     // A restored draft cannot reopen web access, a watched path, a bid, a
     // policy review or a CRM grant. These need a separate explicit choice.
-    const text=bid||crm||policy||feed?'':nextNotes
-    dutyDraft.save(owner,nextGoal||text?{goal:nextGoal,notes:text}:undefined)
+    const text=bid||crm||policy||watching?'':nextNotes
+    // This reference has no authority or operation key. A recovered form
+    // must recheck the same card version before obtaining its registration.
+    dutyDraft.save(owner,nextGoal||text?{goal:nextGoal,notes:text,companion:nextGoal.trim()===original?origin:undefined}:undefined)
   }
   function seed(){
     setGoal(example.goal);setNotes(example.notes);setMinutes('60');setInvalid('')
@@ -137,59 +160,79 @@ function JobForm({job,submit,busy,cancel,error,conflict,draft,standalone=false}:
       if(text.includes('\0')||!text.trim())throw Error()
       if(text.length>30000){setInvalid('文件内容超过 30,000 字，请截取后再导入。');return}
       setNotes(text);preserve(goal,text);setInvalid('')
-    }catch{setInvalid('无法读取文件，请选择 UTF-8 编码的 CSV、TSV、JSON、TXT 或 Markdown 纯文本。')}
+    }catch{setInvalid('无法读取文件，请选择 UTF-8 编码的 CSV、TSV、JSON、TXT、LOG 或 Markdown 纯文本。')}
     finally{setUploading(false)}
   }
   const urls=bid||crm?[]:Array.from(new Set(addresses.split(/\n/).map(v=>v.trim()).filter(Boolean)))
+  const publicQuery=bid||crm?'':query.trim()
   async function save(e:FormEvent){
     e.preventDefault()
-    if(busy||uploading||conflict)return
+    if(busy||uploading||conflict||verifying.current||workspaceOwner()!==owner)return
+    if(workspace&&!work.grant)return setInvalid('请先选择工作区文件并确认持续读取范围。')
     if(review&&!Number.isFinite(Date.parse(review)))return setInvalid('请检查到点提醒的日期和时间。')
     const reviewAt=review&&review===localMinute(job?.reviewAt)?job?.reviewAt:review?new Date(review).toISOString():''
-    const input:LiveInput={research,policy,crm,bid,goal:goal.trim(),urls,query:crm||bid?'':query.trim(),notes:feed?'':notes.trim(),feed,onFileChange:feed&&onFileChange,reviewAt,onSignal:!bid&&!crm&&!!query.trim()&&conditional,everyMinutes:Number(minutes)}
-    if(bid&&(!bid.project.trim()||!bid.lot.trim()||!bid.party.trim()||!bid.archive.trim()||!bid.receipt.trim()||!feed&&!input.notes))
+    const input:LiveInput={research,policy,crm,bid,goal:goal.trim(),urls,query:publicQuery,notes:watching?'':notes.trim(),
+      feed,workFile:work.grant,onFileChange:watching&&onFileChange,reviewAt,onSignal:!!publicQuery&&conditional,everyMinutes:Number(minutes)}
+    if(bid&&(!bid.project.trim()||!bid.lot.trim()||!bid.party.trim()||!bid.archive.trim()||!bid.receipt.trim()||!watching&&!input.notes))
       return setInvalid('请填写完整的投标回执和公告档案来源，并导入档案或指定本机文件。')
-    if(crm&&(crm.source.trim().length<2||!feed&&!input.notes))return setInvalid('请填写询盘资料来源，并导入明细或指定本机文件。')
+    if(crm&&(crm.source.trim().length<2||!watching&&!input.notes))return setInvalid('请填写询盘资料来源，并导入明细或指定本机文件。')
     if(policy){
-      if(policy.scope.trim().length<2||!feed&&!input.notes)return setInvalid('请填写需要核查的业务范围，并提供本部门制度。')
+      if(policy.scope.trim().length<2||!watching&&!input.notes)return setInvalid('请填写需要核查的业务范围，并提供本部门制度。')
       if(policy.text.trim()?urls.length!==0:urls.length!==1)return setInvalid('请选择一种来源，粘贴政策或只填一个公开原文地址。')
       if(input.query||research&&research.topic!=='public')return setInvalid('请清空手写搜索词。如需查反证，可另外授权自定公开主题。')
     }
-    if(input.onSignal&&!urls.length&&!input.notes&&!input.feed)return setInvalid('按需搜索需要一份内部资料或一个指定网址。')
+    if(input.onSignal&&!urls.length&&!input.notes&&!watching)return setInvalid('按需搜索需要一份内部资料或一个指定网址。')
     if(input.goal.length<2)return setInvalid('请用至少两个字描述需要跟进的事项。')
-    if(!research&&!feed&&!urls.length&&!input.query&&!input.notes)return setInvalid('请添加内部资料、公开网址、公开搜索词或持续读取的本机文件。')
+    if(!research&&!watching&&!urls.length&&!input.query&&!input.notes)return setInvalid('请添加内部资料、公开网址、公开搜索词或持续读取的文件。')
     if(urls.length>4)return setInvalid('最多可添加 4 个公开网址，每行一个。')
     if(urls.some(item=>item.length>2000))return setInvalid('每个网址最多 2,000 个字符。')
     if(urls.some(item=>!safeUrl(item)))return setInvalid('请逐行输入完整的 http 或 https 网址，勿包含登录凭证。')
     if(!Number.isInteger(input.everyMinutes)||input.everyMinutes<1||input.everyMinutes>10080)return setInvalid('请设置 1 至 10,080 之间的整数分钟数。')
     setInvalid('')
-    if(job){
-      await submit({op:'update',id:job.id,rev:job.rev,input})
-      return
+    let ok:boolean
+    if(job)ok=await submit({op:'update',id:job.id,rev:job.rev,input})
+    else{
+      const body=JSON.stringify(input)
+      if(origin&&input.goal===original){
+        const ctrl=new AbortController()
+        verifying.current=ctrl
+        checkOrigin(true)
+        try{
+          const response=await workspaceFetch('/v1/companion/draft',{method:'POST',cache:'no-store',
+            headers:{'content-type':'application/json','x-session-revision':String(sessionRev)},
+            body:JSON.stringify({...origin,goal:input.goal}),signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(10_000)])})
+          const result=await response.json()
+          if(ctrl.signal.aborted||workspaceOwner()!==owner)return
+          if(!response.ok||!result.verified||typeof result.key!=='string')return setInvalid(result.message||'原建议已变化，请返回收件箱重新核对。')
+          registration.current={key:result.key,body}
+        }catch{
+          if(!ctrl.signal.aborted)setInvalid('暂时无法核对原建议，未开始调查。请检查连接后重试。')
+          return
+        }finally{
+          verifying.current=undefined
+          if(!ctrl.signal.aborted)checkOrigin(false)
+        }
+      }else if(registration.current?.body!==body)registration.current={key:crypto.randomUUID(),body}
+      restore(false)
+      ok=await submit({op:'create',key:registration.current.key,input})
     }
-    const body=JSON.stringify(input)
-    if(registration.current?.body!==body)registration.current={key:crypto.randomUUID(),body}
-    restore(false);dutyDraft.save(owner,undefined)
-    await submit({op:'create',key:registration.current.key,input})
+    if(!ok&&workspace&&workspaceOwner()===owner){work.confirm(false);work.refresh()}
   }
   return <form className={'live-form'+(standalone?' lv-setup':' lv-modal-form')} onSubmit={save}>
     <section className={standalone?'panel lv-source':'lv-source'}>
-    <fieldset disabled={busy||uploading}>
+    <fieldset disabled={busy||uploading||checkingOrigin}>
       {restored&&<p className="nx-draft-note" role="status"><span>已恢复未提交的文字，请重新核对资料、复查计划和授权。</span>
         <button type="button" onClick={()=>{setGoal('');setNotes('');preserve('','')}}>清除草稿</button></p>}
-      {!job&&!full&&<div className="live-sample">
-        <button type="button" className="text-button" onClick={tryProduction}><Radar size={16}/>试试不设阈值的产线调查 <ArrowRight size={15}/></button>
-        <p>使用六天合成记录，让管家自己找出值得调查的变化，并比较继续使用与换新的成本。</p>
-      </div>}
       <div className="live-field">
         <div className="live-line">
           <label className="live-label" htmlFor="lv-goal">长期职责</label>
-          {!job&&!full&&<div className="actions-row">
-            <button type="button" className="text-button" onClick={seed}><Table2 size={15}/>填入示例资料</button>
-            <button type="button" className="text-button" onClick={followSite}><Globe2 size={15}/>填入 Python 官网</button>
-          </div>}
         </div>
         <textarea id="lv-goal" value={goal} onChange={e=>{setGoal(e.target.value);preserve(e.target.value,notes)}} maxLength={300} rows={2} placeholder="想让管家持续关注什么？哪些变化值得提醒你？"/>
+        {!job&&!full&&<div className="lws-examples">
+          <button type="button" className="text-button" onClick={tryProduction} title="用六天合成记录核对产线变化和设备换新成本"><Radar size={15}/>试试不设阈值的产线调查</button>
+          <button type="button" className="text-button" onClick={seed}><Table2 size={15}/>填入示例资料</button>
+          <button type="button" className="text-button" onClick={followSite}><Globe2 size={15}/>填入 Python 官网</button>
+        </div>}
       </div>
       <section className={'lv-methods'+(bid||policy||crm?' selected':'')} aria-label="专项核验方式">
       <h3>专项核验<small>按需开启</small></h3>
@@ -197,38 +240,42 @@ function JobForm({job,submit,busy,cancel,error,conflict,draft,standalone=false}:
       {!bid&&!policy&&<label className="live-feed-toggle"><input type="checkbox" checked={!!crm} onChange={e=>{
         setResearch(undefined)
         setCrm(e.target.checked?{confirmed:true,source:'',complete:false,publications:''}:undefined)
-      }}/><span>核查 CRM 询盘 · 我确认本岗位获准读取导入的客户和项目资料</span></label>}
+      }}/><span>核查 CRM 询盘{crm?' · 我确认本岗位获准读取导入的客户和项目资料':'（限已授权）'}</span></label>}
       {bid?null:crm?<CrmSettings input={crm} change={setCrm} grant={research} permit={setResearch} suggestion={job?.runs[0]?.discovery?.search}/>:
       <PolicySettings input={policy} onChange={setPolicy}
-        fill={!job&&!feed&&!goal&&!notes&&!research&&!query&&!addresses&&!policy?.text&&!policy?.scope?sample=>{
+        fill={!job&&!watching&&!goal&&!notes&&!research&&!query&&!addresses&&!policy?.text&&!policy?.scope?sample=>{
           setGoal('检查线上订单要求与本部门制度，复核展示时点和记录留存。')
           setNotes(sample.notes)
           setPolicy({scope:sample.scope,text:sample.text})
         }:undefined}/>}
       </section>
-      <div className="live-field">
+      <div className="live-field lws-source">
         <div className="live-line">
-          <label className="live-label" htmlFor="lv-notes">{bid?'公告档案明细':policy?'本部门制度':crm?'CRM 询盘明细':'内部资料'}</label>
-          <div className="live-upload">
-            <input type="file" aria-label="选择资料文件" accept=".txt,.md,.csv,.tsv,.json" disabled={feed} ref={picker} onChange={e=>{
+          <label className="live-label" htmlFor={workspace?'lv-work-file':feed?undefined:'lv-notes'}>{bid?'公告档案明细':policy?'本部门制度':crm?'CRM 询盘明细':'内部资料'}</label>
+          {!watching&&<div className="live-upload">
+            <input type="file" aria-label="选择资料文件" accept=".txt,.md,.csv,.tsv,.json,.log" ref={picker} onChange={e=>{
               const chosen=e.target.files?.[0]
               e.target.value=''
               if(chosen)void upload(chosen)
             }}/>
-            <button type="button" className="text-button" disabled={feed} onClick={()=>picker.current?.click()}><FileUp size={15}/>{uploading?'读取中…':notes?'从文件替换':'导入文件'}</button>
+            <button type="button" className="text-button" onClick={()=>picker.current?.click()}><FileUp size={15}/>{uploading?'读取中…':notes?'从文件替换':'导入文件'}</button>
+          </div>}
+        </div>
+        <SourceChoices mode={mode} pick={source} locked={!!job?.bindingLost}/>
+        <textarea id="lv-notes" className="live-data" rows={notes.includes('\n')?5:3} disabled={watching} hidden={watching} value={notes}
+          placeholder={bid?'粘贴含表头的完整公告档案':'粘贴带表头的表格、会议记录或业务说明'} onChange={e=>{setNotes(e.target.value);preserve(goal,e.target.value)}} aria-describedby="lv-limit" spellCheck={false}/>
+        {!watching&&<>
+          <div className="live-line live-fine" id="lv-limit">
+            <span>UTF-8 · CSV、TSV、JSON{bid?'':'、TXT、MD、LOG'} · 仅读本次内容</span>
+            <span className={notes.length>30000?'live-danger':''}>{notes.length.toLocaleString()} / 30,000</span>
           </div>
-        </div>
-        <textarea id="lv-notes" className="live-data" rows={feed?1:notes.includes('\n')?5:3} disabled={feed} value={notes}
-          placeholder={feed?'使用专属 CSV 文件':bid?'粘贴含表头的完整公告档案':'粘贴带表头的表格、会议记录或业务说明'} onChange={e=>{setNotes(e.target.value);preserve(goal,e.target.value)}} aria-describedby="lv-limit" spellCheck={false}/>
-        <div className="live-line live-fine" id="lv-limit">
-          {!feed&&<><span>支持 UTF-8 的 CSV、TSV、JSON{bid?'':'、TXT、MD'}。仅读取本次内容。</span>
-            <span className={notes.length>30000?'live-danger':''}>{notes.length.toLocaleString()} / 30,000</span></>}
-        </div>
-        {!feed&&<RecordPreview text={notes}/>}
-        <label className="live-feed-toggle"><input type="checkbox" checked={feed} onChange={e=>{setFeed(e.target.checked);setInvalid('')}}/>持续读取本机文件</label>
-        {feed&&<label className="live-feed-toggle"><input type="checkbox" checked={onFileChange} onChange={e=>setFileChange(e.target.checked)}/>文件更新时提前复查</label>}
+          <RecordPreview text={notes}/>
+        </>}
+        {workspace&&<WorkSourcePicker work={work} lost={!!job?.bindingLost} onPick={()=>{setInvalid('');clearError()}}/>}
+        {feed&&<p className="live-fine">{job?.feed?'继续使用原来分配的 CSV 路径。':'创建后分配本机专属 CSV 路径。将数据保存到该路径后，管家会定时重读。'}</p>}
+        {watching&&notes&&<p className="live-fine">之前粘贴的资料不会提交。切回「本次导入」可继续编辑。</p>}
+        {watching&&<label className="live-feed-toggle"><input type="checkbox" checked={onFileChange} onChange={e=>setFileChange(e.target.checked)}/>文件更新时提前复查</label>}
         {feed&&onFileChange&&<p className="live-fine">连续写入会合并，约每 10 秒最多唤醒一次。{!bid&&'填写网址或搜索词后，提前复查也会按授权联网。'}定时检查继续保留。</p>}
-        {feed&&<p className="live-fine">{job?.feed?'使用原来分配的 CSV 路径。':onFileChange?'创建后将数据保存到专属 CSV 路径，服务会自动读取。':'创建后会分配专属 CSV 路径，保存数据后点「立即复查」，之后服务会定时重读。'}{notes?'上方草稿不会提交，取消勾选可继续编辑。':''}</p>}
       </div>
       {!crm&&!bid&&<><div className="lv-public-sources"><div className="live-field live-links">
         <label htmlFor="lv-urls">公开网址</label>
@@ -242,13 +289,16 @@ function JobForm({job,submit,busy,cancel,error,conflict,draft,standalone=false}:
       {job?.runs[0]?.discovery?.search&&!query&&<button type="button" className="text-button" onClick={()=>{setQuery(job.runs[0].discovery?.search||'');setConditional(true)}}>
         填入建议公开词「{job.runs[0].discovery?.search}」</button>}
       {query.trim()&&<label className="live-feed-toggle"><input type="checkbox" checked={conditional} onChange={e=>setConditional(e.target.checked)}/>仅在发现异常、成本机会或相关事件时搜索</label>}
-      <div id="lv-public"  className="live-fine">上方搜索词会发给必应。开始后会读取指定网页及相关公开链接。请勿在这两栏填入内部资料或敏感链接。</div>
+      <div id="lv-public" className="live-fine">选填。搜索词发给必应。仅填可公开的关键词和网址。</div>
       <ResearchSettings value={research} onChange={setResearch}/></>}
     </fieldset>
     </section>
     <aside className={standalone?'panel lv-schedule':'lv-schedule'}>
-    <fieldset disabled={busy||uploading}>
+    <fieldset disabled={busy||uploading||checkingOrigin}>
       <div className="live-line lv-heading"><h2><Clock3 size={18}/>复查计划</h2></div>
+      {!job&&intervalNote&&<p className="live-fine" role="status">{intervalNote}</p>}
+      {!job&&origin&&<p className="live-fine">{checkingOrigin?'正在核对原建议…':goal.trim()===original?
+        '创建成功后，可从原收件箱建议查看进度。':'目标已修改，将独立创建职责，原收件箱建议不会关联。'}</p>}
       <div className="lv-presets" role="group" aria-label="常用复查周期">
         {[[60,'每小时'],[1440,'每天'],[10080,'每周']].map(([n,label])=><button key={n} type="button"
           aria-pressed={Number(minutes)===n} onClick={()=>setMinutes(String(n))}>{label}</button>)}
@@ -268,14 +318,15 @@ function JobForm({job,submit,busy,cancel,error,conflict,draft,standalone=false}:
       </div>
       <p className="live-fine" id="lv-reminder-note">按本机时间。职责启用时，即使资料没变，也会到点提醒。</p>
     </fieldset>
-    <LivePlan feed={feed} onFileChange={onFileChange} notes={notes} addresses={urls} query={bid||crm?'':query.trim()}
+    <LivePlan feed={feed} workspace={workspace} workFile={work.selected} onFileChange={onFileChange} notes={notes} addresses={urls} query={publicQuery}
       conditional={conditional} policy={!!policy} bid={!!bid} crm={!!crm} research={research} minutes={Number(minutes)}
       review={review} paused={job?.status==='paused'}/>
+    {workspace&&<WorkSourceConsent work={work} online={!!(urls.length||publicQuery||research)} disabled={busy||checkingOrigin||!!conflict}/>}
     {conflict?<div role="alert" className="live-warning">职责设置或授权已在别处变更。你的草稿还在，请先复制需保留的内容，再关闭查看最新状态。</div>
       :(invalid||error)&&<div role="alert" className="live-error"><AlertCircle size={16}/>{invalid||error}</div>}
     <div className="actions-row end live-actions">
       {cancel&&<button className="btn" type="button" disabled={busy} onClick={()=>{if(!job)dutyDraft.save(owner,undefined);cancel()}}>取消</button>}
-      <button className="btn primary" type="submit" disabled={busy||uploading||conflict||(!feed&&notes.length>30000)}>{busy?<LoaderCircle size={16} className="spin"/>:<ArrowRight size={16}/>}{!job?'开始调查':job.status==='paused'?'保存资料，保持暂停':'保存并重新调查'}</button>
+      <button className="btn primary" type="submit" disabled={busy||checkingOrigin||uploading||conflict||(!watching&&notes.length>30000)||workspace&&!work.grant}>{busy||checkingOrigin?<LoaderCircle size={16} className="spin"/>:<ArrowRight size={16}/>}{!job?'开始调查':job.status==='paused'?'保存资料，保持暂停':'保存并重新调查'}</button>
     </div>
     </aside>
   </form>
@@ -284,6 +335,7 @@ function JobForm({job,submit,busy,cancel,error,conflict,draft,standalone=false}:
 function report(job:LiveJob,run:LiveRun){
   const sections=[['自主查证',run.research?[run.research.summary,...run.research.steps.map(v=>v.target+' · '+v.detail)]:[]],['主动发现',run.discovery?[run.discovery.summary,...run.discovery.evidence,...run.discovery.counter,...run.discovery.next,...(run.discovery.economics?.workings??[]),run.discovery.economics?.conclusion||'']:[]],['发现',run.findings],['变化',run.changes],['下一步',run.next],['限制',run.warnings],['调查记录',run.trace]] as const
   const text=['Nexus　调查报告',run.goal||'当前职责　'+job.goal,run.at,run.model||'本地规则',run.summary,
+    ...(run.workVersion?['本轮工作文件版本 '+run.workVersion]:[]),
     ...(run.bid?bidLines(run.bid,job.status==='active'&&job.runs[0]?.at===run.at):[]),
     ...(run.policy?policyLines(run.policy,job.policyReviews):[]),
     ...(run.policy?proofLines(job,run.policy):[]),
@@ -339,6 +391,7 @@ function Results({run,job,past=false,busy,submit}:{run:LiveRun;job:LiveJob;past?
       <button className="text-button" onClick={()=>report(job,run)}><Download size={15}/>导出报告</button>
     </div>
     {run.goal&&(past||run.goal!==job.goal)&&<p className="live-fine">本轮调查目标　{run.goal}</p>}
+    {run.workVersion&&<p className="live-fine">本轮工作文件版本 <WorkVersion value={run.workVersion}/></p>}
     {!!run.steps?.length&&<div className="nx-process" aria-label="本轮检查路径">{run.steps.map((step,i)=><span key={i}>{step}</span>)}</div>}
     <div className="live-summary">
       <p>{run.summary}</p>
@@ -424,6 +477,7 @@ function Review({job,action,submit,busy,close,error}:{job:LiveJob;action:Decisio
       </div>}
       <p>{detail}</p>
       {job.feed&&action!=='approve'&&<p className="live-fine">管家会停止读取，本机 CSV 源文件仍由你保留。</p>}
+      {job.workFile&&action!=='approve'&&<p className="live-fine">停止读取「{job.workFile.name}」，工作区原文件保留。</p>}
       {error&&<div role="alert" className="live-error">{error}</div>}
       <div className="actions-row end">
         <button className="btn" onClick={close} disabled={busy}>取消</button>
@@ -475,16 +529,16 @@ function JobCard({job,busy,run,show,submit,sessionRev,actor}:{submit:Submit;sess
           {!stopped&&<span className="live-fine">{cadence(job.everyMinutes)}复查</span>}
         </div>
         <div className="actions-row">
-          {!stopped&&<button className="btn" onClick={()=>show({kind:'edit',job})} disabled={busy}><Pencil size={15}/>编辑资料</button>}
-          {!stopped&&!working&&!paused&&<button className="btn primary" disabled={busy} onClick={()=>run('run')}><RefreshCw size={15}/>立即复查</button>}
-          {!stopped&&<button className={'btn '+(paused?'primary':'')} onClick={()=>run(paused?'resume':'pause')} disabled={busy}>
+          {!stopped&&<button className={'btn'+(job.bindingLost?' primary':'')} onClick={()=>show({kind:'edit',job})} disabled={busy}><Pencil size={15}/>{job.bindingLost?'重新选择文件':'编辑资料'}</button>}
+          {!stopped&&!working&&!paused&&!job.bindingLost&&<button className="btn primary" disabled={busy} onClick={()=>run('run')}><RefreshCw size={15}/>立即复查</button>}
+          {!stopped&&!job.bindingLost&&<button className={'btn '+(paused?'primary':'')} onClick={()=>run(paused?'resume':'pause')} disabled={busy}>
             {paused?<Play size={15}/>:<Pause size={15}/>}{paused?'恢复跟进':'暂停'}</button>}
         </div>
       </div>
       <h2>{job.goal}</h2>
       <div className="live-line">
-        <span className="live-fine">{job.nextAt&&!working?'下次复查 '+when(job.nextAt):working?'管家正在处理，可以离开页面。':stopped?'已停止调查，仅保留资料和历史。':'恢复后将立即重新调查。'}</span>
-        <span className="live-fine">{[job.bid?'投标档案':'',job.feed?'本机文件':job.notes?'本机资料':'',job.urls.length?job.urls.length+' 个网址':'',job.query?'公开搜索':'',job.research?'自主查证':''].filter(Boolean).join(' · ')}</span>
+        <span className="live-fine">{job.nextAt&&!working?'下次复查 '+when(job.nextAt):working?'管家正在处理，可以离开页面。':stopped?'已停止调查，仅保留资料和历史。':job.bindingLost?'已暂停。重新确认文件授权后才能恢复跟进。':'恢复后将立即重新调查。'}</span>
+        <span className="live-fine">{[job.bid?'投标档案':'',job.workFile?'工作区文件':job.feed?'本机文件':job.notes?'本机资料':'',job.urls.length?job.urls.length+' 个网址':'',job.query?'公开搜索':'',job.research?'自主查证':''].filter(Boolean).join(' · ')}</span>
       </div>
       {job.reviewAt&&!stopped&&<p className="live-remind-at"><Clock3 size={15}/>{job.reviewAt===job.reviewedAt?'已到点提醒':'到点提醒'}　<time dateTime={job.reviewAt}>{new Date(job.reviewAt).toLocaleString('zh-CN',{hour12:false})}</time>{paused&&'（暂停中）'}</p>}
     </section>
@@ -494,11 +548,12 @@ function JobCard({job,busy,run,show,submit,sessionRev,actor}:{submit:Submit;sess
         {latest?<Results key={latest.at} run={latest} job={job} busy={busy} submit={submit}/>:<section className="panel live-empty" role="status">
           {working?<LoaderCircle size={26} className="spin"/>:<ClipboardList size={26}/>}
           <h2>{working?'等待本轮调查结果':'暂时没有已完成的调查'}</h2>
-          <p className="live-fine">{working?'完成后，这里会显示结论、原始依据和执行记录。':job.status==='failed'?'请检查资料和网址，再点击「立即复查」。':paused?'可恢复跟进，继续核对资料。':'任务已停止。'}</p>
+          <p className="live-fine">{working?'完成后，这里会显示结论、原始依据和执行记录。':job.status==='failed'?'请检查资料和网址，再点击「立即复查」。':paused?job.bindingLost?'请重新选择并授权工作文件。':'可恢复跟进，继续核对资料。':'任务已停止。'}</p>
         </section>}
       </div>
       <aside className="live-stack">
         {job.feed&&<FeedCard job={job}/>}
+        {(job.workFile||job.bindingLost)&&<WorkSourceCard job={job}/>}
         {!stopped&&<Notebook job={job} submit={submit} busy={busy} sessionRev={sessionRev} actor={actor}/>}
         <ToolPanel job={job} busy={busy} approve={()=>show({kind:'review',action:'approve',job})}/>
         {job.runs.length>0&&<section className="panel live-history">
@@ -583,8 +638,9 @@ export function Live({sessionRev,actor}:Props){
   useEffect(()=>{if(!processing&&notice==='职责已登记，准备首次调查。')setNotice('')},[processing,notice])
   const [dismissed,dismiss]=useState<Record<string,string>>({})
   const reminders=jobs.flatMap(j=>{
-    const a=j.pendingDue??j.runs[0]?.attention
-    const visible=!['paused','revoked'].includes(j.status)&&(j.status!=='failed'||!!j.pendingDue)
+    const lost=j.status==='paused'&&j.bindingLost
+    const a=lost?{at:j.bindingLostAt??j.createdAt,text:'工作文件或授权失效，职责已暂停。请重新选择并确认。'}:j.pendingDue??j.runs[0]?.attention
+    const visible=lost||!['paused','revoked'].includes(j.status)&&(j.status!=='failed'||!!j.pendingDue)
     return a&&visible&&a.at!==dismissed[j.id]&&unread({id:j.id,at:a.at})?[{...a,id:j.id,goal:j.goal}]:[]
   })
   const signature=reminders.map(a=>a.id+a.at).join(',')
@@ -638,6 +694,11 @@ export function Live({sessionRev,actor}:Props){
   }
   const submit:Submit=async cmd=>{
     if(writer.current)return false
+    const owner=workspaceOwner()
+    // Clear before sending to avoid a duplicate on a lost receipt. A
+    // definitive rejection can restore the original text-only draft.
+    const previousDraft=cmd.op==='create'&&cmd.input.workFile?dutyDraft.read(owner):undefined
+    if(cmd.op==='create')dutyDraft.save(owner,undefined)
     const ticket=new AbortController()
     writer.current=ticket
     reader.current?.abort();reader.current=null;setBusy(true);setProblem('');setNotice('')
@@ -657,6 +718,7 @@ export function Live({sessionRev,actor}:Props){
       if(!ticket.signal.aborted){
         setProblem(humanError(e))
         const code=(e as {code?:number}).code
+        if(previousDraft&&(code===409||code===422))dutyDraft.save(owner,previousDraft)
         if(cmd.op==='create'&&cmd.key&&(!code||code>=500||code===408)){
           // Losing a reply isn't permission to submit again. Look up only the
           // signed-in role's existing record. A manual retry keeps its key.
@@ -667,7 +729,7 @@ export function Live({sessionRev,actor}:Props){
         }
         if(code===401||code===403){setState(undefined);setDialog(undefined)}
         if(code===409||code===404){
-          if((cmd.op!=='update'&&cmd.op!=='revoke')||code===404)setDialog(undefined)
+          if(code===404||cmd.op!=='update'&&cmd.op!=='revoke'&&!(cmd.op==='create'&&cmd.input.workFile))setDialog(undefined)
           writer.current=null
           void load()
         }
@@ -710,7 +772,7 @@ export function Live({sessionRev,actor}:Props){
       <p>请核对工作区，或从当前可见的职责中重新选择。</p>
       <button type="button" className="btn" onClick={()=>setSelected('')}>返回主动调查</button>
     </section>:!job?<div onChange={beginEditing} onClick={beginEditing}>
-      <JobForm standalone draft={draft} submit={submit} busy={busy||checking} cancel={jobs.length?close:undefined} error={problem}/>
+      <JobForm sessionRev={sessionRev} standalone draft={draft} submit={submit} busy={busy||checking} cancel={jobs.length?close:undefined} error={problem} clearError={()=>setProblem('')}/>
     </div>:<>
       {jobs.length>1&&<div className="live-picker">
         <label htmlFor="lv-selected">切换职责 · {jobs.length}</label>
@@ -722,7 +784,7 @@ export function Live({sessionRev,actor}:Props){
     </>}
     {missingJob?<Overlay title="职责已删除" close={close}>当前职责已在其他页面删除。</Overlay>
       :dialog?.kind==='edit'||dialog?.kind==='new'?<Overlay title={dialog.kind==='edit'?'编辑职责与资料':'新建职责'} close={close} wide>
-        <JobForm draft={draft} submit={submit} cancel={close} busy={busy||checking} error={problem} job={editing}
+        <JobForm sessionRev={sessionRev} draft={draft} submit={submit} cancel={close} busy={busy||checking} error={problem} clearError={()=>setProblem('')} job={editing}
           conflict={dialog.kind==='edit'&&editing&&!sameSettings(dialog.job,editing)}/>
       </Overlay>:dialog?.kind==='review'?revoking&&!sameSettings(dialog.job,revoking)
         ?<Overlay title="职责已更新" close={close}>请关闭此窗口，核对最新状态后再操作。</Overlay>

@@ -111,6 +111,12 @@ function safeRestore(table:Table,row:Row):Row{
     body.rev=Number(body.rev)+1
     body.nextAt=null
     delete body.approved
+    // Device grants and the original file identity are intentionally absent
+    // from a backup. An identically named file is a new source after restore.
+    if(body.workFile&&body.status!=='revoked'){
+      body.bindingLost=true
+      body.bindingLostAt=new Date().toISOString()
+    }
     delete body.fileCheckAt
     delete body.onFileChange
     return {...row,body}

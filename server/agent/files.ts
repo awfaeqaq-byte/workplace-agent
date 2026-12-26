@@ -16,6 +16,8 @@ export async function initWorkFiles(pool:Pool){
       scope text NOT NULL, key text NOT NULL, name text NOT NULL,
       data bytea NOT NULL CHECK(octet_length(data) BETWEEN 1 AND 409600),
       version uuid NOT NULL, PRIMARY KEY(tenant,scope,key));
+    ALTER TABLE work_files ADD COLUMN IF NOT EXISTS live_file_id uuid NOT NULL DEFAULT gen_random_uuid();
+    CREATE UNIQUE INDEX IF NOT EXISTS work_live_file_id ON work_files(live_file_id);
     CREATE TABLE IF NOT EXISTS work_events(
       tenant text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
       scope text NOT NULL, seq bigserial PRIMARY KEY, at timestamptz NOT NULL DEFAULT clock_timestamp(),

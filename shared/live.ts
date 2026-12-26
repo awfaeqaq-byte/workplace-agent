@@ -21,6 +21,7 @@ export type Notebook = {
   lastSignal?:string
 }
 export type LiveInput = {
+  workFile?:{name:string;version:string;confirmed:true}
   bid?:BidGrant
   crm?:CrmGrant
   policy?:PolicyInput
@@ -44,6 +45,8 @@ export type LiveTool = {
   rules:string[]; checks:string[]; fields:string[]
 }
 export type LiveRun = {
+  sourceEpoch?:string
+  workVersion?:string
   // Persist the outcome before a later acknowledgement clears attention.
   receipt?:'initial'|'notice'|'quiet'
   bid?:BidReport
@@ -58,6 +61,10 @@ export type LiveRun = {
   tool?:LiveTool; model?:string; reused:boolean
 }
 export type LiveJob = LiveInput & {
+  bindingLost?:true
+  bindingLostAt?:string
+  // Opaque comparison boundary. This is never the storage key of a file.
+  sourceEpoch?:string
   policyProofs?:PolicyProof[]
   policyReviews?:PolicyReview[]
   fileCheckAt?:string; lastFileCheckAt?:string

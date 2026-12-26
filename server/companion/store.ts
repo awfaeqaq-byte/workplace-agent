@@ -1,16 +1,69 @@
 import {randomUUID} from 'node:crypto'
 import type {Pool} from 'pg'
 import type {Thread,Turn} from '../../shared/chat.ts'
-import {isCompanionPending,maxReminderDelay,reminderExpiry,restoredExpiry,type CompanionCommand,type CompanionView} from '../../shared/companion.ts'
+import {companionGoal,isCompanionPending,maxReminderDelay,reminderExpiry,restoredExpiry,
+  type CompanionCommand,type CompanionProgress,type CompanionView,type CompanionOrigin} from '../../shared/companion.ts'
 import {fail,notify,scoped,setScope,type Client,type Context} from '../store.ts'
 import {historyForRemoval,eraseMemoryTurns} from '../chat/history.ts'
-import {blank,collect,day,derive,digest,forget,fromDecision,fromTurn,inQuiet,iso,link,normal,safeLine,suggestedReminder,tidy,type Accepted,type Notebook} from './derive.ts'
+import {blank,collect,day,derive,digest,forget,fromDecision,fromTurn,inQuiet,iso,link,normal,safeLine,suggestedReminder,tidy,type Accepted,type Card,type Notebook} from './derive.ts'
 
 const scope=(s:Context)=>'companion-'+s.actor
 const chat=(s:Context)=>'conversation-'+s.actor
 const cadence=5*60_000
 type Row={rev:number;body:Notebook}
 type Snapshot={rev:number;book:Notebook;prior:string;visible:Accepted[];pin:string}
+
+// Project only receipts for this inbox. A draft has no receipt until Live
+// commits both the user's explicit creation and its idempotency record.
+// Never copy a job's notes, goals, reports, files or search terms into memory.
+async function receipts(c:Client,s:Context,entries:Card[]){
+  const items=entries.flatMap(item=>[item.registration,item.previousRegistration]
+    .flatMap(id=>id?[{id,goal:companionGoal(item)}]:[]))
+  if(!items.length)return new Map<string,CompanionProgress>()
+  await setScope(c,s.tenant,'live-'+s.actor)
+  const {rows}=await c.query<CompanionProgress&{registration:string}>(`
+    SELECT i.request_id AS registration, j.id AS job,
+      COALESCE(j.body->>'status','deleted') AS status,
+      j.body#>>'{runs,0,at}' AS "checkedAt", j.body->>'nextAt' AS "nextAt",
+      (j.body->>'everyMinutes')::int AS minutes, (j.body#>>'{book,checks}')::int AS checks,
+      CASE WHEN j.body->>'status'='paused' AND j.body->>'bindingLost'='true' THEN 'permission'
+           WHEN j.body->>'goal'<>k.goal THEN 'updated'
+           WHEN j.body->>'error' IS NOT NULL THEN 'error'
+           WHEN j.body->>'reviewAt' = j.body->>'reviewedAt' THEN 'due'
+           WHEN jsonb_array_length(j.body#>'{runs,0,changes}')>0 THEN 'changes'
+           WHEN j.body#>>'{runs,0,at}' IS NOT NULL THEN 'quiet' END AS reason
+    FROM unnest($1::uuid[],$2::text[]) AS k(id,goal)
+    JOIN live_creates i ON i.request_id=k.id
+    LEFT JOIN live_jobs j ON i.job=j.id AND i.fingerprint IS NOT NULL
+  `,[items.map(e=>e.id),items.map(e=>e.goal)])
+  await setScope(c,s.tenant,scope(s))
+  return new Map(rows.map(({registration,...rest})=>[registration,rest]))
+}
+
+async function projectProgress(c:Client,s:Context,book:Notebook){
+  const byId=await receipts(c,s,book.entries)
+  for(const item of book.entries){
+    const found=byId.get(item.registration??'')??byId.get(item.previousRegistration??'')
+    if(found)item.progress=found
+  }
+}
+
+async function prepareDraft(c:Client,s:Context,item:Card,restart?:true):Promise<CompanionOrigin>{
+  const byId=await receipts(c,s,[item])
+  const current=byId.get(item.registration!)
+  const latest=current??byId.get(item.previousRegistration??'')
+  if(restart){
+    if(!latest||!['revoked','deleted'].includes(latest.status))fail(409,'原职责仍可使用，请核对进度后再操作。')
+    // Preserve the old receipt until a replacement actually commits. A
+    // canceled restart and a second window both reuse the unspent number.
+    if(current){
+      item.previousRegistration=item.registration
+      item.registration=randomUUID()
+      item.generation=(item.generation??1)+1
+    }
+  }else if(latest)fail(409,'已经有创建回执，请回到收件箱查看原职责。')
+  return {id:item.id,version:item.generation??1}
+}
 
 export function pinOf(s:Context,book:Notebook){
   const saved=book.entries.filter(e=>e.status==='saved').map(e=>[e.id,e.kind,e.text,e.expiresAt])
@@ -35,7 +88,7 @@ async function decisions(c:Client,s:Context,ids:string[]|null){
 
 // Lock order equals chat history checks: conversation → companion → live.
 // The same source checks are used in model reads, before tokens and on writes.
-export async function snapshot(c:Client,s:Context,now:number,write=false,scan?:'recent'|'review'):Promise<Snapshot>{
+export async function snapshot(c:Client,s:Context,now:number,write=false,scan?:'recent'|'review'|'memory'):Promise<Snapshot>{
   await setScope(c,s.tenant,scope(s))
   const row=(await c.query<Row>('SELECT rev,body FROM flows WHERE scope=$1 FOR '+(write?'UPDATE':'SHARE'),[scope(s)])).rows[0]
   const book=row?.body??blank()
@@ -45,6 +98,7 @@ export async function snapshot(c:Client,s:Context,now:number,write=false,scan?:'
   const ids=book.entries.filter(e=>e.kind==='decision').flatMap(e=>e.citations.map(c=>c.ref.split(':')[0])).filter(id=>/^[a-f0-9-]{36}$/.test(id))
   const visible=all||ids.length?await decisions(c,s,all?null:ids):[]
   tidy(book,now,new Set(visible.map(link)))
+  if(!write&&scan!=='memory')await projectProgress(c,s,book)
   return {rev:row?.rev??0,book,prior,visible,pin}
 }
 
@@ -62,7 +116,7 @@ async function persist(c:Client,s:Context,state:Snapshot){
 
 function view({rev,book}:Snapshot,now:number,historyRev:number):CompanionView{
   return {rev,historyRev,settings:book.settings,asOf:iso(now),lastAt:book.lastAt,nextAt:book.nextAt,
-    items:book.entries.map(({fingerprint:_fingerprint,...item})=>{
+    items:book.entries.map(({fingerprint:_fingerprint,registration:_registration,previousRegistration:_previous,generation:_generation,...item})=>{
       const suggestedAt=suggestedReminder(item,now)
       return suggestedAt?{...item,suggestedAt}:item
     }),
@@ -130,7 +184,8 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
     return
   }
   if(cmd.op==='draft'){
-    if(item.status==='observing'||item.kind==='preference')fail(422,'请先核实这项需求。')
+    if(item.status==='observing'||item.kind==='preference'||item.kind==='decision')fail(422,'请先核实这项需求或查看已有职责。')
+    item.registration??=randomUUID()
     return
   }
   if(cmd.op==='withdraw'){
@@ -168,8 +223,12 @@ export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:
     const state=await snapshot(c,s,now,true,cmd?.op==='recent'||cmd?.op==='review'?cmd.op:undefined)
     if(cmd&&state.rev!==cmd.rev)fail(409,'收件箱刚刚有变化，请查看最新内容后再操作。')
     const addedId=cmd?change(state,cmd,now,recent):undefined
+    const draft=cmd?.op==='draft'?await prepareDraft(c,s,state.book.entries.find(e=>e.id===cmd.id)!,cmd.restart):undefined
     await persist(c,s,state)
+    // Never persist this display-only projection in the companion notebook.
+    await projectProgress(c,s,state.book)
     const result=view(state,now,history.rev)
+    if(draft)result.draft=draft
     if(addedId)result.addedId=addedId
     if(erase){
       const saved=new Map(state.book.entries.filter(e=>e.status==='saved').map(e=>['personal-'+e.id,e.text]))
@@ -179,6 +238,18 @@ export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:
       return {...result,...delta}
     }
     return result
+  })
+}
+
+export async function checkCompanionDraft(pool:Pool,s:Context,origin:CompanionOrigin,goal:string){
+  return scoped(pool,s,scope(s),async c=>{
+    const {book}=await snapshot(c,s,Date.now(),false,'memory')
+    const item=book.entries.find(e=>e.id===origin.id&&(e.generation??1)===origin.version)
+    if(!item?.registration||item.status==='observing'||companionGoal(item)!==goal)
+      fail(409,'原收件箱建议已过期、被修改或已移除。请回到收件箱重新核对。')
+    const receipt=(await receipts(c,s,[item])).get(item.registration)
+    if(receipt&&['deleted','paused','revoked'].includes(receipt.status))fail(409,'原职责已停止，请回到收件箱查看当前状态。')
+    return {verified:true,key:item.registration}
   })
 }
 

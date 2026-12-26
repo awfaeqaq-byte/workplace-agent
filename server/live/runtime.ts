@@ -40,7 +40,10 @@ export function startLiveRuntime(pool:Pool,investigate:Investigate,
       const cancelled=new Promise<never>((_,reject)=>{
         signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
       })
-      const result=await Promise.race([investigate(claim.job,signal),cancelled])
+      // The locked version is read once. Do not copy file data into the
+      // stored duty's notes, even on cancellation, failure or rescheduling.
+      const current=claim.work?{...claim.job,notes:claim.work.text}:claim.job
+      const result=await Promise.race([investigate(current,signal),cancelled])
       outcome={result}
     }catch(e){
       outcome=stop.signal.aborted?{interrupted:true}:
