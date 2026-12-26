@@ -1,6 +1,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {statements,dayAt} from '../shared/meeting-room.ts'
+import {ingest,openRoom,recordSpeech,verifySpeech} from '../server/meetings/room.ts'
+import type {Client,Context} from '../server/store.ts'
+import type {LiveJob} from '../shared/live.ts'
 const stamp='2026-12-30T16:45:00.000Z'
 const parse=(t:string,holds=new Set<string>())=>statements(t,stamp,'库存表',holds)
 
@@ -45,4 +48,38 @@ test('入会 · 长会议分段保留最小上下文，大批量候选明确拒�
   }
   assert.equal(parse('李昊：我明天上午九点盘点库存。',holds)[0].kind,'create')
   assert.throws(()=>parse('李昊：我会核对合同。\n'.repeat(40)),/分段/)
+})
+
+test('入会 · 改期解析采用新时间，二选一的日期不自动建立提醒',()=>{
+  const changed=parse('许宁：合同核对从明天改到后天下午五点。')[0]
+  assert.equal(changed.kind,'adjust')
+  assert.equal(changed.due,'2027-01-02T09:00:00.000Z')
+  assert.equal(parse('许宁：我明天或后天下午三点核对合同。')[0].kind,'ask')
+})
+
+test('入会 · 同人异单不能改期，补改旧语音也不能覆盖较新的提醒',async()=>{
+  const now=Date.parse(stamp)
+  const db=new Map<string,LiveJob>()
+  const s:Context={tenant:'fixture',actor:'director',rev:1}
+  const c={query:async(sql:string,args:unknown[])=>{
+    if(sql.startsWith('SELECT body FROM live_jobs'))return {rows:[{body:structuredClone(db.get(String(args[0])))}]}
+    if(sql.startsWith('INSERT INTO live_jobs'))db.set(String(args[0]),structuredClone(args[4]) as LiveJob)
+    else if(sql.startsWith('UPDATE live_jobs'))db.set(String(args[2]),structuredClone(args[1]) as LiveJob)
+    else assert.fail('Unexpected SQL')
+    return {rows:[],rowCount:1}
+  }} as unknown as Client
+  const r=await openRoom(c,{consent:true,auto:true,minutes:true},now)
+  recordSpeech(r,'earlier',{at:0,source:'mic',text:'核对一下时间。'})
+  await ingest(c,s,r,'a','许宁：我明天下午三点核对甲方合同。',now+500)
+  await ingest(c,s,r,'b','许宁：乙方合同改到后天下午四点。',now+1000)
+  assert.equal(r.view.notes[0].state,'conflict')
+  assert.equal(db.get(r.jobs[0].id)?.reviewAt,'2027-01-01T07:00:00.000Z')
+  await ingest(c,s,r,'c','许宁：甲方合同改到后天下午四点。',now+1500)
+  assert.equal(r.view.notes[0].state,'changed')
+  const old={eventId:'edit',index:0,text:'许宁：甲方合同改到明天上午十点。',process:true}
+  await assert.rejects(verifySpeech(c,s,r,old,now+2000),/已有后续发言/)
+  await verifySpeech(c,s,r,{...old,process:false},now+2100)
+  assert.equal(r.transcript?.[0].text,old.text)
+  assert.equal(db.size,1)
+  assert.equal(db.get(r.jobs[0].id)?.reviewAt,'2027-01-02T08:00:00.000Z')
 })

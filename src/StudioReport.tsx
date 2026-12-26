@@ -2,6 +2,8 @@ import {useState} from 'react'
 import {ArrowUpRight,BookmarkPlus,Check,CheckCircle2,ChevronLeft,CircleAlert,Clock3,Download,FileDown,Pause,ShieldCheck,Trash2,TriangleAlert} from 'lucide-react'
 import {modes,type Run,type StudioCommand} from '../shared/kernel.ts'
 import {Overlay} from './ui.tsx'
+import {ResultComparison} from './ResultComparison.tsx'
+import type {Actor} from '../shared/flows.ts'
 import {ongoing,statusLabel,timeLabel} from './studio-client.ts'
 
 export type Command=(c:StudioCommand|import('../shared/studio-watch.ts').WatchCommand,success?:string)=>Promise<boolean>
@@ -29,7 +31,7 @@ const download=(r:Run)=>{
   a.click()
   setTimeout(()=>URL.revokeObjectURL(url),2000)
 }
-type Props={error:string;r:Run;command:Command;back:()=>void;edit:(code:string)=>void;busy:boolean;remove:()=>void}
+type Props={actor:Actor;revision:number;error:string;r:Run;command:Command;back:()=>void;edit:(code:string)=>void;busy:boolean;remove:()=>void}
 function ManualReview({r,command,busy}:Pick<Props,'r'|'command'|'busy'>){
   const [outcome,choose]=useState<'recorded'|'absent'|''>('')
   const [evidence,note]=useState('')
@@ -60,7 +62,7 @@ function ManualReview({r,command,busy}:Pick<Props,'r'|'command'|'busy'>){
       <small>仅保留本人核对结果，不会再次调用工具。</small></div>
   </form>
 }
-export function StudioReport({r,command,back,edit,busy,remove,error}:Props){
+export function StudioReport({actor,revision,r,command,back,edit,busy,remove,error}:Props){
   const [save,setSave]=useState(false)
   const [title,setTitle]=useState(r.goal.slice(0,44))
   const [description,setDescription]=useState('')
@@ -94,6 +96,15 @@ export function StudioReport({r,command,back,edit,busy,remove,error}:Props){
       {r.answer&&<p className="st-response">{r.answer}</p>}
       {r.computed&&<Result text={r.computed}/>}
       {r.hint&&<p className="st-muted">{r.hint}</p>}
+      {complete&&r.previousTrial&&<ResultComparison key={r.previousTrial.id} actor={actor} revision={revision} run={r}/>}
+      {complete&&r.repeatedVersions&&r.code&&!r.skill&&<aside className="st-repeat" aria-label="重复分析建议">
+        <BookmarkPlus size={18}/>
+        <div><strong>下次可以直接换资料运行</strong>
+          <p>近 30 天内，同一段程序已处理 {r.repeatedVersions} 个版本的输入，字段和核对样例一致。
+            {r.columns?.length?'使用字段为 '+r.columns.join('、')+'。':''}检查程序和结果后可保存到我的工具。</p>
+          <small>只保留程序和已确认的样例。持续复算需要另选文件并授权。</small>
+        </div>
+      </aside>}
       {complete&&<div className="actions-row">
         {r.code&&!r.skill&&<button disabled={busy} className="btn primary" onClick={()=>setSave(true)}><BookmarkPlus size={15}/>保存为工具</button>}
         {r.skill&&<span className="st-ok"><Check size={14}/>工具 · {r.skill}</span>}

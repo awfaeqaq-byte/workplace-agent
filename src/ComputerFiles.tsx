@@ -6,8 +6,11 @@ import {readTable} from '../shared/computer-table.ts'
 import {Confirm} from './ui.tsx'
 import './computer.css'
 
+type FilePreview={file:SavedFile;text:string}
+export type FileDraft={name:string;body:string;preview?:FilePreview}
 type Props={
   s:WorkspaceState; enabled:boolean; ready:boolean
+  draft?:FileDraft; setDraft:(draft?:FileDraft)=>void
   request:(route:string,body?:object,signal?:AbortSignal)=>Promise<Response>
   apply:(route:string,body:object)=>Promise<boolean>
   error:(message:string)=>void
@@ -19,14 +22,12 @@ function base64(data:Uint8Array){
   for(let i=0;i<data.length;i+=8192)raw+=String.fromCharCode(...data.subarray(i,i+8192))
   return btoa(raw)
 }
-export function ComputerFiles({s,enabled,ready,request,apply,error}:Props){
+export function ComputerFiles({s,enabled,ready,request,apply,error,draft,setDraft}:Props){
   const files=s.files as SavedFile[]
   const [reading,setReading]=useState(false)
-  const [preview,setPreview]=useState<{file:SavedFile;text:string}>()
-  const [editing,setEditing]=useState(false)
+  const [preview,setPreview]=useState(draft?.preview)
   const [confirm,setConfirm]=useState<'update'|'delete'>()
-  const [name,setName]=useState('')
-  const [body,setBody]=useState('')
+  const {name='',body=''}=draft??{}
   const [goal,setGoal]=useState('')
   const [showTable,setShowTable]=useState(false)
   const input=useRef<HTMLInputElement>(null)
@@ -41,8 +42,9 @@ export function ComputerFiles({s,enabled,ready,request,apply,error}:Props){
     const c=controller.current=new AbortController()
     return ()=>c.abort()
   },[])
-  useEffect(()=>{if(!enabled)setConfirm(undefined)},[enabled])
-  const reset=()=>{setPreview(undefined);setEditing(false);setConfirm(undefined);setShowTable(false);setName('');setBody('')}
+  const stale=!!preview&&!files.some(f=>f.name===preview.file.name&&f.version===preview.file.version)
+  useEffect(()=>{setConfirm(undefined)},[enabled,s.epoch,stale])
+  const reset=()=>{setPreview(undefined);setDraft(undefined);setConfirm(undefined);setShowTable(false)}
   async function get(file:SavedFile,download=false){
     if(blocked)return
     setReading(true);error('')
@@ -76,7 +78,7 @@ export function ComputerFiles({s,enabled,ready,request,apply,error}:Props){
   }
   const manage=async(op:'update'|'delete')=>{
     setConfirm(undefined)
-    if(!preview||!enabled||blocked)return
+    if(!preview||!enabled||blocked||stale)return
     if(await apply('edit',{op,name:preview.file.name,version:preview.file.version,
       confirmed:true,...op==='update'?{text:body}:{}}))reset()
   }
@@ -85,17 +87,16 @@ export function ComputerFiles({s,enabled,ready,request,apply,error}:Props){
     <strong title={title}>{title}</strong>
     {preview&&<button className="btn" disabled={blocked} onClick={()=>void get(preview.file,true)}><Download size={14}/>下载</button>}
   </div>
-  const ask=confirm&&<Confirm title={confirm==='delete'?'删除这个文件？':'用编辑后的内容更新文件？'}
+  const ask=confirm&&enabled&&!stale&&<Confirm title={confirm==='delete'?'删除这个文件？':'用编辑后的内容更新文件？'}
     copy={preview?.file.name+' 的原始版本将被移除。需要保留时请先下载。'} close={()=>setConfirm(undefined)}
     ok={confirm==='delete'?'确认删除':'确认更新'} onConfirm={()=>void manage(confirm)}/>
-  const stale=preview&& !files.some(f=>f.version===preview.file.version)
-  if(editing)return <div className="cf">
+  if(draft)return <div className="cf">
     {header(preview?.file.name||'新建文本文件')}
-    {!preview&&<input placeholder="名称，例如 记录.md" aria-label="新文件名" value={name} onChange={e=>setName(e.target.value)}/>}
-    <textarea className="cf-editor" aria-label="编辑文件内容" disabled={!enabled} value={body} onChange={e=>setBody(e.target.value)} spellCheck={false}/>
+    {!preview&&<input placeholder="名称，例如 记录.md" aria-label="新文件名" disabled={!enabled} value={name} onChange={e=>setDraft({...draft,name:e.target.value})}/>}
+    <textarea className="cf-editor" aria-label="编辑文件内容" disabled={!enabled} value={body} onChange={e=>setDraft({...draft,body:e.target.value})} spellCheck={false}/>
     <div className="cf-row">
       <span>{!enabled?'请先接管工作区':stale?'文件版本已变化，请重新打开':size(new TextEncoder().encode(body).length)+' / 400 KB'}</span>
-      <button className="btn" onClick={()=>setEditing(false)}>取消</button>
+      <button className="btn" onClick={()=>setDraft(undefined)}>取消</button>
       <button className="btn primary" disabled={!enabled||blocked||!!stale||!body||!preview&&!name.trim()||body===preview?.text}
         onClick={async()=>{if(preview)setConfirm('update');else if(await create(name.trim(),new TextEncoder().encode(body)))reset()}}>
         {preview?'更新文件':'保存文件'}</button>
@@ -105,7 +106,7 @@ export function ComputerFiles({s,enabled,ready,request,apply,error}:Props){
     {header(preview.file.name)}
     <div className="cf-row">
       <span>{stale?'版本已变化，请返回重读':!enabled?'接管后可编辑或删除':size(preview.file.size)}</span>
-      <button className="btn" disabled={!enabled||blocked||stale} onClick={()=>{setBody(preview.text);setEditing(true)}}>编辑</button>
+      <button className="btn" disabled={!enabled||blocked||stale} onClick={()=>setDraft({name:preview.file.name,body:preview.text,preview})}>编辑</button>
       <button className="icon" aria-label="删除文件" title="删除文件" disabled={!enabled||blocked||stale} onClick={()=>setConfirm('delete')}><Trash2 size={15}/></button>
     </div>
     {table&&typeof table!=='string'&&<button className="cf-switch" aria-expanded={showTable} onClick={()=>setShowTable(v=>!v)}>
@@ -122,7 +123,7 @@ export function ComputerFiles({s,enabled,ready,request,apply,error}:Props){
     <div className="cf-head">
       <strong>我的文件</strong>
       <input hidden type="file" ref={input} accept=".txt,.md,.json,.csv,.tsv,.log" onChange={e=>{void upload(e.target.files?.[0]);e.target.value=''}}/>
-      <button className="btn" disabled={!enabled||blocked} onClick={()=>{reset();setEditing(true)}}><Plus size={14}/>新建</button>
+      <button className="btn" disabled={!enabled||blocked} onClick={()=>{reset();setDraft({name:'',body:''})}}><Plus size={14}/>新建</button>
       <button className="btn" disabled={!enabled||blocked} onClick={()=>input.current?.click()}><Upload size={14}/>导入文件</button>
     </div>
     <small>{!enabled?'接管后可导入和编辑。':''}本会话、本岗位可用，重启后保留。限 UTF-8 文本，每个 400 KB。</small>

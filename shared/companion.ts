@@ -7,6 +7,26 @@ export type Citation={source:keyof typeof sourceLabels; quote:string; at:string;
 export type MemoryItem={
   id:string;kind:MemoryKind;text:string;createdAt:string;expiresAt:string
   status:'pending'|'saved'|'observing';citations:Citation[]
+  // A reminder belongs to the pending item, never to a second task or memory.
+  remindAt?:string;originalExpiresAt?:string
+  suggestedAt?:string // projected from an unedited, explicit request on read
+}
+const day=86_400_000
+export const maxReminderDelay=30*day
+export function isCompanionScheduled(item:MemoryItem,now:number):item is MemoryItem&{remindAt:string}{
+  return item.status==='pending'&&Date.parse(item.expiresAt)>now&&!!item.remindAt&&Date.parse(item.remindAt)>now
+}
+export function isCompanionPending(item:MemoryItem,now:number){
+  return item.status==='pending'&&Date.parse(item.expiresAt)>now&&(!item.remindAt||Date.parse(item.remindAt)<=now)
+}
+// The owner confirms this deadline explicitly. Rescheduling earlier must not
+// silently keep a longer retention period from a previous, later reminder.
+export function reminderExpiry(item:MemoryItem,at:number){
+  return Math.max(Date.parse(item.originalExpiresAt??item.expiresAt),at+day)
+}
+export function restoredExpiry(item:MemoryItem,now:number){
+  const original=Date.parse(item.originalExpiresAt??item.expiresAt)
+  return original>now?original:Math.min(Date.parse(item.expiresAt),now+day)
 }
 export type CompanionSettings={
   collect:boolean
@@ -17,8 +37,8 @@ export type CompanionSettings={
   to:string
 }
 export type CompanionView={
-  rev:number;items:MemoryItem[];settings:CompanionSettings;quiet:boolean
-  lastAt?:string;nextAt?:string;timeZone:string;historyRev:number;removedTurns?:number
+  rev:number;items:MemoryItem[];settings:CompanionSettings;quiet:boolean;asOf:string
+  lastAt?:string;nextAt?:string;timeZone:string;historyRev:number;removedTurns?:number;addedId?:string
 }
 export type HistoryConsent={confirmed:true;rev:number}
 export type CompanionAction=
@@ -27,6 +47,8 @@ export type CompanionAction=
   | {op:'clear';history?:HistoryConsent}
   | {op:'add';text:string}
   | {op:'draft';id:string}
+  | {op:'remind';id:string;remindAt:string;expiresAt:string}
+  | {op:'unschedule';id:string}
   | {op:'forget'|'withdraw';id:string;history?:HistoryConsent}
   | {op:'save'|'edit';id:string;text:string;expiresAt:string}
 export type CompanionCommand=CompanionAction&{rev:number}

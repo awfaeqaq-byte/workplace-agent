@@ -2,13 +2,17 @@ import {createHash,randomUUID} from 'node:crypto'
 import {fail,type Client,type Context} from '../store.ts'
 import type {LiveJob} from '../../shared/live.ts'
 import {ownLocalJob} from '../../shared/meeting-guests.ts'
+import {sameMeetingObject} from '../../shared/meeting-desk.ts'
 import type {Sharing} from './guests.ts'
+import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
 import {roomLimits,statements,wall,type RoomInvite,type RoomView,type RoomNote,type Statement} from '../../shared/meeting-room.ts'
 
 type RecordRef={id:string;owner:string;subject:string;quote:string;due:string;stamp:string;rev:number;active:boolean}
 export type Room={
   view:RoomView;events:Map<string,string>;holds:Set<string>;jobs:RecordRef[]
   permit?:{value:string;expires:number}
+  transcript?:TranscriptLine[]
+  deliveryId?:string
   sharing?:Sharing
 }
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -49,7 +53,8 @@ export async function openRoom(c:Client,grant:RoomInvite,now:number):Promise<Roo
     const target=await lock(c,grant.link.id)
     if(!readable(target)||target.rev!==grant.link.rev)fail(409,'请选择当前岗位正在跟进、没有联网配置的本机职责，并核对最新版本。')
   }
-  return {events:new Map(),holds:new Set(),jobs:[],view:{
+  return {events:new Map(),holds:new Set(),jobs:[],...grant.minutes?{transcript:[]}: {},view:{
+    ...grant.minutes?{minutes:true as const}: {},
     id:randomUUID(),rev:1,started:new Date(now).toISOString(),expires:new Date(now+roomLimits.hours*3600_000).toISOString(),
     state:'listening',auto:grant.auto,link:grant.link,batches:0,characters:0,created:0,notes:[]
   }}
@@ -123,8 +128,7 @@ async function handle(c:Client,s:Context,r:Room,item:Statement,at:string){
   if(collision)return push(r,at,{...note,state:'conflict',detail:'同一时间已有「'+collision.subject+'」待核查，请确认优先顺序。'})
   if(item.kind!=='create'){
     const previous=own[0]
-    const ids=(t:string):string[]=>t.match(/[a-z]+[-_]?\d+|\d{4,}|[a-z]+/ig)??[]
-    if(own.length!==1||ids(quote).some(x=>!ids(previous.quote).includes(x)))
+    if(own.length!==1||!sameMeetingObject(previous.quote,quote,subject))
       return push(r,at,{...note,state:'conflict',detail:'没有唯一匹配的原发言人和事项，未改动任何提醒。'})
     return adjust(c,r,previous,item,at)
   }
@@ -137,25 +141,46 @@ async function handle(c:Client,s:Context,r:Room,item:Statement,at:string){
   return create(c,s,r,item,at)
 }
 
+async function evaluateCaption(c:Client,s:Context,r:Room,text:string,now:number){
+  const at=new Date(now).toISOString()
+  let lines:Statement[]
+  try{lines=statements(text,at,r.view.link?.alias,r.holds)}catch{fail(422,'本段候选过多，请拆成较短的字幕。')}
+  for(const item of lines)await handle(c,s,r,item,at)
+}
+
 export async function ingest(c:Client,s:Context,r:Room,eventId:string,text:string,now:number){
   const v=r.view
   if(v.characters+text.length>roomLimits.characters||v.batches>=roomLimits.events)
     fail(422,'已达本场处理上限，请结束后另开一场。')
-  const at=new Date(now).toISOString()
-  let lines:Statement[]
-  try{lines=statements(text,at,v.link?.alias,r.holds)}catch{fail(422,'本段候选过多，请拆成较短的字幕。')}
-  for(const item of lines)await handle(c,s,r,item,at)
+  await evaluateCaption(c,s,r,text,now)
   r.events.set(eventId,hash(text))
+  r.transcript?.push({source:'caption',text,at:Math.max(0,now-Date.parse(v.started))})
   v.characters+=text.length
   v.batches++
 }
-export function duplicate(r:Room,eventId:string,text:string){
+
+export async function verifySpeech(c:Client,s:Context,r:Room,cmd:{index:number;text:string;eventId:string;process:boolean},now:number){
+  const row=r.transcript?.[cmd.index]
+  if(!r.transcript||!row||row.source==='caption')fail(409,'这段声音已核对或不存在，请刷新转写记录。')
+  if(cmd.process&&cmd.index!==r.transcript.length-1)fail(409,'已有后续发言。请重新核对这句，仅用于纪要。')
+  const size=r.view.characters+cmd.text.length-row.text.length
+  if(size>roomLimits.characters)fail(422,'已达本场文字上限，请缩短核对内容。')
+  // A later confirmation must not silently advance or roll back work based
+  // on an older statement. Earlier segments can only correct the minutes.
+  if(cmd.process)await evaluateCaption(c,s,r,cmd.text,now)
+  r.events.set(cmd.eventId,hash(['verify',cmd.index,cmd.text,cmd.process]))
+  r.transcript[cmd.index]={source:'caption',text:cmd.text,at:row.at,reviewed:true}
+  r.view.edits=(r.view.edits??0)+1
+  r.view.characters=size
+}
+export function duplicate(r:Room,eventId:string,text:unknown){
   const prior=r.events.get(eventId)
   if(prior&&prior!==hash(text))fail(409,'不能用同一字幕编号覆盖另一段内容。')
   return !!prior
 }
 export async function closeRoom(c:Client,r:Room,now:number,revoke:boolean){
   delete r.permit
+  delete r.transcript
   delete r.sharing
   r.events.clear()
   r.holds.clear()
@@ -169,4 +194,20 @@ export async function closeRoom(c:Client,r:Room,now:number,revoke:boolean){
   r.view.state=revoke?'revoked':'ended'
   // Do not retain temporary transcript excerpts after the room is closed.
   for(const j of r.jobs)j.quote=''
+}
+
+// Speech recognition is unverified evidence. It must never enter the
+// commitment parser, trigger job changes, or become a guest excerpt.
+export function recordSpeech(r:Room,eventId:string,line:TranscriptLine){
+  const v=r.view
+  if(!r.transcript||!v.minutes||v.state!=='listening')fail(409,'本场未开启转写记录。')
+  const content=JSON.stringify(['speech',line])
+  if(duplicate(r,eventId,content))return false
+  if(v.characters+line.text.length>roomLimits.characters||v.batches>=roomLimits.events)
+    fail(422,'已达本场处理上限，请先结束本场。')
+  r.transcript.push(line)
+  r.events.set(eventId,hash(content))
+  v.characters+=line.text.length
+  v.batches++
+  return true
 }

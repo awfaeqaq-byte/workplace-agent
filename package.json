@@ -1,6 +1,6 @@
 {
   "name": "nexus-workbench",
-  "version": "0.15.0-rc.1",
+  "version": "0.15.0-rc.2",
   "private": true,
   "type": "module",
   "description": "Nexus 企业管家 · 持续调查、工具执行与岗位协作工作台",
@@ -9,6 +9,11 @@
   },
   "scripts": {
     "start": "node server/main.ts",
+    "codex": "node scripts/codex-chat.mjs",
+    "meetings": "node scripts/codex-chat.mjs --meetings",
+    "meetings:install": "node scripts/meeting-setup.mjs install",
+    "meetings:check": "node scripts/meeting-setup.mjs check",
+    "meetings:verify": "node scripts/meeting-setup.mjs verify",
     "live": "npm run build && node scripts/local.mjs --live --no-open",
     "dev": "node server/main.ts --dev",
     "worker": "node server/worker.ts",
@@ -43,6 +48,8 @@
     "fastify": "5.12.10",
     "htmlparser2": "12.0.0",
     "ipaddr.js": "2.5.0",
+    "livekit-client": "2.26.3",
+    "livekit-server-sdk": "2.21.0",
     "lucide-react": "1.96.0",
     "pg": "8.23.1",
     "playwright": "1.66.1",

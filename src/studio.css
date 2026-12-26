@@ -152,3 +152,21 @@
 .st-state.reviewed{color:#2c6372;background:#e9f4f6}
 .st-verified{border:1px solid #d3e4e2;background:#f8fbfa;padding:16px;border-radius:12px}
 .st-verified p{white-space:pre-wrap;margin:0}
+.st-repeat {display:flex;align-items:flex-start;gap:11px;padding:15px 17px;border-radius:12px;background:var(--accent-soft);color:var(--ink);overflow-wrap:anywhere}
+.st-repeat>svg {margin-top:2px;color:var(--green)}
+.st-repeat p {margin-top:5px;font-size:13px;line-height:1.75}
+.st-repeat small {display:block;margin-top:4px;color:var(--text);font-size:12px}
+.st-watches details[aria-current=true] {scroll-margin-block:20px;box-shadow:inset 3px 0 var(--green);padding-left:12px}
+.st-item .st-batch {font-size:11px;color:var(--muted);white-space:nowrap}
+.st-list {container:run-list / inline-size}
+.st-list .st-item {min-width:0;grid-template-columns:minmax(0,1fr)}
+.st-item small {white-space:nowrap;font-variant-numeric:tabular-nums}
+.st-find-runs {display:flex;align-items:center;padding:9px 13px;gap:8px;border-bottom:1px solid var(--rule)}
+.studio .st-find-runs label {flex:1;min-width:0;display:flex;align-items:center;font-weight:400;color:var(--muted)}
+.studio .st-find-runs input[type=text] {min-width:0;width:0;border:0;flex:1;font-size:13px;line-height:1.6;padding:6px 4px}
+.st-find-runs button[aria-pressed] {color:var(--text);font-size:12px;font-weight:550;border-radius:7px;padding:6px 10px;white-space:nowrap;background:var(--surface-soft)}
+.st-find-runs button[aria-pressed=true] {color:var(--green);background:var(--accent-soft)}
+@container run-list (max-width:290px){
+  .st-list .st-item {padding:12px}
+  .st-list .st-item div:last-child {flex-wrap:wrap}
+}

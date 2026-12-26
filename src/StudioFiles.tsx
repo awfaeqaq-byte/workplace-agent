@@ -1,3 +1,4 @@
+import {workspaceFetch} from './workspace-intent.ts'
 import {useEffect,useRef,useState} from 'react'
 import {FilePlus2,Pencil,Trash2} from 'lucide-react'
 import type {StudioState} from '../shared/kernel.ts'
@@ -22,7 +23,7 @@ export function StudioFiles({state,rev,file,text,use}:Props){
       const payload=op==='new'?{op,name,text:draft}:{
         op,name:ref!.name,version:ref!.version,...(op==='read'?{}:{confirmed}),...(op==='edit'?{text:draft}:{})
       }
-      const r=await fetch('/v1/studio/files',{method:'POST',headers:{'x-session-revision':String(rev),'content-type':'application/json'},
+      const r=await workspaceFetch('/v1/studio/files',{method:'POST',headers:{'x-session-revision':String(rev),'content-type':'application/json'},
         body:JSON.stringify(payload),cache:'no-store',signal:AbortSignal.any([request.signal,AbortSignal.timeout(15000)])})
       const answer=await r.json()
       if(request.signal.aborted)return

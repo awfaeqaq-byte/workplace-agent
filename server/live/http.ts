@@ -8,6 +8,7 @@ import {sensitive} from '../chat/content.ts'
 import {applyLive,initLiveStore,liveBadges,readLive,wakeForFile,monitoredFiles} from './store.ts'
 import {startLiveRuntime} from './runtime.ts'
 import {registerHandoff} from './handoff.ts'
+import {reviewNextHandoff} from './handoff-review.ts'
 import {watchFeedChanges} from './changes.ts'
 import {researchSchema} from './research-policy.ts'
 import {crmThemes} from '../../shared/research-crm.ts'
@@ -98,7 +99,7 @@ export async function registerLive(app:FastifyInstance,pool:Pool,auth:(req:Fasti
   let runtime:ReturnType<typeof startLiveRuntime>
   let stopWatching:ReturnType<typeof watchFeedChanges>
   app.addHook('onReady',async()=>{
-    runtime=startLiveRuntime(pool,investigateLive)
+    runtime=startLiveRuntime(pool,investigateLive,reviewNextHandoff)
     stopWatching=watchFeedChanges(()=>monitoredFiles(pool),async(id,since)=>{
       if(await wakeForFile(pool,id,Date.now(),since))runtime.kick()
     })

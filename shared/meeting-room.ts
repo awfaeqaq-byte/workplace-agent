@@ -1,7 +1,8 @@
-import {deadlineOf,fragments,identify} from './meeting-desk.ts'
+import {deadlineOf,fragments,identify,timeOnlyChange} from './meeting-desk.ts'
+import type {TranscriptLine} from './meeting-minutes.ts'
 
 export type RoomLink={id:string;rev:number;alias:string;recheck:boolean}
-export type RoomInvite={consent:true;auto:boolean;link?:RoomLink;share?:true}
+export type RoomInvite={consent:true;auto:boolean;link?:RoomLink;share?:true;minutes?:true}
 export type RoomNote={
   id:string;at:string;owner:string;subject:string;quote:string
   state:'suggested'|'created'|'changed'|'paused'|'uncertain'|'conflict'|'linked'|'recheck'|'blocked'
@@ -9,14 +10,16 @@ export type RoomNote={
 }
 export type RoomView={
   id:string;rev:number;started:string;expires:string;state:'listening'|'ended'|'revoked'
-  auto:boolean;link?:RoomLink;checked?:boolean;share?:true
-  batches:number;characters:number;created:number;notes:RoomNote[]
+  auto:boolean;link?:RoomLink;checked?:boolean;share?:true;minutes?:true
+  batches:number;characters:number;created:number;notes:RoomNote[];edits?:number
 }
-export type RoomResponse={room?:RoomView;ticket?:string}
+export type RoomResponse={room?:RoomView;ticket?:string;transcript?:TranscriptLine[]}
 export type RoomCommand=
   | {op:'invite';grant:RoomInvite}
   | {op:'caption';id:string;rev:number;eventId:string;text:string}
-  | {op:'end'|'revoke'|'issue'|'disconnect';id:string;rev:number}
+  | {op:'verify';id:string;rev:number;eventId:string;text:string;index:number;confirmed:true;process:boolean}
+  | {op:'end';id:string;rev:number;deliveryId?:string}
+  | {op:'revoke'|'issue'|'disconnect';id:string;rev:number}
 
 export const roomLimits={hours:4,characters:500_000,batch:4000,events:3000,jobs:12,items:45}
 export const dayAt=(stamp:string)=>new Date(Date.parse(stamp)+8*3600_000).toISOString().slice(0,10)
@@ -41,7 +44,7 @@ export function statements(text:string,stamp:string,alias:string|undefined,holds
   for(const fragment of fragments(text)){
     const {text:line,speaker}=fragment
     const one=identify((speaker?speaker+'：':'')+line,dayAt(stamp))[0]
-    const topics=new Set(line.match(new RegExp(subject.source,'g'))??[])
+    const topics=line.match(new RegExp(subject.source,'g'))??[]
     const topic=line.match(subject)?.[0]??''
     const mentioned=!!alias&&line.includes(alias)
     const held=holds.has(speaker)||holds.has('')
@@ -63,8 +66,8 @@ export function statements(text:string,stamp:string,alias:string|undefined,holds
       out.push({...basic,subject:alias!,kind:'reference',changed,reason:changed?'发言明确提到资料已更新。':'提到已选择的资料。'})
       if(!action.test(line))continue
     }
-    const timeOnly=kind==='adjust'&&/^更正(?:一下)?[，, ]*(?:今天|明天|后天|下周|周).{1,16}(?:点|分|:\d\d)(?:前给|前|给)?[。！]?$/.test(line)
-    if(!topic&&!timeOnly||topics.size>1){ask('未识别唯一事项，请确认需要核对的对象。');continue}
+    const timeOnly=kind==='adjust'&&line.startsWith('更正')&&timeOnlyChange(line)
+    if(!topic&&!timeOnly||topics.length>1){ask('未识别唯一事项，请确认需要核对的对象。');continue}
     if(correction&&/(?:由|让|请|转告|说|通知|提议|要求|安排给)/.test(line)){ask('变更可能来自其他人，保留原安排。');continue}
     if(kind==='cancel'){
       const rest=line.replace(topic,'').replace(/我确认|我决定|我|已经|正式|核对|核查|提醒|跟进|任务|安排|请|[的已。 ！,，]/g,'')

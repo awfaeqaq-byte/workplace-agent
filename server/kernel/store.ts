@@ -9,6 +9,7 @@ import {readLive} from '../live/store.ts'
 import {fail,scoped,setScope,tx,type Client,type Context} from '../store.ts'
 import {canRun,catalog,cleanResponse,hash,publicModels,publicServices,requireService} from './catalog.ts'
 import {listRemote,matchRemote} from './mcp.ts'
+import {previousTrial,reusableMethods} from './reuse.ts'
 
 export const scope=(s:Context)=>'studio-'+s.actor
 export const enterprise=(s:Context)=>s.device?s.tenant:undefined
@@ -134,6 +135,9 @@ export async function readStudio(pool:Pool,s:Context,view?:Projection):Promise<S
       ELSE (body-'examples'-'body')||jsonb_build_object('body','') END AS body
       FROM studio_skills ORDER BY studio_skills.body->>'created' DESC,id`,[!view||!!view.tools])
     const tracking=await c.query<{body:StudioWatch}>("SELECT body FROM studio_watches ORDER BY body->>'updated' DESC,id")
+    const now=new Date()
+    const reuse=view&&!view.run?[]:await reusableMethods(c,now)
+    const previous=view?.run?await previousTrial(c,now,view.run):undefined
     await setScope(c,s.tenant,'computer-'+s.actor)
     const work=await c.query<StudioState['files'][number]>('SELECT name,version,octet_length(data) AS size FROM work_files ORDER BY key')
     await setScope(c,s.tenant,'live-'+s.actor)
@@ -144,7 +148,7 @@ export async function readStudio(pool:Pool,s:Context,view?:Projection):Promise<S
         ELSE '仅含摘要、发现及提示' END AS summary
       FROM live_jobs WHERE body->>'status'='active' AND body#>'{runs,0}' IS NOT NULL
       ORDER BY body->>'updated' DESC,id`)
-    return {rows,files:work.rows,jobs:active.rows,skills:skills.rows.map(v=>v.body),tracking:tracking.rows.map(v=>v.body)}
+    return {rows,reuse,previous,files:work.rows,jobs:active.rows,skills:skills.rows.map(v=>v.body),tracking:tracking.rows.map(v=>v.body)}
   })
   const {files,jobs}=state
   const config=await catalog(s.actor,enterprise(s))
@@ -155,7 +159,10 @@ export async function readStudio(pool:Pool,s:Context,view?:Projection):Promise<S
       return {id:r.id,rev:r.rev,started:r.started,updated:r.updated,mode:r.mode,model:r.model,status:r.status,
         source:'原始资料已变化',goal:'历史记录',trace:[],issue:'来源已更改、暂停或撤销，已隐藏旧内容。'}
     }
-    return r
+    const method=state.reuse.find(item=>item.id===r.id)
+    if(r.summaryOnly||r.status!=='done'||!r.code||r.mode==='skill')return r
+    const prior=view?.run===r.id?state.previous:undefined
+    return {...r,...(method?{repeatedVersions:method.versions}:{}),...(prior?{previousTrial:prior}:{})}
   })
   const watches=state.tracking.map(w=>{
     const head=w.history[0]

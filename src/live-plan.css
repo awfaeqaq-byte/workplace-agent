@@ -1,0 +1,62 @@
+.lv-lead {margin-top:6px;color:var(--muted);font-size:14px}
+.live-page .live-form.lv-setup {grid-template-columns:minmax(0,1.65fr) minmax(322px,1fr);gap:var(--gap);align-items:start}
+.live-form .lv-source,.live-form .lv-schedule {min-width:0;container:source / inline-size}
+.live-form .lv-schedule {display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
+.live-form .lv-source>fieldset,.live-form .lv-schedule>fieldset {grid-template-columns:minmax(0,1fr);min-inline-size:0}
+.live-form .lv-source>fieldset>* {min-width:0}
+.live-form .lv-heading h2 {color:var(--ink);display:flex;align-items:center;gap:8px;font-size:17px}
+.lv-heading h2 svg,.lv-plan h3 svg {color:var(--accent)}
+.live-form .lv-presets {display:grid;grid-template-columns:repeat(3,1fr);background:var(--surface-soft);border-radius:10px;gap:3px;padding:4px}
+.lv-presets button {min-height:34px;border-radius:7px;font-size:13px;color:var(--text)}
+.lv-presets button:hover {color:var(--accent)}
+.lv-presets button[aria-pressed=true] {color:var(--accent);font-weight:600;box-shadow:0 1px 4px #1a3b2a1f;background:white}
+.live-form .lv-source #lv-goal {font-size:15px;min-height:73px;padding:10px 12px}
+.live-form .lv-source #lv-notes {padding:11px 12px;line-height:1.75}
+.lv-methods {min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:6px;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);padding:15px 0}
+.live-form .lv-methods h3 {font-size:14px;color:var(--ink);gap:8px}
+.live-form .lv-methods h3 small {font-size:12px;font-weight:400;color:var(--muted)}
+.live-form .lv-methods .live-feed-toggle {gap:9px;line-height:1.55;cursor:pointer;align-items:flex-start;color:var(--text);min-height:30px;padding:5px 0}
+.live-form .lv-methods .live-feed-toggle input {flex:0 0 16px;margin:2px 0 0}
+.lv-methods .live-feed-toggle:has(input:checked) {font-weight:600;color:var(--accent)}
+.live-form .lv-methods .nx-bid-config,.live-form .lv-methods .nx-law-config {min-width:0;padding:0;background:none;border:0;margin:0;border-radius:0}
+.live-form .lv-methods .nx-bid-config summary {font-weight:500;color:var(--text);font-size:13px;padding-block:6px}
+.live-form .lv-methods .nx-law-config label.live-feed-toggle {font-weight:500}
+.live-form .lv-methods .nx-bid-config:not([open]) {display:block}
+.lv-public-sources {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start;border-top:1px solid var(--rule);padding-top:18px}
+.live-form .lv-public-sources .live-links textarea {height:42px;min-height:42px}
+.lv-plan {border-top:1px solid var(--rule);padding-top:18px;display:grid;gap:13px}
+.live-form .lv-plan h3 {font-size:15px}
+.lv-plan dl {display:grid;gap:10px;font-size:13px}
+.lv-plan dl>div {display:grid;grid-template-columns:6em minmax(0,1fr);gap:9px}
+.lv-plan dt {color:var(--muted)}
+.lv-plan dd {text-align:right;overflow-wrap:anywhere;font-weight:550}
+.lv-plan .lv-private,.lv-plan .lv-disclosure {font-size:13px;line-height:1.75}
+.lv-plan .lv-private {display:flex;gap:8px;align-items:flex-start;color:var(--text);padding:12px 14px;background:var(--surface-soft);border-radius:10px}
+.lv-plan .lv-private svg {margin-top:3px;color:var(--accent)}
+.lv-disclosure {background:#fff5e6;color:#81441d;border-radius:10px;padding:13px 15px}
+.lv-disclosure strong {display:flex;gap:7px;align-items:center;margin-bottom:4px}
+.lv-schedule .live-actions button {min-height:42px}
+.live-form .lv-schedule .live-actions {border:0;padding:0}
+.lv-setup .lv-schedule .live-actions button.primary {flex:1}
+.lv-modal-form .lv-schedule {border-top:1px solid var(--rule);padding-top:17px}
+@media(min-width:851px) and (min-height:800px){
+  .lv-setup .lv-schedule {position:sticky;top:84px;max-height:calc(100dvh - 103px);overflow:auto;overscroll-behavior:contain}
+}
+@media(max-width:1150px) {
+  .live-page .live-form.lv-setup {grid-template-columns:minmax(0,1fr) minmax(290px,34%)}
+}
+@media(max-width:850px) {
+  .live-page .live-form.lv-setup {grid-template-columns:minmax(0,1fr)}
+}
+@container source (max-width:500px) {
+  .lv-public-sources {grid-template-columns:minmax(0,1fr)}
+  .live-form .live-sample .text-button {text-align:left}
+}
+@media(max-width:620px) {
+  .lv-lead {font-size:13px;line-height:1.65}
+  .lv-presets button,.lv-schedule .live-actions button {min-height:42px}
+  .live-form .lv-methods .live-feed-toggle {padding-block:9px}
+  .live-form .lv-source #lv-goal,.live-form .lv-source #lv-query,.live-form .lv-schedule input[type=number] {font-size:16px}
+  .lv-setup .lv-schedule .live-reminder>.actions-row {width:100%}
+  .lv-setup .lv-schedule input#lv-review {flex:1;width:100%;height:43px}
+}

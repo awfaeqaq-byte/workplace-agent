@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleDisplayName</key><string>Nexus 应用听会</string>
+  <key>CFBundleName</key><string>Nexus Meeting Audio</string>
+  <key>CFBundleExecutable</key><string>NexusMeetingAudio</string>
+  <key>CFBundleIdentifier</key><string>app.nexus.local.meeting-audio</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>LSMinimumSystemVersion</key><string>14.2</string>
+  <key>LSUIElement</key><true/>
+  <key>NSAudioCaptureUsageDescription</key><string>经确认后，仅在本机转写你选定的会议应用所播放的声音，包括该应用的提示音。可随时停止。</string>
+</dict></plist>

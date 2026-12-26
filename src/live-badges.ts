@@ -1,3 +1,4 @@
+import {workspaceFetch} from './workspace-intent.ts'
 import {useEffect,useState} from 'react'
 
 type Stamp={id:string;at:string}
@@ -21,7 +22,7 @@ export function useBadges(revision?:number){
       if(document.hidden)return
       const run=++seq
       try{
-        const r=await fetch('/v1/live/badges',{signal:ctrl.signal,cache:'no-store',headers:{'x-session-revision':String(revision)}})
+        const r=await workspaceFetch('/v1/live/badges',{signal:ctrl.signal,cache:'no-store',headers:{'x-session-revision':String(revision)}})
         const stamps:Stamp[]=r.ok?await r.json():[]
         if(!ctrl.signal.aborted&&run===seq)set(stamps.filter(unread).length)
       }catch{}

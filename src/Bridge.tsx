@@ -1,3 +1,4 @@
+import {workspaceFetch} from './workspace-intent.ts'
 import {useEffect,useRef,useState} from 'react'
 import {ArrowUpRight,CheckCircle2,Inbox,PlugZap,RefreshCw,ShieldCheck} from 'lucide-react'
 import {people,type Actor} from '../shared/flows.ts'
@@ -22,6 +23,8 @@ export function Bridge(props:Props){
 function Session({actor,sessionRev}:Props){
   const [state,setState]=useState<BridgeState>()
   const [job,setJob]=useState(query().get('job')||'')
+  const [targetAction,selectAction]=useState(()=>query().get('action')||'')
+  const marked=useRef<HTMLElement>(null)
   const [caseId,setCase]=useState(query().get('case')||'')
   const [target,setTarget]=useState('')
   const [source,setSource]=useState('')
@@ -40,7 +43,7 @@ function Session({actor,sessionRev}:Props){
     const token=++serial.current
     if(command){locked.current=true;setBusy(true);setError('');setConfirm(undefined)}
     try{
-      const res=await fetch('/v1/bridge',{method:command?'POST':'GET',cache:'no-store',body:command?JSON.stringify(command):undefined,
+      const res=await workspaceFetch('/v1/bridge',{method:command?'POST':'GET',cache:'no-store',body:command?JSON.stringify(command):undefined,
         headers:{'x-session-revision':String(sessionRev),...(command?{'Content-Type':'application/json'}:{})},
         signal:AbortSignal.timeout(22000)})
       const data=await res.json()
@@ -64,13 +67,29 @@ function Session({actor,sessionRev}:Props){
   }
   useEffect(()=>{
     const refresh=()=>{if(!document.hidden)void load()}
-    const change=()=>{setJob(query().get('job')||'');setCase(query().get('case')||'');setSecret(undefined);setText('');setTarget('');setConfirm(undefined);setReport(undefined)}
+    const change=()=>{
+      const params=query()
+      const actionId=params.get('action')||''
+      selectAction(actionId)
+      setPage('send');setSecret(undefined);setConfirm(undefined)
+      // Opening a receipt only changes the highlighted outbox entry. It must
+      // not reinterpret an unsent message as belonging to a different job.
+      if(actionId)return
+      setJob(params.get('job')||'');setCase(params.get('case')||'')
+      setText('');setTarget('');setReport(undefined)
+    }
     void load()
     const interval=setInterval(refresh,5000)
     window.addEventListener('hashchange',change)
     document.addEventListener('visibilitychange',refresh)
     return ()=>{serial.current++;clearInterval(interval);window.removeEventListener('hashchange',change);document.removeEventListener('visibilitychange',refresh)}
   },[])
+  const available=!!targetAction&&!!state?.outbox.some(a=>a.id===targetAction)
+  useEffect(()=>{
+    if(page!=='send'||!available||!marked.current)return
+    marked.current.focus({preventScroll:true})
+    marked.current.scrollIntoView({block:'center'})
+  },[page,targetAction,available])
   const selected=state?.jobs.find(j=>j.id===job)
   const access=state?.keys.find(k=>k.job===job)
   const service=state?.service
@@ -148,7 +167,10 @@ function Session({actor,sessionRev}:Props){
           {page==='send'?<>
             <small>预览保留十分钟。提交超时后只按原动作号查询，不重复发起写请求。</small>
             {!state.outbox.length&&<p className="br-empty">还没有办理记录。预览会列出发给企业服务的内容。</p>}
-            {state.outbox.map(a=><article className="br-entry" key={a.id}>
+            {targetAction&&!available&&<p role="status" className="br-empty">当前岗位无法显示这条记录，请核对发件箱。</p>}
+            {state.outbox.map(a=><article className="br-entry" key={a.id}
+              ref={a.id===targetAction?marked:undefined} tabIndex={a.id===targetAction?-1:undefined}
+              aria-current={a.id===targetAction?'true':undefined}>
               <div className="br-line"><strong>{actionLabels[a.kind]} · {a.target}</strong><span className={'br-badge '+a.status}>{statusLabels[a.status]}</span></div>
               <p>{a.message||'原职责已撤销或移除，正文已清除。'}</p>
               {a.report&&<small>本地依据 {reportLabel(a.report)} · 文件名和版本不会提交</small>}

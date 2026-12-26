@@ -148,7 +148,19 @@ async function focus(job:LiveJob,report:LiveRun,signal:AbortSignal){
   report.trace.push('本机模型逐条比对资料，只提出待核问题，无执行权限。')
 }
 
+// A reply permits no additional network or model use. Mixed and specialised
+// jobs keep their own schedule and can be checked against saved evidence only.
+export function localReplySource(job:LiveJob){
+  return !!(job.notes||job.feed)&&!job.query&&!job.urls.length&&!job.research&&!job.policy&&!job.crm&&!job.bid
+}
+export async function recheckLocalSource(job:LiveJob,signal:AbortSignal){
+  if(!localReplySource(job))throw Error('此职责只能使用既有依据核对答复。')
+  return investigate(job,signal,true)
+}
 export async function investigateLive(job:LiveJob,signal:AbortSignal,transport?:Network):Promise<LiveRun>{
+  return investigate(job,signal,false,transport)
+}
+async function investigate(job:LiveJob,signal:AbortSignal,localOnly:boolean,transport?:Network):Promise<LiveRun>{
   if(job.bid)return investigateBid(job,signal)
   if(job.crm)return investigateCrm(job,signal,transport)
   if(job.policy)return investigatePolicy(job,signal,transport)
@@ -156,7 +168,8 @@ export async function investigateLive(job:LiveJob,signal:AbortSignal,transport?:
   const at=new Date().toISOString(), prev=job.runs[0]
   const local=job.feed?await readFeed(job.id):job.notes
   signal.throwIfAborted()
-  const {evidence,warnings,trace}=await collectSources({goal:job.goal,query:job.onSignal?'':job.query,urls:job.urls},signal,transport)
+  const {evidence,warnings,trace}=localOnly?{evidence:[],warnings:[],trace:[]}:
+    await collectSources({goal:job.goal,query:job.onSignal?'':job.query,urls:job.urls},signal,transport)
   signal.throwIfAborted()
   if(local.trim()){
     evidence.unshift({title:job.feed?'持续读取的本机文件':'本机资料',url:'',excerpt:local,digest:digest(local),at})
@@ -222,14 +235,14 @@ export async function investigateLive(job:LiveJob,signal:AbortSignal,transport?:
   const same=prev&&!changed&&!report.changes.length&&prev.goal===job.goal&&
     report.research?.status===prev.research?.status&&report.research?.key===prev.research?.key
   if(same){
-    report.summary='已按时复查，可见资料与上轮一致。'+(run.hits.length?'仍有 '+run.hits.length+' 项达到关注条件。':'')
+    report.summary=(localOnly?'已复查本岗资料':'已按时复查')+'，可见资料与上轮一致。'+(run.hits.length?'仍有 '+run.hits.length+' 项达到关注条件。':'')
     report.trace.push('没有新的证据变化，跳过重复推理。')
     if(prev.model){
       report.model=prev.model.split(' · ')[0]+' · 沿用上轮问题'
       const check=prev.next.find(v=>v.startsWith('待核问题'))
       if(check)report.next.push(check)
     }
-  }else{
+  }else if(!localOnly){
     try{await focus(job,report,signal)}catch{
       signal.throwIfAborted()
       warnings.push('本机模型未能生成有效复核问题。已保留可验证的计算和原文。')

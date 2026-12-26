@@ -1,3 +1,5 @@
+import {workspaceFetch} from './workspace-intent.ts'
+import {privateWebInput,meetingBoundary} from '../shared/web-intent.ts'
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronRight, CircleAlert, CornerDownLeft,
@@ -6,7 +8,7 @@ import {
 } from 'lucide-react'
 import { fileName, textFile, type HumanInput, type WorkspaceState } from '../shared/workspace.ts'
 import { Confirm } from './ui.tsx'
-import {ComputerFiles} from './ComputerFiles.tsx'
+import {ComputerFiles,type FileDraft} from './ComputerFiles.tsx'
 import {ComputerForm} from './ComputerForm.tsx'
 import type {ComputerState} from '../shared/computer.ts'
 import './workspace.css'
@@ -16,7 +18,7 @@ export const workspaceClient=crypto.randomUUID()
 export type WorkspaceTask={
   state?:WorkspaceState; busy:boolean; offline:boolean; submit:(goal:string)=>Promise<boolean>
 }
-export type WorkspaceHandle={stop:()=>Promise<void>}
+export type WorkspaceHandle={stop:()=>Promise<void>;showWeb:()=>void}
 type Props = {
   ref?:Ref<WorkspaceHandle>
   onUnavailable?:()=>void
@@ -58,6 +60,9 @@ export function Workspace(props:Props){
 function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,taskPanel}:Props){
   const [s,setState]=useState<ComputerState>()
   const [panel,setPanel]=useState<Panel>('web')
+  // The editor unmounts on panel changes. Keep only unsaved text and its
+  // original snapshot here. Ownership, dialogs and operations never resume.
+  const [fileDraft,setFileDraft]=useState<FileDraft>()
   const [full,setFull]=useState(false)
   const [visible,setVisible]=useState(true)
   const [error,setError]=useState('')
@@ -78,7 +83,7 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
   const sending=useRef(false)
   const queue=useRef(Promise.resolve())
   const clientRequest:Request=useCallback(async(path,body,signal)=>{
-    const response=await fetch('/v1/workspace/'+path,{
+    const response=await workspaceFetch('/v1/workspace/'+path,{
       method:body===undefined?'GET':'POST',body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',
       signal:signal?AbortSignal.any([lifetime.current.signal,signal]):lifetime.current.signal,
       headers:{'x-session-revision':String(sessionRev),'x-workspace-client':client,
@@ -97,6 +102,7 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
     if(token!==serial.current||lifetime.current.signal.aborted)return false
     const old=state.current
     if(!equalScope(old,next))setConfirm(undefined)
+    if(old?.id!==next.id||!next.persistent||next.state==='closed'||next.state==='error')setFileDraft(undefined)
     state.current=next
     if(!old||JSON.stringify(old)!==JSON.stringify(next)){
       setState(next)
@@ -116,6 +122,7 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
         state.current=undefined
         invalidate.current?.()
         setState(undefined)
+        setFileDraft(undefined)
         setConfirm(undefined)
         setError(message(e))
       }else setOffline(true)
@@ -171,6 +178,10 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
   const input:Input=useCallback(input=>{
     const scope=state.current
     if(!scope||!owns(scope)||locked.current)return Promise.resolve(false)
+    if(input.type==='navigate'&&privateWebInput(input.url)||input.type==='text'&&privateWebInput(input.text)){
+      setError(meetingBoundary)
+      return Promise.resolve(false)
+    }
     const run=queue.current.then(async()=>{
       const active=state.current
       if(!active||!equalScope(active,scope)||!owns(active)||locked.current||lifetime.current.signal.aborted)return false
@@ -204,7 +215,7 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
       if(!lifetime.current.signal.aborted)setFrames(new AbortController())
     }
   }
-  useImperativeHandle(ref,()=>({stop:()=>control('stop')}))
+  useImperativeHandle(ref,()=>({stop:()=>control('stop'),showWeb:()=>setPanel('web')}))
   const ready=s&&s.state!=='starting'&&s.state!=='closed'
   const broken=s?.state==='error'
   const mine=s&&owns(s)
@@ -274,6 +285,7 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
             <button className="btn" disabled={!!busy} onClick={()=>setConfirm('close')}>销毁当前环境</button></div>:
             panel==='web'||panel==='form'?<Viewer s={s} visible={visible} request={clientRequest} enabled={enabled} input={input} frames={frames.signal}/>:
             panel==='files'&&s.persistent?<ComputerFiles s={s} request={clientRequest} enabled={enabled} ready={!busy&&!offline&&!broken}
+              draft={fileDraft} setDraft={setFileDraft}
               error={setError} apply={async(route,body)=>{
                 const ok=await mutate(route,{id:s.id,epoch:s.epoch,...body},route)
                 if(ok&&route==='work')setPanel('steps')

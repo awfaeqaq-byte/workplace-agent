@@ -1,0 +1,15 @@
+.mac-meeting{display:grid;gap:12px;min-width:0;padding:15px 16px;border:1px solid var(--rule);border-radius:12px;background:var(--surface-soft);overflow-wrap:anywhere}
+.mac-meeting :is(.mac-heading,.mac-controls){display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.mac-heading>span,.mac-meeting .text-button,.mac-choices button{display:flex;align-items:center;gap:7px}
+.mac-heading>span{font-weight:650}
+.mac-heading svg,.mac-choices button[aria-pressed=true] svg{color:var(--green)}
+.mac-meeting p{margin:0;font-size:13px;line-height:1.65;color:var(--muted)}
+.mac-meeting>.btn{justify-self:start}
+.mac-meeting small{display:block;margin-top:3px;line-height:1.6;color:var(--muted)}
+.mac-choices{display:flex;flex-wrap:wrap;gap:8px}
+.mac-choices button{flex:1 1 130px;min-width:0;border:1px solid var(--rule);border-radius:10px;background:var(--surface);padding:10px 13px;text-align:left}
+.mac-choices button[aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft);color:var(--green)}
+.mac-choices button span{flex:1}
+.mac-controls .actions-row{flex-wrap:wrap}
+.mac-controls strong{font-size:14px;color:var(--green)}
+@media(max-width:560px){.mac-meeting{padding:12px}.mac-choices button{flex-basis:100%}.mac-meeting>.btn{width:100%}}

@@ -1,3 +1,4 @@
+import {workspaceFetch} from './workspace-intent.ts'
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {ArrowUpRight,ChevronRight,LockKeyhole,UserRoundPlus} from 'lucide-react'
 import {people} from '../shared/flows.ts'
@@ -14,7 +15,7 @@ const deadline=(stamp:string)=>wall(stamp)+':'+stamp.slice(17,19)
 const labels={offered:'待回应',joined:'已加入',declined:'已拒绝',expired:'已到期',left:'已退出',revoked:'已撤回'}
 
 async function get<T>(sessionRev:number,path:string,signal:AbortSignal,command?:GuestCommand):Promise<T>{
-  const response=await fetch('/v1/'+path,{method:command?'POST':'GET',cache:'no-store',
+  const response=await workspaceFetch('/v1/'+path,{method:command?'POST':'GET',cache:'no-store',
     headers:{'x-session-revision':String(sessionRev),...(command?{'content-type':'application/json'}:{})},
     body:command?JSON.stringify(command):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(8500)])})
   const data=await response.json()
@@ -68,7 +69,12 @@ export function useMeetingGuests(sessionRev:number,room?:RoomView){
     const timer=setTimeout(()=>{set(undefined);void refresh()},Math.max(1,when-Date.parse(view.now)))
     return ()=>clearTimeout(timer)
   },[view,refresh])
-  return {view,busy,message,error,refresh,clear:()=>{notice('');fail('')}}
+  // Host and invitation views poll independently. Never render a choice or
+  // withdrawal prompt from a different meeting while the other poll catches up.
+  const matches=!view?.stage||(room?.state==='listening'&&room.share&&room.id===view.stage.id)
+  const current=view&&!matches?{...view,stage:undefined,outgoing:[]}:view
+  useEffect(()=>{notice('');fail('')},[room?.id,room?.state])
+  return {view:current,busy,message,error,refresh,clear:()=>{notice('');fail('')}}
 }
 
 function Invite({stage,roles,busy,act}:{stage:NonNullable<GuestView['stage']>;roles:TeamRole[];busy:boolean;act:Act}){
@@ -90,8 +96,11 @@ function Invite({stage,roles,busy,act}:{stage:NonNullable<GuestView['stage']>;ro
       select([]);choose('');edit()
     }
   }
-  return <div className="mr-options">
-    <strong><UserRoundPlus size={16}/> 邀请其他岗位的管家</strong>
+  return <div className="mr-options mg-invite">
+    <div className="meet-line">
+      <strong><UserRoundPlus size={16}/> 邀请其他岗位的管家</strong>
+      <small>{preview===undefined?'选择接收岗位与原话':'核对披露范围'}</small>
+    </div>
     {!roles.length?<small>还没有其他可接收的岗位。可先到 <a href="#/team">成员与设备</a> 邀请同事，等对方加入后再选段。</small>:
       !stage.lines.length?<small>送入本场字幕后，在这里选择要披露的原话。疑似含凭据、链接或超过 {guestLimits.chars} 字的长句不会列出。</small>:
         preview===undefined?<><div className="meet-pair">
@@ -107,8 +116,8 @@ function Invite({stage,roles,busy,act}:{stage:NonNullable<GuestView['stage']>;ro
             </select>
           </label>
         </div>
-        <small>最近 {guestLimits.recent} 句中最多选 {guestLimits.max} 句。后续发言不会自动追加。结束本场将提前收回授权。</small>
-        <div className="mg-lines">
+        <small>从最近 {guestLimits.recent} 句中最多选 {guestLimits.max} 句。后续发言不会自动追加，会议结束即停止访问。</small>
+        <div className="mg-lines" role="group" aria-label="可披露的会议原话">
           {stage.lines.map(({id,text})=><label key={id} className="mr-check">
             <input type="checkbox" checked={chosen.includes(id)} disabled={!chosen.includes(id)&&selected.length>=guestLimits.max}
               onChange={e=>select(e.target.checked?[...selected.map(s=>s.id),id]:selected.map(s=>s.id).filter(k=>k!==id))}/>
@@ -116,7 +125,7 @@ function Invite({stage,roles,busy,act}:{stage:NonNullable<GuestView['stage']>;ro
           </label>)}
         </div>
         <div className="meet-line">
-          <small>选中 {selected.length} 句</small>
+          <small role="status">选中 {selected.length} 句{selected.length===guestLimits.max?'，已到上限':''}</small>
           <button className="btn" disabled={busy||!ready} onClick={()=>show(stage.rev)}>预览邀请<ChevronRight size={14}/></button>
         </div></>:<>
           <div className="meet-insight"><strong>披露预览</strong>{peer&&office(peer)} · 自发出起最多 {minutes} 分钟，本场最晚 {deadline(stage.expires)} 结束。</div>
@@ -152,14 +161,14 @@ function Participant({card,sessionRev,act,busy,onDraft,today}:{card:GuestCard;se
       .finally(()=>{if(!ctrl.signal.aborted)setSending(false)})
     return ()=>ctrl.abort()
   },[using,sessionRev])
-  return <article className="mr-options">
+  return <article className="mr-options mg-participant">
     <div className="meet-line">
       <strong>{office(card.peer)} 邀请本岗管家参会</strong>
       <span className="tag">{labels[card.state]}</span>
     </div>
     <small>限 {card.count} 句 · 北京时间 {deadline(card.expires)} 前有效</small>
     {card.state==='offered'?<>
-      <p>同意后仅在本设备查看选段。对方能看到参会状态，无法查看本岗资料、答复或执行结果。</p>
+      <p>接受后仅本设备可阅读选段。发起方只看到参会状态，看不到本岗资料、答复和复查结果。</p>
       <div className="actions-row">
         <button className="btn primary" disabled={busy} onClick={()=>void act({...base,op:'accept'},'已同意，选段仅供核对。')}>同意并查看选段</button>
         <button className="btn" disabled={busy} onClick={()=>void act({...base,op:'decline'},'已拒绝，未接收原文。')}>拒绝邀请</button>
@@ -168,9 +177,9 @@ function Participant({card,sessionRev,act,busy,onDraft,today}:{card:GuestCard;se
       {card.excerpts?.map((text,i)=><blockquote key={i} className="mg-quote">{text}</blockquote>)}
       {suggestions.length>0&&<div className="meet-insight">
         <strong>本岗管家建议</strong>
-        {[...new Set(suggestions.map(nextCheck))].map(text=><div key={text}>{text}</div>)}
+        {[...new Set(suggestions.map(item=>nextCheck(item.kind==='question'||item.kind==='change'?{...item,owner:''}:item)))].map(text=><div key={text}>{text}</div>)}
       </div>}
-      <small><LockKeyhole size={13}/> 发言仅供参考。复查只使用本人职责中已授权的本机资料，选段不会写入职责。退出或撤回不影响本人已确认的跟进。</small>
+      <small><LockKeyhole size={13}/> 复查只读取本岗已授权的本机资料，选段不会写入职责。退出或撤回不影响已确认的跟进。</small>
       {card.checkedJob?<a href={'#/live?job='+card.checkedJob} className="text-button">已提交一次复查，核对本岗结果 <ArrowUpRight size={14}/></a>:
         using?<div className="mg-own">
           {sending?<small>核对本岗位资料…</small>:error?<p className="meet-warning">{error}</p>:jobs.length?<label>本人本机职责

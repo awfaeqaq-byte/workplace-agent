@@ -100,6 +100,27 @@ function queue(job:LiveJob) {
   delete job.error
 }
 
+// The source revision advances on every scheduled check. Editing its actual
+// scope, in contrast, must fence even an answer that has not yet been sent.
+async function invalidateReplies(c:Client,id:string){
+  if(!(await c.query("SELECT to_regclass('public.live_handoffs') AS table_id")).rows[0].table_id)return
+  await c.query(`UPDATE live_handoffs SET review='{"state":"stale"}',review_token=NULL,review_until=NULL
+    WHERE job=$1 AND 'live-'||sender=current_setting('nexus.scope') AND review IS NOT NULL
+    AND status IN ('preview','pending','accepted','answered') AND expires>clock_timestamp()`,[id])
+}
+
+// The review worker has already locked the current source and its still-valid
+// replies. Never copy a reply to a run or reschedule a regular check here.
+export async function saveReplyRun(c:Client,job:LiveJob,run:LiveRun,scheduled:Date){
+  run.trace.unshift('收到岗位答复，已复算本岗资料。核查意见仅在有效工单内展示，未联网、未调用模型。')
+  if(job.approved!==run.tool?.version)delete job.approved
+  rememberRun(job,run)
+  job.runs=[run,...job.runs.slice(0,9)]
+  job.status='active'
+  delete job.error
+  await write(c,job,scheduled.toISOString())
+}
+
 export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Captured):Promise<LiveState>{
   return scoped(pool,s,scopeOf(s),async c=>{
     if(cmd.op==='create'){
@@ -141,6 +162,7 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
       }
       case 'remember':
         if(job.status==='running'||job.status==='queued')fail(409,'请等待本轮检查结束。')
+        if((job.book?.pinned??'')!==cmd.note)await invalidateReplies(c,job.id)
         setMemory(job,cmd.note)
         if(job.status!=='paused')queue(job)
         break
@@ -160,6 +182,8 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
         if(job.bid&&(!input.bid||bidScope(input.bid)!==bidScope(job.bid)))fail(409,'投标核查绑定原项目、标段和主体。其他对象请单独建立职责。')
         const changedResearch=!isDeepStrictEqual(job.research,input.research)||!isDeepStrictEqual(job.policy,input.policy)||!isDeepStrictEqual(job.crm,input.crm)||!isDeepStrictEqual(job.bid,input.bid)
         const changedSource=changedResearch||!!job.feed!==!!input.feed||!!job.notes!==!!input.notes||JSON.stringify(job.urls)!==JSON.stringify(input.urls)
+        if(changedSource||job.goal!==input.goal||job.notes!==input.notes||job.query!==input.query||!!job.onSignal!==!!input.onSignal)
+          await invalidateReplies(c,job.id)
         if(changedSource||job.goal!==input.goal||job.notes!==input.notes)retireProofs(job,new Date().toISOString(),'职责、资料或来源已调整，需重新验收。')
         if(job.book&&(job.goal!==input.goal||changedSource)){
           delete job.book.samples

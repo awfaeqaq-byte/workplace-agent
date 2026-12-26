@@ -36,6 +36,12 @@ async function init(pool:Pool){
     );
     CREATE INDEX IF NOT EXISTS handoff_job ON live_handoffs(job);
     CREATE INDEX IF NOT EXISTS handoff_tenant ON live_handoffs(tenant,expires);
+    -- Old or restored tickets have no review marker. They must never be
+    -- interpreted as new replies after an upgrade or backup restore.
+    ALTER TABLE live_handoffs ADD COLUMN IF NOT EXISTS review jsonb,
+      ADD COLUMN IF NOT EXISTS review_token uuid, ADD COLUMN IF NOT EXISTS review_until timestamptz;
+    CREATE INDEX IF NOT EXISTS handoff_review_queue ON live_handoffs(updated,job)
+      WHERE status='answered' AND review->>'state' IN ('pending','checking','failed');
     ALTER TABLE live_handoffs ENABLE ROW LEVEL SECURITY;
     DROP POLICY IF EXISTS handoff_parties ON live_handoffs;
     CREATE POLICY handoff_parties ON live_handoffs TO nexus_desk
@@ -63,6 +69,21 @@ async function init(pool:Pool){
   `))
 }
 const columns='id,rev,status,sender,recipient,question,excerpt,reply,expires,updated'
+// Only the sender can see whether or how the private job was rechecked.
+// A worker lease is never returned, even to the sender.
+const projection=columns+`,
+  CASE WHEN 'live-'||sender=current_setting('nexus.scope',true) THEN job END AS job,
+  CASE WHEN 'live-'||sender=current_setting('nexus.scope',true) AND status='answered'
+    THEN CASE WHEN review->>'state' IN ('pending','checking','failed')
+      AND EXISTS (SELECT 1 FROM live_jobs j WHERE j.id=live_handoffs.job AND j.body->>'status'='paused')
+      THEN '{"state":"paused"}'::jsonb ELSE review END END AS review`
+function visible(tickets:Ticket[]){
+  for(const ticket of tickets){
+    if(!ticket.job)delete ticket.job
+    if(!ticket.review)delete ticket.review
+  }
+  return tickets
+}
 type Clues={
   missing?:string[];signals?:{state:string;field:string;dimension:string}[]
   summary?:string;findings?:string[]
@@ -99,10 +120,8 @@ export function handoffTopics(goal:string,latest?:Clues|null):HandoffTopic[]{
 }
 type Board=Omit<HandoffState,'recipients'|'team'>
 async function state(c:Client):Promise<Board>{
-  const {rows:tickets}=await c.query<Ticket>('SELECT '+columns+
-    ",CASE WHEN 'live-'||sender=current_setting('nexus.scope',true) THEN job END AS job"+
+  const {rows:tickets}=await c.query<Ticket>('SELECT '+projection+
     " FROM live_handoffs WHERE status<>'preview' AND expires>clock_timestamp() ORDER BY updated DESC")
-  for(const ticket of tickets)if(!ticket.job)delete ticket.job
   const {rows}=await c.query<Omit<HandoffState['jobs'][number],'topics'>&{latest:Clues|null}>(`
     SELECT id,(body->>'rev')::int AS rev,body->>'goal' AS goal,length(body->>'notes')>0 AS "hasNotes",
       CASE WHEN body#>>'{runs,0,goal}'=body->>'goal' THEN jsonb_build_object(
@@ -111,7 +130,7 @@ async function state(c:Client):Promise<Board>{
         'summary',body#>>'{runs,0,summary}','findings',body#>'{runs,0,findings}') END AS latest
     FROM live_jobs WHERE body->>'status'<>'revoked' ORDER BY body->>'createdAt' DESC`)
   const jobs=rows.map(({id,rev,goal,hasNotes,latest})=>({id,rev,goal,hasNotes,topics:handoffTopics(goal,latest)}))
-  return {tickets,jobs}
+  return {tickets:visible(tickets),jobs}
 }
 async function own(c:Client,id:string){
   // live_jobs RLS only admits the current actor, including for draft creation.
@@ -128,8 +147,8 @@ async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promis
       fail(422,'摘录须来自这项职责当前的本机资料或最近一轮原文。')
     await c.query("DELETE FROM live_handoffs WHERE sender=$1 AND (expires<=clock_timestamp() OR (status='preview' AND updated<clock_timestamp()-interval '10 min'))",[s.actor])
     const {rows:[preview]}=await c.query<Ticket>(
-      'INSERT INTO live_handoffs(id,tenant,job,source_rev,sender,recipient,question,excerpt,expires) '+
-      "VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$9::int*interval '1 hour') RETURNING "+columns,
+      'INSERT INTO live_handoffs(id,tenant,job,source_rev,sender,recipient,question,excerpt,expires,review) '+
+      `VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$9::int*interval '1 hour','{"state":"ready"}') RETURNING `+columns,
       [randomUUID(),s.tenant,job.id,job.rev,s.actor,cmd.recipient,cmd.question,cmd.excerpt,cmd.hours])
     return {...await state(c),preview}
   }
@@ -169,6 +188,9 @@ async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promis
       return {...await state(c),draft:{goal:ticket.question,notes}}
   }
   const result=await c.query("UPDATE live_handoffs SET status=$1,reply=$2,rev=rev+1,updated=clock_timestamp(),"+
+    `review=CASE WHEN $1 IN ('withdrawn','sealed','declined') THEN NULL
+      WHEN $1='answered' AND review->>'state'='ready' THEN '{"state":"pending"}'::jsonb ELSE review END,
+     review_token=NULL,review_until=NULL,`+
     "question=CASE WHEN $1='withdrawn' THEN '' ELSE question END,excerpt=CASE WHEN $1='withdrawn' THEN '' ELSE excerpt END "+
     "WHERE id=$3 AND expires>clock_timestamp()",[next,reply,cmd.id])
   if(!result.rowCount)fail(404)
@@ -217,9 +239,9 @@ export async function registerHandoff(app:FastifyInstance,pool:Pool,auth:(req:Fa
     return scoped(pool,s,'live-'+s.actor,async c=>{
       const check=await c.query("SELECT 1 FROM live_jobs WHERE id=$1 AND body->>'status'<>'revoked' FOR SHARE",[job])
       if(!check.rowCount)fail(404)
-      const {rows:tickets}=await c.query<Ticket>('SELECT '+columns+",job FROM live_handoffs WHERE job=$1 AND sender=$2 "+
+      const {rows:tickets}=await c.query<Ticket>('SELECT '+projection+" FROM live_handoffs WHERE job=$1 AND sender=$2 "+
         "AND status IN ('answered','declined','sealed') AND expires>clock_timestamp() ORDER BY updated DESC",[job,s.actor])
-      return {tickets,team:!!s.device}
+      return {tickets:visible(tickets),team:!!s.device}
     })
   })
   app.post(path,async req=>{

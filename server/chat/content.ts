@@ -1,7 +1,8 @@
 import {containsSecretLike} from '../upstream/orca/support.ts'
+import {hasMeetingAccess} from '../../shared/meeting-links.ts'
 
 export function sensitive(text:string){
-  return containsSecretLike(text)||/(?:密码|口令|令牌|密钥|password|api[_ -]?key|token)\s*[:：=]\s*\S/i.test(text)||
+  return containsSecretLike(text)||hasMeetingAccess(text)||/(?:密码|口令|令牌|密钥|password|api[_ -]?key|token)\s*[:：=]\s*\S/i.test(text)||
     // oxlint-disable-next-line no-control-regex -- Reject or strip control bytes at the input boundary.
     /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/u.test(text)
 }

@@ -1,6 +1,8 @@
+import {workspaceFetch} from './workspace-intent.ts'
 import {useEffect,useState} from 'react'
 import {people} from '../shared/flows.ts'
 import {handoffLabels,type Ticket} from '../shared/handoff.ts'
+import {HandoffReview} from './HandoffReview.tsx'
 
 // Do not share cache entries between identities. The sidebar uses the count
 // endpoint exclusively. Reply text is requested only inside an open panel.
@@ -15,7 +17,7 @@ function useAuthorized<T>(sessionRev:number,route:string,changed?:string){
       const token=++seq
       if(document.hidden||denied){set(undefined);return}
       try{
-        const res=await fetch('/v1/'+route,{cache:'no-store',
+        const res=await workspaceFetch('/v1/'+route,{cache:'no-store',
           headers:{'x-session-revision':String(sessionRev)},
           signal:AbortSignal.any([controller.signal,AbortSignal.timeout(4800)])})
         if(token!==seq||controller.signal.aborted)return
@@ -55,14 +57,25 @@ export function HandoffBadge({sessionRev}:{sessionRev:number}){
 type Source={sessionRev:number;job:string}
 function Replies({sessionRev,job}:Source){
   const data=useAuthorized<{tickets:Ticket[];team:boolean}>(sessionRev,'live/handoffs/replies?job='+encodeURIComponent(job))
+  // Expire open replies locally as well. A delayed poll must never keep a
+  // time-limited opinion or its private follow-up readable past expiry.
+  const [tick,expire]=useState(0)
+  useEffect(()=>{
+    const expires=data?.tickets.map(t=>Date.parse(t.expires)).filter(at=>at>tick)
+    if(!expires?.length)return
+    const timer=setTimeout(()=>expire(Date.now()),Math.max(0,Math.min(...expires)-Date.now()+5))
+    return ()=>clearTimeout(timer)
+  },[data,tick])
   const tickets=data?.tickets.filter(t=>Date.parse(t.expires)>Date.now())??[]
   if(!tickets.length)return <p className="live-fine">
     {data===null?'当前无法核验，已隐藏答复。':data?'暂无可见核查意见。':'正在核验权限…'}</p>
   return <div className="live-stack">
-    {tickets.map(t=><div key={t.id}>
+    {tickets.map(t=><div className="ho-reply" key={t.id}>
       <strong>{people[t.recipient][data?.team?1:0]} · {handoffLabels[t.status]}</strong>
       <p className="live-fine">{t.question}</p>
       {t.reply&&<p style={{whiteSpace:'pre-wrap'}}>{t.reply}</p>}
+      {t.reply&&<HandoffReview review={t.review}/>}
+      <a className="text-button" href={'#/handoff?ticket='+encodeURIComponent(t.id)}>查看协作工单</a>
     </div>)}
     <small className="live-fine">意见不构成业务审批。来源撤权、答复收回或到期后将隐藏。</small>
   </div>

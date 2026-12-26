@@ -1,0 +1,334 @@
+import {setTimeout as wait} from 'node:timers/promises'
+import type {Ref} from '../../shared/chat.ts'
+import {localSearchSite,type WebIntent,type WebTask} from '../../shared/web-intent.ts'
+import {sensitive} from '../chat/content.ts'
+import {Workspace,localMessage,plain} from './workspace.ts'
+import {home,publicAddress} from './network.ts'
+import {searchEngine} from './start-page.ts'
+
+export const verificationNotice='站点要求人工验证，已暂停。请在浏览器中核对页面，或指定其他公开来源。'
+export const unavailableNotice='目标页面暂时不可访问，未能核对网页内容。'
+export function pageIssue(snapshot:string){
+  const title=snapshot.match(/^标题 ([^\n]*)/u)?.[1]??''
+  const url=snapshot.match(/^网址 (https?:\/\/\S+)/m)?.[1]
+  const address=url&&URL.canParse(url)?new URL(url):undefined
+  const body=(snapshot.split(/\n正文[^\n]*\n/)[1]??'').trim().slice(0,260)
+  if(/^(?:[^\s]{0,10}(?:安全验证|访问验证|用户验证|人机验证|验证码|访问异常)|just a moment|captcha\b|verify (?:that )?you)/i.test(title)||
+    /^(?:captcha|verify|vcode)\./i.test(address?.hostname??'')||/\/(?:captcha|antispider|verifycode|wappass\/verify)(?:\/|$)/i.test(address?.pathname??'')||
+    /(?:请完成(?:下方|以下)?(?:安全|人机)?验证|请(?:输入|填写)验证码|拖动滑块[^\n]{0,10}验证|访问过于频繁|verify you are human)/i.test(body))return verificationNotice
+  if(/^(?:Access denied|Forbidden\b|[45]\d\d\b|页面不存在|拒绝访问|访问受限|无法访问此网站)/i.test(title))return unavailableNotice
+  return ''
+}
+
+type Navigation={text:string;refs:Ref[];question:boolean}
+const stopped=(text:string):Navigation=>({text,refs:[],question:true})
+
+// An HTTP 200 and the query echoed in a title do not prove that results
+// exist. Require a real visible result heading from the selected search page.
+export function navigationResult(intent:WebIntent,snapshot:string):Navigation{
+  const issue=pageIssue(snapshot)
+  if(issue)return stopped(issue)
+  const heading=snapshot.split(/\n正文[^\n]*\n/)[0]
+  const raw=heading.match(/^网址 (https?:\/\/\S+)$/m)?.[1]
+  const title=plain(heading.match(/^标题 ([^\n]*)$/m)?.[1]??'',125)
+  if(!raw||raw===home||!URL.canParse(raw)||title==='正在跳转')return stopped('尚未到达目标页面，请查看本机浏览器。')
+  const url=new URL(publicAddress(raw))
+  const body=plain(snapshot.split(/\n正文[^\n]*\n/)[1]??'',250)
+  const siteSearch=intent.kind==='open'&&intent.target.startsWith('https://search.bilibili.com/all?keyword=')
+  const resultTitles=[...heading.matchAll(/^结果标题 (.+)$/gm)].map(m=>plain(m[1],100)).filter(Boolean)
+  const site=siteSearch?'B 站':searchEngine.name
+  if(intent.kind==='search'||siteSearch){
+    const query=siteSearch?new URL(intent.target).searchParams.get('keyword')!:intent.target
+    const expected=siteSearch?new URL(intent.target):new URL(searchEngine.url)
+    const matches=siteSearch?(url.searchParams.has('keyword')?url.searchParams.get('keyword')===query:
+      title.toLowerCase().includes(query.toLowerCase())):url.searchParams.get(searchEngine.param)===query
+    if(url.origin!==expected.origin||url.pathname!==expected.pathname||!matches||!resultTitles.length)
+      return stopped('已请求'+site+'搜索「'+query+'」，但当前页面没有可核对的结果标题。请查看浏览器画面。')
+    const items=resultTitles.slice(0,3)
+    if(!siteSearch)expected.searchParams.set(searchEngine.param,query)
+    return {text:'已在'+site+'搜索「'+query+'」。当前可见的结果有\n'+items.map((t,i)=>(i+1)+'. '+t).join('\n'),
+      refs:[{id:'网页 1',title:title||site+'搜索',quote:expected.href+'\n'+items.join(' · ')}],question:false}
+  }
+  if(!title||!body||body==='暂未读到可见正文。')return stopped('已导航到 '+url.hostname+'，还没有读到可核对的页面内容。')
+  const requested=new URL(intent.target)
+  if(url.hostname!==requested.hostname)return stopped('网站跳转到了 '+url.hostname+'。请在本机浏览器核对目标站点。')
+  const prefix=intent.siteName?'本机站点目录匹配到 '+url.hostname+'。':''
+  return {text:prefix+'已在本机浏览器打开「'+title+'」。',refs:[{id:'网页 1',title,quote:url.href+'\n'+body}],question:false}
+}
+
+// A single navigation. If a search starts with a tall placeholder panel,
+// inspect up to two more screens without resending the query or clicking.
+async function visit(desk:Workspace,intent:WebIntent,lease:Lease,verify:()=>Promise<void>){
+  const check=async()=>{
+    lease.signal.throwIfAborted()
+    await verify()
+    lease.signal.throwIfAborted()
+  }
+  try{
+    await check()
+    const target=intent.kind==='open'?publicAddress(intent.target):intent.target
+    await desk.act({tool:intent.kind,target,value:''},lease.epoch,lease.signal,verify)
+    let answer=stopped('网页尚未加载完成，请查看本机浏览器。')
+    let snapshot=''
+    for(const ms of [280,580,760,1100]){
+      await wait(ms,undefined,{signal:lease.signal})
+      await check()
+      try{snapshot=await desk.inspect(lease.signal)}
+      catch(e){
+        lease.signal.throwIfAborted()
+        if((e as {statusCode?:number}).statusCode||ms===1100)throw e
+        continue
+      }
+      const observed=desk.pageVersion
+      await check()
+      if(observed!==desk.pageVersion)continue
+      answer=navigationResult(intent,snapshot)
+      if(!answer.question||pageIssue(snapshot))break
+      if(intent.kind==='search'&&(ms===580||ms===760)){
+        const raw=snapshot.match(/^网址 (https?:\/\/\S+)$/m)?.[1]
+        if(!raw||!URL.canParse(raw))continue
+        const current=new URL(raw)
+        if(current.origin+current.pathname===searchEngine.url&&current.searchParams.get(searchEngine.param)===intent.target){
+          await desk.act({tool:'scroll',target:'down',value:''},lease.epoch,lease.signal,verify)
+        }
+      }
+    }
+    desk.note(answer.question?'未能核对页面':'已核对当前网页',answer.refs[0]?.title??answer.text)
+    return {answer,snapshot}
+  }catch(e){
+    lease.signal.throwIfAborted()
+    if((e as {statusCode?:number}).statusCode)throw e
+    const reason=localMessage(e)
+    desk.note('网页操作未完成',reason)
+    return {answer:stopped('网页操作未完成。'+reason),snapshot:''}
+  }
+}
+
+type Lease=Awaited<ReturnType<Workspace['acquire']>>
+export async function navigateLocal(desk:Workspace,intent:WebIntent,signal:AbortSignal,verify:()=>Promise<void>){
+  return (await visit(desk,intent,await desk.acquire(signal),verify)).answer
+}
+
+type ThreadStamp={id:string;previous?:string;turn:string}
+type Receipt={
+  thread:string;turn:string;epoch:number;pageVersion:number;url:string
+  results:{title:string;href:string}[]
+}
+type Summarize=(evidence:{title:string;text:string},signal:AbortSignal)=>Promise<string>
+// The browser context, its handles and the addresses of unselected results
+// never enter chat history. A receipt is useful only to the very next turn.
+const receipts=new WeakMap<Workspace,Receipt>()
+const stale='上一轮网页已变化或不在这次对话中。请先说「重新读取当前页面」或重新搜索，再选择结果。'
+const unconfirmed='当前页还没有可以核对的标题和正文，请检查浏览器画面。'
+function pageData(snapshot:string){
+  const [head,body]=snapshot.split(/\n正文[^\n]*\n/,2)
+  const raw=head.match(/^网址 (https?:\/\/\S+)$/m)?.[1]
+  const title=plain(head.match(/^标题 (.+)$/m)?.[1]??'',125)
+  const text=plain(body??'',1900)
+  if(!raw||raw===home||!title||title==='正在跳转'||!text||text==='暂未读到可见正文。')return
+  return {url:publicAddress(raw),title,text}
+}
+function searchAt(url:string):WebIntent|undefined{
+  const parsed=new URL(url)
+  const base=parsed.origin+parsed.pathname
+  if(base===searchEngine.url&&parsed.searchParams.get(searchEngine.param))
+    return {kind:'search',target:parsed.searchParams.get(searchEngine.param)!}
+  if(base==='https://search.bilibili.com/all'&&parsed.searchParams.get('keyword'))
+    return {kind:'open',target:base+'?keyword='+encodeURIComponent(parsed.searchParams.get('keyword')!)}
+}
+function matchesDestination(requested:string,actual:string){
+  const link=new URL(requested),arrived=new URL(actual)
+  if(link.origin===arrived.origin&&link.pathname===arrived.pathname)return true
+  // These engines expose a redirect link, not the destination itself.
+  // The existing network guard processes every Location separately.
+  return link.origin===new URL(searchEngine.url).origin&&link.pathname==='/link'&&arrived.origin!==link.origin
+}
+
+export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal,verify:()=>Promise<void>,
+  thread:ThreadStamp,summarize?:Summarize):Promise<Navigation>{
+  const prior=receipts.get(desk)
+  receipts.delete(desk)
+  const lease=await desk.acquire(signal)
+  let snapshot='',refs:Ref[]=[],answer=''
+  let scene:number|undefined
+  const review=async()=>{
+    lease.signal.throwIfAborted()
+    await verify()
+    lease.signal.throwIfAborted()
+    if(scene!==undefined&&scene!==desk.pageVersion)throw Error(stale)
+  }
+  const pause=(reason:string):Navigation=>{
+    desk.note('需要核对网页',reason)
+    return {text:reason,refs,question:true}
+  }
+  const read=async()=>{
+    await review()
+    snapshot=await desk.inspect(lease.signal)
+    const observed=desk.pageVersion
+    await review()
+    if(observed!==desk.pageVersion)throw Error(stale)
+  }
+  try{
+    await review()
+    let navigation=task.intent
+    if(!navigation){
+      if(!task.current&&(!prior||prior.thread!==thread.id||prior.turn!==thread.previous||prior.epoch!==lease.epoch||
+        prior.pageVersion!==desk.pageVersion))return pause(stale)
+      scene=desk.pageVersion
+      await read()
+      if(pageIssue(snapshot))return pause(pageIssue(snapshot))
+      const current=pageData(snapshot)
+      if(!task.current&&(!prior||current?.url!==prior.url))return pause(stale)
+      if(task.refine){
+        const site=current&&localSearchSite(current.url)
+        if(!site)return pause('当前站点不支持直接续搜。请明确说「在 B 站搜…」或「用百度搜…」。')
+        navigation=site==='B 站'?{kind:'open',target:'https://search.bilibili.com/all?keyword='+encodeURIComponent(task.refine)}:
+          {kind:'search',target:task.refine}
+      }
+    }
+    if(navigation){
+      const visitResult=await visit(desk,navigation,lease,verify)
+      if(visitResult.answer.question)return visitResult.answer
+      snapshot=visitResult.snapshot
+      refs=visitResult.answer.refs
+      answer=visitResult.answer.text
+      scene=desk.pageVersion
+    }
+    const issue=pageIssue(snapshot)
+    if(issue)return pause(issue)
+    if(task.scroll){
+      await review()
+      await desk.act({tool:'scroll',target:task.scroll,value:''},lease.epoch,lease.signal,verify)
+      scene=desk.pageVersion
+      await read()
+      if(pageIssue(snapshot))return pause(pageIssue(snapshot))
+      answer=''
+      refs=[]
+    }
+    let page=pageData(snapshot)
+    if(!page)return pause(unconfirmed)
+    const search=searchAt(page.url)
+    if(!answer&&search){
+      const found=navigationResult(search,snapshot)
+      if(found.question)return pause(found.text)
+      refs=found.refs
+      answer=found.text.replace(/^已在.+?搜索「.+?」。/,'')
+    }
+    if(task.view==='results'&&!search)return pause('当前页面没有可核对的搜索结果。请先指定站点和搜索词。')
+    if(task.result){
+      if(!search)return pause('当前不是已核对的搜索结果页。请先搜索，再选择结果。')
+      const index=task.result-1
+      const link=desk.searchResults[index]
+      if(!link?.ref||!link.href)return pause('未找到第 '+task.result+' 条结果对应的可用公开链接。请查看当前结果，或接管后选择。')
+      if(!navigation&&(!prior||prior.results[index]?.title!==link.title||prior.results[index]?.href!==link.href))
+        return pause(stale)
+      const destination=publicAddress(link.href)
+      await review()
+      desk.note('核对第 '+task.result+' 条结果',link.title)
+      await desk.act({tool:'click',target:link.ref,value:''},lease.epoch,lease.signal,verify)
+      // A popup can still be committing its document. Only observe during
+      // this grace period. Never repeat the click or infer success from it.
+      scene=undefined
+      const source=page.url
+      page=undefined
+      // A new tab may still be blank while the network layer is selecting
+      // a reachable address. Keep observing for its document timeout. Do not
+      // repeat a click, a navigation, or a search, even after a read fails.
+      const started=Date.now(),until=started+16_000
+      let delayed=false
+      for(let attempt=0;Date.now()<until;attempt++){
+        await wait(Math.min([140,320,720][attempt]??1200,Math.max(0,until-Date.now())),undefined,{signal:lease.signal})
+        if(!delayed&&Date.now()-started>=2600){
+          delayed=true
+          desk.note('等待结果页面载入','已点击一次，正在核对目标地址与可见文字。')
+        }
+        try{await read()}
+        catch(e){
+          lease.signal.throwIfAborted()
+          if(!(e instanceof Error&&e.message==='暂时无法读取页面，请等待网页载入。'))throw e
+          continue
+        }
+        if(pageIssue(snapshot))return pause('已核对第 '+task.result+' 条搜索结果，目标页面暂时无法读取。'+pageIssue(snapshot))
+        const next=pageData(snapshot)
+        if(!next||next.url===source)continue
+        if(!matchesDestination(destination,next.url))return pause('链接跳转到了其他页面，已暂停。请确认浏览器中的目标地址。')
+        page=next
+        break
+      }
+      if(!page)return pause('已尝试打开第 '+task.result+' 条结果，但没有核对到新的页面。请查看浏览器画面。')
+      scene=desk.pageVersion
+      answer='已打开第 '+task.result+' 条「'+link.title+'」。'
+      desk.note('已核对结果页面',page.title)
+    }
+    await review()
+    if(desk.pageExcerpt&&(!search||task.result)){
+      page.text=plain(desk.pageExcerpt,1900)
+      const reference=refs.find(ref=>ref.quote.startsWith(page!.url+'\n'))
+      if(reference)reference.quote=page.url+'\n'+plain(page.text,260)
+    }
+    if(!refs.some(ref=>ref.quote.startsWith(page.url+'\n'))&&(!search||task.result)){
+      refs.push({id:'网页 '+(refs.length+1),title:page.title,quote:page.url+'\n'+plain(page.text,260)})
+    }
+    const list=search&&!task.result
+    const text=list?desk.searchResults.map((r,i)=>(i+1)+'. '+r.title).join('\n'):page.text
+    const detail='标题　'+page.title+'\n当前可见内容\n'+text
+    if(task.view==='title')answer='标题　'+page.title
+    else if(!list&&(!answer||task.view==='text'||task.scroll||task.result))
+      answer=(task.result?answer+'\n':'')+detail
+    if(task.summarize){
+      if(!summarize)return pause('已经读取页面，暂时无法生成摘要。')
+      desk.note('整理当前可见内容','仅使用已核对的标题和可见文字。')
+      const summary=await summarize({title:page.title,text},lease.signal).then(value=>value.trim(),()=>undefined)
+      await review()
+      if(!summary||sensitive(summary))return pause('已读取页面，暂时无法生成可核对的摘要。可查看下方网页依据，或稍后重新总结当前页。')
+      answer=(list?'根据当前可见的搜索标题整理':'根据「'+page.title+'」当前可见内容整理')+'\n'+summary.slice(0,2400).toWellFormed()
+    }
+    if(task.file){
+      if(desk.browserOnly)return pause('页面已读取。本机临时浏览器不支持新建文件，未保存。')
+      const output=(task.summarize||list||task.view==='title'?answer:detail)+'\n\n来源　'+page.url
+      await review()
+      const written=await desk.act({tool:'write_file',target:task.file,value:output},lease.epoch,lease.signal,verify)
+      await review()
+      answer+='\n\n'+written
+    }
+    if(scene!==undefined)receipts.set(desk,{thread:thread.id,turn:thread.turn,epoch:lease.epoch,pageVersion:scene,
+      url:page.url,results:list?desk.searchResults.map(({title,href})=>({title,href})):[]})
+    if(!task.intent||task.view||task.summarize||task.file)desk.note('已核对网页内容',page.title)
+    return {text:answer,refs,question:false}
+  }catch(e){
+    signal.throwIfAborted()
+    if(lease.signal.aborted){
+      // The owner may have already completed an in-flight operation. Re-read
+      // after release, never replay a click, navigation, summary or file save.
+      const renewed=await desk.acquire(signal)
+      await verify()
+      renewed.signal.throwIfAborted()
+      const visible=await desk.inspect(renewed.signal).catch(()=>undefined)
+      const pageVersion=desk.pageVersion
+      await verify()
+      renewed.signal.throwIfAborted()
+      const issue=visible&&pageIssue(visible)
+      // A read-only goal can already be satisfied by the page the user
+      // handed back. Match the entire requested URL, never only the host.
+      if(visible&&!issue&&pageVersion!==undefined&&pageVersion===desk.pageVersion&&
+        task.intent?.kind==='open'&&!task.result&&!task.summarize&&!task.file&&!task.scroll&&task.view!=='results'){
+        const requested=task.intent.target
+        const arrived=visible.split('\n',2)[1]
+        if(arrived==='网址 '+requested&&!searchAt(requested)){
+          const page=pageData(visible)
+          if(page){
+            const body=plain(desk.pageExcerpt||page.text,1900)
+            receipts.set(desk,{thread:thread.id,turn:thread.turn,epoch:renewed.epoch,pageVersion,url:page.url,results:[]})
+            desk.note('已重新读取你交还的目标网页',page.title)
+            return {text:'已核对你交还的目标页面「'+page.title+'」。'+(task.view==='text'?'\n当前可见内容\n'+body:''),
+              refs:[{id:'网页 1',title:page.title,quote:page.url+'\n'+plain(body,260)}],question:false}
+          }
+        }
+      }
+      return pause('你接管后已交还。'+(issue||(!visible?'当前页面暂时无法读取。':'已重新读取当前页面。'))+
+        '剩余步骤已暂停。请核对现场后再继续，已经发出的操作不会自动重复。')
+    }
+    if((e as {statusCode?:number}).statusCode)throw e
+    return pause('网页任务未完成。'+localMessage(e))
+  }
+}

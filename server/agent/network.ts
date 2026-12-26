@@ -9,6 +9,7 @@ import {linkCarriesCredential} from '../upstream/orca/support.ts'
 import {fileName} from './sandbox.ts'
 import {startPage} from './start-page.ts'
 import {sensitive} from '../chat/content.ts'
+import {meetingBoundary,privateWebInput} from '../../shared/web-intent.ts'
 
 export const home='https://start.nexus.test/'
 const max=8*1024*1024
@@ -22,6 +23,7 @@ export function publicAddress(raw:string){
   if(raw===home)return raw
   let u:URL
   try{u=new URL(raw)}catch{throw Error('请输入完整的网页地址。')}
+  if(raw.length<=4096&&privateWebInput(u.href))throw Error(meetingBoundary)
   if(raw.length>4096||!['https:','http:'].includes(u.protocol)||u.port||u.username||u.password||
     u.hostname.endsWith('.')||!u.hostname.includes('.')||special.test(u.hostname)||linkCarriesCredential(raw)||
     isIP(u.hostname)&&!publicIp(u.hostname)||u.hostname.includes(':')||sensitive(decode(raw)))throw Error(addressError)

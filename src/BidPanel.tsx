@@ -1,4 +1,5 @@
 import {useState} from 'react'
+import {ChevronDown} from 'lucide-react'
 import {bidColumns,bidKind,bidPhase,receiptFields,type BidGrant,type BidReport} from '../shared/bid.ts'
 import './bid.css'
 
@@ -6,7 +7,7 @@ type Props={input?:BidGrant;locked:boolean;change:(value?:BidGrant)=>void}
 export function BidSettings({input,locked,change}:Props){
   const [open,setOpen]=useState(!!input)
   return <details className="nx-bid-config" open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary>投标结果核验 · {input?'本机档案':'可选'}</summary>
+    <summary>投标结果核验 · {input?'本机档案':'可选'} <ChevronDown size={16} aria-hidden="true"/></summary>
     <label className="live-feed-toggle">
       <input type="checkbox" disabled={locked} checked={!!input} onChange={e=>change(e.target.checked?
         {confirmed:true,project:'',lot:'',party:'',receipt:'',archive:''}:undefined)}/>

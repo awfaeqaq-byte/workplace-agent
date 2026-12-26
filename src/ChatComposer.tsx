@@ -1,0 +1,225 @@
+import {useLayoutEffect,useRef,type RefObject} from 'react'
+import {
+  ArrowRight,ArrowUp,ArrowUpRight,ChartNoAxesCombined,ChevronDown,Clock3,
+  Database,FileCheck2,Globe2,ListChecks,Mail,MessagesSquare,Monitor,Radar,
+  RefreshCw,Search,Square,Terminal,TrendingUp,Workflow,Wrench,X,
+} from 'lucide-react'
+import {sources,type Engine,type Source,type Turn} from '../shared/chat.ts'
+import {localSearchSite,type WebTask} from '../shared/web-intent.ts'
+import {draftIssue,limits,watchInput,type ChatMode} from './chat-draft.ts'
+import {watchDraft} from './watch-intent.ts'
+import {chatMeeting} from './meeting-intent.ts'
+
+const suggestions=[
+  {icon:Mail,title:'跟进老客户',label:'查历史询价，起草回访邮件',prompt:'查一下远川设备二号线的历史询价，帮我写一封简短的回访邮件。'},
+  {icon:ListChecks,title:'整理会议待办',label:'列出负责人和截止时间',prompt:'把交期评审整理成一份按人分工的待办清单，标出最后确认的时间。'},
+  {icon:TrendingUp,title:'核对一笔毛利',label:'对照运价和成本，解释差额',prompt:'乙线毛利为什么只有 800 元？帮我核对一下计算过程。'},
+]
+const personal=[
+  {icon:ListChecks,title:'整理我的记录',label:'提炼行动、时间和待核问题',prompt:'请从下面的记录中提取行动、时间和缺口。'},
+  {icon:Mail,title:'准备内部回复',label:'梳理重点，起草一封回复',prompt:'整理成简短的内部回复，不直接发送。'},
+  {icon:FileCheck2,title:'核查依据',label:'找出有待补充的材料',prompt:'请逐条核查以下说法的依据。'},
+]
+const monitoring=[
+  {icon:Wrench,title:'设备运行与报价',label:'对照异常、残值和更换成本',prompt:'每天检查产线机械臂的停机时长和良品率，结合最新报价和设备残值，评估是否值得更换。'},
+  {icon:Radar,title:'追踪投标结果',label:'复查公告原文和更正记录',prompt:'每天复查采购公告，核对投标项目、标段和更正记录，发现正式结果时告诉我。'},
+  {icon:FileCheck2,title:'复核政策变化',label:'找出内部制度需要核查的地方',prompt:'每周跟进公开政策变化，对照现行内部制度，标出需要核查的条款。'},
+]
+const execution=[
+  {icon:ChartNoAxesCombined,title:'汇总停机时长',label:'按产线统计停机分钟',prompt:'按产线汇总停机分钟'},
+  {icon:Workflow,title:'试算加权合格率',label:'合并各批次的产量和合格数',prompt:'根据各批次的实际产量计算整体合格率'},
+  {icon:ListChecks,title:'核对交付承诺',label:'区分已确认和待核实的事项',prompt:'哪些事项已经确认，哪些还要核实？'},
+]
+const tasks=[
+  {icon:Globe2,title:'打开网页并保存',label:'将网页标题和正文保存为文件',prompt:'打开 https://example.com，读取网页标题和正文，保存为 example.txt'},
+  {icon:Search,title:'搜索公开资料',label:'搜索 Playwright 并概括结果',prompt:'搜索 Playwright，告诉我看到了什么'},
+  {icon:Terminal,title:'运行终端命令',label:'查看当前目录，计算 125 × 8',prompt:'在终端执行 pwd，再运行 calc 125*8'},
+]
+const browserTasks=[
+  {icon:Globe2,title:'核对网页内容',label:'读取 example.com 的标题和正文',prompt:'打开 https://example.com，读取网页标题和正文。'},
+  tasks[1],
+  {icon:FileCheck2,title:'查看版本信息',label:'核对 Python 官方下载页的版本',prompt:'打开 https://www.python.org/downloads/，核对页面列出的版本和发布日期。'},
+]
+const modes=[
+  {id:'chat',name:'对话',icon:MessagesSquare},
+  {id:'watch',name:'持续跟进',icon:Radar},
+  {id:'studio',name:'执行任务',icon:Workflow},
+] as const
+const mayNeedComputer=(text:string)=>/打开(?:网址|浏览器|网页|\s*https?:\/\/)|使用电脑|用浏览器|浏览器搜索|(?:在|用)(?:工作区)?终端|搜索(?:网页|公开资料)/i.test(text)
+  &&!/[?？「」“”"‘’]|不要|不用|不必|禁止|别|怎么|能否|可以吗|请问|如何|解释/.test(text)
+
+type Props={
+  text:string;source:Source;mode:ChatMode;minutes?:number;team?:boolean
+  web:WebTask|null
+  empty:boolean;computer:boolean;browserOnly:boolean;disabled:boolean;sending:boolean
+  engine:Engine;last?:Turn;blocked:string|false;input:RefObject<HTMLTextAreaElement|null>
+  update:(text:string)=>void;setSource:(source:Source)=>void;setMode:(mode:ChatMode)=>void
+  setMinutes:(minutes:number)=>void;toggleComputer:(on:boolean)=>void
+  retry:()=>void;retrying:boolean;stop:()=>void;submit:(mode:ChatMode,goal:string)=>void
+  fill:(s:string)=>void
+}
+const placeholder=(mode:ChatMode,empty:boolean,computer:boolean,browserOnly:boolean)=>{
+  if(computer)return browserOnly?'输入公开网址，或告诉我你想查什么…':'告诉我想访问的网页、要查的内容或要处理的文件…'
+  if(mode==='watch')return '需要持续关注什么？出现哪些变化时提醒你？'
+  if(mode==='studio')return '描述想得到的结果，下一步可以添加数据或选择工具…'
+  return empty?'交代一件事，或粘贴一段文字让我帮你改…':'继续追问，或告诉我要改哪里…'
+}
+
+function webPreview(task:WebTask,last?:Turn){
+  const {intent,result,view,scroll,summarize,file}=task
+  const steps:string[]=[]
+  if(task.refine){
+    const site=localSearchSite(last?.refs.at(-1)?.quote.split('\n')[0]??'')
+    steps.push(site?'在'+site+'继续搜索「'+task.refine+'」':'先核对上次访问的站点，再站内搜索「'+task.refine+'」')
+  }else if(intent?.kind==='search')steps.push('通过百度搜索「'+intent.target+'」')
+  else if(intent){
+    const url=new URL(intent.target)
+    if(intent.siteName)steps.push('本机站点目录匹配到 '+url.hostname+'，发送后直接打开')
+    else if(url.origin==='https://search.bilibili.com'&&url.pathname==='/all'&&url.searchParams.get('keyword'))
+      steps.push('在 B 站搜索「'+url.searchParams.get('keyword')+'」')
+    else steps.push('打开 '+url.hostname)
+  }else if(!result&&!scroll)steps.push('核对当前页')
+  if(result)steps.push('打开第 '+result+' 条结果')
+  if(scroll)steps.push('向'+(scroll==='down'?'下':'上')+'滚动一屏')
+  if(view)steps.push(view==='title'?'读取标题':view==='results'?'列出可见结果':'读取可见内容')
+  if(summarize)steps.push('交给 Codex 总结')
+  if(file)steps.push('新建 '+file)
+  return (intent?.siteName?'':'本机浏览器 · ')+steps.join(' → ')
+}
+
+function ModelIssue({engine,retry,retrying}:Pick<Props,'engine'|'retry'|'retrying'>){
+  const codex=engine.provider==='codex'
+  const label=codex?(engine.state==='missing'?'Codex 未配置':'Codex 暂不可用'):
+    (engine.state==='missing'?'未配置本机模型':'本机模型暂不可用')
+  return <div className="nx-model-issue" role="status" id="nx-model-issue">
+    <details><summary>{label}<ChevronDown size={13}/></summary>
+      <p>{engine.detail}</p>
+    </details>
+    <a href="#/desk" title="无需对话模型即可核对公开网页">网页核阅<ArrowUpRight size={14}/></a>
+    <button type="button" disabled={retrying} onClick={retry} title="只检查模型状态，不会重发消息"><RefreshCw size={14} className={retrying?'spin':''}/>{retrying?'检查中':codex?'重新检查':'重试'}</button>
+  </div>
+}
+
+function resize(el:HTMLTextAreaElement){
+  el.style.height='auto'
+  el.style.height=(el.scrollHeight+1)+'px'
+}
+
+export function ChatComposer({
+  text,source,mode,minutes,team,empty,computer,web,browserOnly,disabled,sending,engine,last,blocked,input,
+  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,
+}:Props){
+  const composing=useRef(false)
+  const q=text.trim()
+  const chatting=mode==='chat'
+  const meeting=chatting?chatMeeting(q,source,computer):null
+  const issue=draftIssue(mode,text)
+  const showCount=!!issue||q.length>=limits[mode]*.85
+  const missing=engine.state==='missing'
+  const codex=chatting&&engine.provider==='codex'
+  // A previous model error must not block independent browser navigation.
+  // Missing also covers an unpaired browser, which cannot send any action.
+  const localWeb=!!web&&!web.summarize
+  const cannotSubmit=disabled||!q||!!issue||!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
+  const watch=chatting&&!meeting&&!issue&&!computer&&!disabled?watchDraft(text||last?.text||''):undefined
+  const nextStep=watch||chatting&&!issue&&!computer&&!disabled&&source!=='general'&&mayNeedComputer(text)
+  const canTransfer=chatting&&!issue&&!meeting&&!computer&&!disabled&&q.length>=2&&q.length<=limits.studio&&!nextStep
+  const examples=computer?(browserOnly?browserTasks:tasks):mode==='watch'?monitoring:mode==='studio'?execution:team?personal:suggestions
+  const cadence=mode==='watch'?(minutes??watchInput(text)?.minutes??1440):undefined
+  const needsModel=chatting&&!meeting&&(missing||engine.state==='error'&&!localWeb)
+  const description=[issue&&'nx-input-issue',needsModel&&'nx-model-issue',codex&&'nx-codex-scope'].filter(Boolean).join(' ')
+  const hint=missing&&chatting&&!computer?'对话模型未配置，可先选择「持续跟进」或「执行任务」。':
+    placeholder(mode,empty,computer,browserOnly)
+
+  useLayoutEffect(()=>{if(input.current)resize(input.current)},[input,text,empty,computer,mode,hint])
+  useLayoutEffect(()=>{
+    const el=input.current
+    if(!el)return
+    // Only react to width changes. Observing our own height write creates loops.
+    let width=el.clientWidth
+    const observer=new ResizeObserver(()=>{
+      if(width!==el.clientWidth){width=el.clientWidth;resize(el)}
+    })
+    observer.observe(el)
+    return ()=>observer.disconnect()
+  },[input])
+
+  return <>
+    <div className="nx-editor">
+      {needsModel&&<ModelIssue engine={engine} retry={retry} retrying={retrying}/>}
+      {meeting&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
+        <ListChecks size={16}/><span>{meeting.preferred==='file'?'前往会议管家，本机转写录音':meeting.mode==='listen'?'前往会议管家，确认入会与声音授权':'前往会议管家，在本机提炼纪要'} · 不发送给模型</span>
+        {!meeting.url&&!computer&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
+      </div>:web&&!disabled&&!blocked?<div className="nx-switch-tip nx-web-intent" role="status">
+        <Globe2 size={16} aria-hidden="true"/>
+        <span>{webPreview(web,last)}</span>
+        {web.intent?.siteName&&Object.keys(web).length===1&&
+          <button type="button" onClick={()=>{update('用百度搜 '+web.intent!.siteName);input.current?.focus()}}>改用百度搜索</button>}
+        {!computer&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
+      </div>:nextStep&&!web&&<div className="nx-switch-tip">
+        {watch?<><span>下一步核对资料和周期，确认后才开始跟进。</span>
+          <button type="button" onClick={()=>submit('watch',watch.goal)}>转为长期职责<ArrowUpRight size={15}/></button></>:
+          <><span>普通对话不会操作电脑。</span>
+            <button type="button" onClick={()=>toggleComputer(true)}>切换到电脑模式<ArrowUpRight size={15}/></button></>}
+      </div>}
+      <form className="nx-box" onSubmit={e=>{
+        e.preventDefault()
+        if(!cannotSubmit&&!composing.current)submit(mode,q)
+      }}>
+        {!computer&&<div className="nx-modes" role="group" aria-label="选择工作方式">
+          {modes.map(({id,name,icon:Icon})=>
+            <button key={id} type="button" disabled={disabled} aria-pressed={id===mode} onClick={()=>setMode(id)}><Icon size={15}/>{name}</button>)}
+        </div>}
+        <textarea aria-label={chatting?'给管家发消息':mode==='watch'?'填写跟进目标':'填写执行任务'}
+          aria-invalid={!!issue} aria-describedby={description||undefined}
+          placeholder={hint} ref={input} rows={1} readOnly={disabled&&!sending}
+          value={text} onChange={e=>update(e.target.value)}
+          onCompositionStart={()=>{composing.current=true}} onCompositionEnd={()=>{composing.current=false}}
+          onKeyDown={e=>{
+            if(e.key!=='Enter'||e.nativeEvent.isComposing||composing.current||e.nativeEvent.keyCode===229)return
+            if(!e.shiftKey&&(e.ctrlKey||e.metaKey||!matchMedia('(pointer:coarse)').matches)){
+              e.preventDefault()
+              if(!e.repeat&&!cannotSubmit)submit(mode,q)
+            }
+          }}/>
+        {issue&&<p className="nx-limit" id="nx-input-issue" role="alert">{issue}</p>}
+        <div className="nx-controls">
+          {computer?<button type="button" className="nx-mode" disabled={disabled} onClick={()=>toggleComputer(false)} title="切回普通对话，保留工作区" aria-label="切回普通对话">
+            <Monitor size={15}/>电脑模式<X size={14}/>
+          </button>:mode==='watch'?<label className="nx-chat-source">
+            <Clock3 size={15}/>{cadence===60?'每小时':cadence===1440?'每天':'每周'}<ChevronDown size={13}/>
+            <select aria-label="复查周期" value={cadence} onChange={e=>setMinutes(Number(e.target.value))}>
+              <option value={60}>每小时</option><option value={1440}>每天</option><option value={10080}>每周</option>
+            </select>
+          </label>:mode==='studio'?<span className="nx-context"><Workflow size={15}/>任务草稿</span>:team?
+            <span className="nx-context"><MessagesSquare size={15}/>仅当前岗位</span>:<label className="nx-chat-source" title="限制本轮使用的资料范围">
+              {source==='general'?<MessagesSquare size={15}/>:<Database size={15}/>}{sources[source]}<ChevronDown size={13}/>
+              <select aria-label="选择资料来源" value={source} onChange={e=>setSource(e.target.value as Source)} disabled={disabled}>
+                {Object.entries(sources).map(([id,name])=><option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>}
+          <div className="nx-right">
+            {showCount?<small className="nx-count">{q.length} / {limits[mode]}</small>:
+              canTransfer&&!web?<button className="nx-studio-open" type="button" onClick={()=>submit('studio',q)}>转到执行中心<ArrowUpRight size={14}/></button>:
+              <small className="nx-shortcut">Shift + Enter 换行</small>}
+            {/* Aborting may turn this button back into a submit button before the click completes. */}
+            {sending?<button type="button" onClick={event=>{event.preventDefault();stop()}} className="nx-send nx-stop" aria-label="停止生成" title="停止生成"><Square size={14} fill="currentColor"/></button>:
+              chatting?<button type="submit" className="nx-send" disabled={cannotSubmit} aria-label="发送消息" title="发送消息"><ArrowUp size={21}/></button>:
+              <button type="submit" className="nx-next" disabled={cannotSubmit}>{mode==='watch'?'核对跟进设置':'转到执行中心'}<ArrowRight size={16}/></button>}
+          </div>
+        </div>
+      </form>
+      {!chatting&&<p className="nx-transfer-note" role="status">
+        {mode==='watch'?'下一步核对目标、资料和周期，确认后才开始跟进。':'下一步添加资料、选择工具，确认后才开始执行。'}
+        <span>不会带入对话记录。</span>
+      </p>}
+    </div>
+    {empty&&<div className="nx-examples" aria-label="任务示例">
+      {examples.map(({icon:Icon,prompt,label,title})=>
+        <button key={title} type="button" disabled={disabled} onClick={()=>fill(prompt)} title="填入输入框，可编辑后再提交">
+          <span className="nx-example-icon"><Icon size={18}/></span>
+          <span><b>{title}</b><small>{label}</small></span><ArrowUpRight size={15}/>
+        </button>)}
+    </div>}
+  </>
+}

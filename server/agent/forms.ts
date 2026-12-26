@@ -120,8 +120,10 @@ export class FormHost{
   private async route(route:Route){
     const req=route.request(),url=req.url(),v=this.profile.view
     if(new URL(url).origin!==this.profile.origin){
-      // Content from an authorized form cannot cause a third party request.
-      if(req.frame().url().startsWith(this.profile.origin+'/')&&!req.isNavigationRequest())return route.abort('blockedbyclient')
+      // First navigation in a popup can predate its Playwright Frame.
+      // The public network guard still checks the entire navigation. Block
+      // third-party resources requested by an authorized form as before.
+      if(!req.isNavigationRequest()&&req.frame().url().startsWith(this.profile.origin+'/'))return route.abort('blockedbyclient')
       return route.fallback()
     }
     if(req.resourceType()!=='document'||!req.isNavigationRequest()||req.frame().parentFrame())return route.abort('blockedbyclient')

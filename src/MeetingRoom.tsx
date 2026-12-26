@@ -1,92 +1,144 @@
+import {workspaceFetch} from './workspace-intent.ts'
 import {useEffect,useRef,useState} from 'react'
-import {ArrowUpRight,Check,ChevronDown,Radio,ShieldCheck} from 'lucide-react'
+import {ArrowUpRight,Check,ChevronDown,FileText,Radio,ShieldCheck,ExternalLink} from 'lucide-react'
 import type {LiveState,LiveJob} from '../shared/live.ts'
-import {roomLimits,wall,type RoomCommand,type RoomNote,type RoomResponse,type RoomView} from '../shared/meeting-room.ts'
+import {dayAt,roomLimits,wall,type RoomCommand,type RoomNote,type RoomResponse,type RoomView} from '../shared/meeting-room.ts'
+import {formatTranscript,meetingLink,type MeetingIntent,type MinuteRecord,type TranscriptLine} from '../shared/meeting-minutes.ts'
+import {acquireCapture} from './meeting-audio.ts'
+import {MeetingCapture,MeetingMethods,TranscriptFeed,type CaptureControl} from './MeetingCapture.tsx'
+import type {MeetingMethod} from '../shared/meeting-links.ts'
 import {MeetingGuests,useMeetingGuests} from './MeetingGuests.tsx'
 import {ownLocalJob} from '../shared/meeting-guests.ts'
 
-type Props={sessionRev:number;name:string;review:(t:string)=>void;onDraft:(goal:string,notes:string,reviewAt?:string)=>void}
+type Props={sessionRev:number;name:string;review:(note:RoomNote)=>void;focusSource:()=>void;importing:boolean;onDraft:(goal:string,notes:string,reviewAt?:string)=>void
+  entry?:MeetingIntent;onMinutes:(record:MinuteRecord)=>void}
 const labels:Record<RoomNote['state'],string>={
   uncertain:'需要确认',created:'已安排',suggested:'可跟进',conflict:'安排冲突',changed:'已改期',paused:'已暂停',
   linked:'已关联',recheck:'已安排复查',blocked:'暂不执行'
 }
+class RequestRefused extends Error{}
 async function request<T>(rev:number,path:string,body?:RoomCommand):Promise<T>{
-  const r=await fetch('/v1/'+path,{method:body?'POST':'GET',cache:'no-store',
+  const r=await workspaceFetch('/v1/'+path,{method:body?'POST':'GET',cache:'no-store',
     headers:{'x-session-revision':String(rev),...(body?{'content-type':'application/json'}:{})},
-    body:body?JSON.stringify(body):undefined})
+    body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(12_000)})
   const data=await r.json()
-  if(!r.ok)throw Error(data.message||'身份或会议状态已改变，请刷新。')
+  if(!r.ok)throw new RequestRefused(data.message||'身份或会议状态已改变，请刷新。')
   return data
 }
-function Event({note,review}:{note:RoomNote;review:Props['review']}){
+async function meetingState(rev:number,cmd?:RoomCommand):Promise<RoomResponse>{
+  if(cmd?.op!=='end'||!cmd.deliveryId)return request(rev,'meetings',cmd)
+  // Read the final snapshot before closing. The server only retains a random
+  // receipt id after closing. An identical retry can thus never reinstate audio.
+  const snapshot=await request<{rev:number;lines:TranscriptLine[]}>(rev,'meetings/transcript/'+cmd.id)
+  const end={...cmd,rev:snapshot.rev}
+  for(let attempt=0;;attempt++){
+    try{
+      const state=await request<RoomResponse>(rev,'meetings',end)
+      if(state.room?.id!==end.id||state.room.state!=='ended'||state.room.rev!==snapshot.rev+1)
+        throw new RequestRefused('本场状态已改变，无法确认最后一段原话。')
+      return {...state,transcript:snapshot.lines}
+    }catch(e){
+      if(e instanceof RequestRefused)throw e
+      if(attempt>=2)throw Error('未能确认收尾。请检查本机连接和本场进度，采集已停止。')
+      await new Promise(resolve=>setTimeout(resolve,300*(attempt+1)))
+    }
+  }
+}
+function Event({note,review,disabled}:{note:RoomNote;review:Props['review'];disabled:boolean}){
   const {owner,subject,quote,due,jobId,state}=note
   return <article className="mr-note" data-state={state}>
     <div className="meet-line">
-      <strong>{owner||'未标注'}{subject?' · '+subject:''}</strong><b>{labels[state]}</b>
+      <strong>{owner||'未标注发言人'}{subject?' · '+subject:''}</strong><b>{labels[state]}</b>
     </div>
     {quote&&<p>“{quote}”</p>}
     <small>{note.detail}</small>
-    {due&&<div>核查时间　{wall(due)}</div>}
+    {due&&<div>核查时间　{wall(due)}（北京时间）</div>}
     {jobId&&<a className="text-button" href={'#/live?job='+jobId}>核对职责进度 <ArrowUpRight size={14}/></a>}
-    {!jobId&&quote&&<button className="text-button" onClick={()=>review((owner?owner+'：':'')+quote)}>放到下方逐条核对</button>}
+    {!jobId&&quote&&<button className="text-button" disabled={disabled} onClick={()=>review(note)}>放到下方逐条核对</button>}
   </article>
 }
 
-export function MeetingRoom({name,sessionRev,review,onDraft}:Props){
+export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importing,entry,onMinutes}:Props){
   const [room,setRoom]=useState<RoomView>()
   const guests=useMeetingGuests(sessionRev,room)
   const [share,setShare]=useState(false)
-  const [open,setOpen]=useState(false)
+  const [open,setOpen]=useState(entry?.mode==='listen')
+  const [preferred,method]=useState<MeetingMethod>(entry?.url?'tab':entry?.preferred??'room')
+  const [url,setUrl]=useState(entry?.url??'')
+  const direct=meetingLink(url.trim())
+  const [minutes,setMinutes]=useState(true)
+  const capture=useRef<CaptureControl>(null)
+  const [finishing,setFinishing]=useState(false)
+  const ending=useRef(false)
   const [consent,setConsent]=useState(false)
   const [auto,setAuto]=useState(false)
   const [jobs,setJobs]=useState<LiveJob[]>([])
   const [choice,setChoice]=useState('')
   const [alias,setAlias]=useState('')
   const [read,setRead]=useState(false)
-  const [busy,setBusy]=useState(false)
-  const [text,setText]=useState('')
+  const [sendingNow,setBusy]=useState(false)
+  const busy=sendingNow||finishing
+  const [draft,setDraft]=useState<{roomId:string;text:string;eventId:string}>()
+  const [changeNotice,announce]=useState('')
   const [ticket,setTicket]=useState('')
   const [message,setMessage]=useState('')
   const [error,setError]=useState('')
   const [all,setAll]=useState(false)
   const [closing,setClosing]=useState(false)
-  const event=useRef(crypto.randomUUID())
+  const latest=useRef<RoomView|undefined>(undefined)
+  const sending=useRef(false)
   const seq=useRef(0)
   const active=room?.state==='listening'
+  const text=active&&draft?.roomId===room.id?draft.text:''
+  const forReview=room?.notes.filter(n=>!n.jobId&&n.quote).length??0
   const selected=jobs.find(j=>j.id===choice)
   const ready=consent&&!busy&&(!choice||!!selected&&alias.trim().length>=2)
   async function refresh(cmd?:RoomCommand){
+    if(sending.current)return
+    if(cmd&&'id' in cmd&&cmd.id!==latest.current?.id)return
     const current=++seq.current
-    if(cmd){setBusy(true);setError('')}
+    if(cmd){sending.current=true;setBusy(true);setError('')}
     try{
-      const state=await request<RoomResponse>(sessionRev,'meetings',cmd)
+      const state=await meetingState(sessionRev,cmd)
       if(current!==seq.current)return
+      const before=latest.current
+      const changed=before?.id!==state.room?.id||before?.state!==state.room?.state
+      latest.current=state.room
       setRoom(state.room)
-      if(state.room?.state==='listening'&&!room)setOpen(true)
-      if(state.room?.rev!==room?.rev||state.room?.id!==room?.id)setTicket('')
-      if(state.ticket)setTicket(state.ticket)
-      if(cmd?.op==='caption'){
-        event.current=crypto.randomUUID()
-        setText('')
-        setMessage('已处理这段字幕。只列出识别到的事项。')
+      if(cmd?.op==='end'&&state.room?.id===cmd.id&&state.transcript?.length){
+        onMinutes({id:cmd.id,day:dayAt(state.room.started),raw:formatTranscript(state.transcript),
+          audio:state.transcript.some(l=>l.source!=='caption'),autoCount:state.room.created})
       }
-      if(cmd?.op==='invite'||cmd?.op==='end'||cmd?.op==='revoke'){
+      if(before?.state==='listening'&&changed)setUrl('')
+      if(state.room?.state==='listening'&&changed)setOpen(true)
+      if(changed||state.room?.rev!==before?.rev)setTicket('')
+      if(changed||cmd?.op==='invite'||cmd?.op==='end'||cmd?.op==='revoke'){
         setClosing(false);setConsent(false);setAuto(false);setChoice('');setRead(false);setAlias('');setShare(false)
-        setText('');setMessage('');setAll(false)
+        setDraft(undefined);setTicket('');setMessage('');setAll(false);setError('')
+        announce(!cmd&&before?state.room?.state==='listening'?'已切换到另一场会议。上场未发送的字幕和许可已清空，请核对本场设置。':
+          '上一场会议已停止接收。已清空未发送的字幕和本场许可。':'')
+      }else if(cmd?.op==='caption'&&cmd.id===state.room?.id&&state.room.state==='listening'){
+        setDraft(undefined);announce('')
+        setMessage('已处理这段字幕。只列出识别到的事项。')
+      }else if(cmd?.op==='issue'&&cmd.id===state.room?.id&&state.ticket){
+        setTicket(state.ticket)
       }
+      return true
     }catch(e){
       if(current===seq.current)setError(e instanceof Error?e.message:'暂时无法读取会议状态。')
-    }finally{if(cmd)setBusy(false)}
+    }finally{if(cmd){sending.current=false;if(current===seq.current)setBusy(false)}}
   }
   useEffect(()=>{
     void refresh()
     return ()=>{seq.current++}
   },[])
   useEffect(()=>{
-    if(!active||busy)return
-    const timer=setInterval(()=>{if(!document.hidden)void refresh()},3500)
-    return ()=>clearInterval(timer)
-  },[active,busy,room?.rev])
+    if((!open&&!active)||busy)return
+    const poll=()=>{if(active||!document.hidden)void refresh()}
+    const timer=setInterval(poll,3500)
+    document.addEventListener('visibilitychange',poll)
+    return ()=>{clearInterval(timer);document.removeEventListener('visibilitychange',poll)}
+  },[active,open,busy,room?.id,room?.rev])
   useEffect(()=>{
     if(!ticket)return
     const timer=setTimeout(()=>setTicket(''),120000)
@@ -103,31 +155,76 @@ export function MeetingRoom({name,sessionRev,review,onDraft}:Props){
   function invite(){
     if(!ready)return
     const link=selected?{id:selected.id,rev:selected.rev,alias:alias.trim(),recheck:read}:undefined
-    void refresh({op:'invite',grant:{consent:true,auto,link,share:share&&guests.view?.enabled?true:undefined}})
+    void refresh({op:'invite',grant:{consent:true,auto,link,minutes:minutes?true:undefined,share:share&&guests.view?.enabled?true:undefined}})
   }
-  const send=(op:'issue'|'disconnect'|'end'|'revoke')=>room&&void refresh({op,id:room.id,rev:room.rev})
+  const send=(op:'issue'|'disconnect')=>room&&void refresh({op,id:room.id,rev:room.rev})
+  async function finish(revoke=false){
+    if(!room||busy||sending.current||ending.current)return
+    ending.current=true;setFinishing(true);setError('')
+    const lock=new AbortController()
+    try{
+      if(revoke){
+        capture.current?.cancel()
+        await refresh({op:'revoke',id:room.id,rev:room.rev})
+        return
+      }
+      else if(capture.current&&!await capture.current.finish())return
+      if(room.minutes&&navigator.locks)await acquireCapture(room.id,lock.signal)
+      const next=await request<RoomResponse>(sessionRev,'meetings')
+      if(!next.room||next.room.id!==room.id||next.room.state!==room.state){
+        await refresh();setError('本场状态已变化，请核对最新进度。');return
+      }
+      await refresh({op:'end',id:room.id,rev:next.room.rev,deliveryId:room.minutes?crypto.randomUUID():undefined})
+    }catch(e){setError(e instanceof Error&&e.message.includes('另一标签页')?'另一标签页正在采集本场声音。请在原标签页结束，以免漏掉最后一句。':'未能确认会议状态，采集已停止。请检查本机服务并刷新。')}
+    finally{lock.abort();ending.current=false;setFinishing(false)}
+  }
   function append(){
-    if(!room||busy||!text.trim())return
-    void refresh({op:'caption',id:room.id,rev:room.rev,eventId:event.current,text})
+    if(!active||busy||!text.trim()||draft?.roomId!==room.id||latest.current?.state!=='listening')return
+    void refresh({op:'caption',id:draft.roomId,rev:room.rev,eventId:draft.eventId,text})
   }
   return <><section className="panel mr" aria-label="进行中的会议">
-    <div className="meet-line">
-      <h2><Radio size={18}/>{active?'管家在场 · '+name:'邀请管家参加会议'}</h2>
-      <button className="btn" aria-expanded={open} onClick={()=>setOpen(!open)}>
-        {open?'收起':active?'查看进展':'设置邀请'} <ChevronDown size={15}/>
-      </button>
+    <div className="mr-heading">
+      <span className="mr-radio"><Radio size={21}/></span>
+      <div>
+        <h2>{active?'本场管家 · '+name:'邀请管家参加会议'}</h2>
+        <small>{active?open?'接入声音或追加定稿字幕，结束时整理决议、待办和分歧。':'已收到 '+room.batches+' 段，建立 '+room.created+' 项核查提醒。':
+          '独立加入本机会议，或跟随你听网页会议。也可导入录音、字幕和文字。'}</small>
+      </div>
+      <div className="actions-row">
+        {!open&&<button className="btn" disabled={importing} onClick={focusSource}><FileText size={15}/>直接核对原文</button>}
+        {active&&room.minutes&&<button className="btn primary" disabled={busy} onClick={()=>void finish()}>{finishing?'正在收尾…':'结束并生成纪要'}</button>}
+        {(!active||!room.minutes)&&<button className={open?'btn':'btn primary'} aria-expanded={open} onClick={()=>setOpen(!open)}>
+          {open?'收起':active?'查看进展':'设置邀请'} <ChevronDown size={15}/>
+        </button>}
+      </div>
     </div>
-    {!open&&<small>{active?'本场已收到 '+room.batches+' 段字幕，建立 '+room.created+' 项核查提醒。':'在会议中陆续接收字幕。可单独授权定时核查、识别改期和复查本机资料。'}</small>}
+    {changeNotice&&<p role="status" className="meet-warning">{changeNotice}</p>}
+    {!active&&<MeetingMethods disabled={busy} value={open&&minutes?preferred:undefined} pick={mode=>{
+      setOpen(true);method(mode);setMinutes(true);setConsent(false)
+    }}/>}
+    {open&&preferred==='file'&&!active&&minutes&&<small>授权后选择本机录音，文件在浏览器内解码。此方式不会使用麦克风，也不会进入外部会议。</small>}
+    {open&&(url||preferred==='tab'||active&&room.minutes)&&<div className="mc-link">
+      <label>已有线上会议
+        <input type="url" aria-label="会议链接" placeholder="粘贴腾讯会议、飞书、Meet、Teams、Zoom 等入会链接" value={url} autoComplete="off" maxLength={2048} onChange={e=>setUrl(e.target.value)}/>
+      </label>
+      {direct&&<a href={direct.url} className="btn" target="_blank" referrerPolicy="no-referrer" rel="noopener noreferrer">打开{direct.platform}<ExternalLink size={14}/></a>}
+      {url&&!direct?<small>未识别受支持的 HTTPS 会议链接。你可以自己打开会议，再选「共享会议声音」。</small>:
+        <small>在新标签页自行入会，再选「共享会议声音」。链接不会写入聊天或纪要。</small>}
+    </div>}
     {open&&!active&&<>
       {room&&<div className="meet-insight">
-        {room.state==='ended'?'已结束字幕接收，已建立的职责继续运行。':'会议授权已撤回。请核对是否有被手工修改、需要单独处理的职责。'}
+        {room.state==='ended'?room.minutes&&!room.batches?'已结束字幕接收。本场未收到有效发言，未生成纪要。':'已结束字幕接收，已建立的职责继续运行。':'会议授权已撤回。请核对是否有被手工修改、需要单独处理的职责。'}
         {room.state==='ended'&&room.created>0&&<button className="text-button" onClick={()=>setClosing(true)}>暂停本场自动提醒</button>}
       </div>}
-      {!!room?.notes.length&&room.notes.map(n=><Event key={n.id} note={n} review={review}/>)}
-      <div className="mr-grid">
+      {!!room?.notes.length&&room.notes.map(n=><Event key={n.id} note={n} review={review} disabled={importing}/>)}
+      <div className="mr-grid" onChange={()=>setConsent(false)}>
         <div className="mr-options">
-          <strong>本岗位 · {name}</strong>
-          <p>接收定稿字幕，无需开麦。临时会议最多 {roomLimits.hours} 小时，服务重启后失效。只保留最近 {roomLimits.items} 条候选供本机核对。</p>
+          <strong>本场权限 · {name}</strong>
+          <small>最多 {roomLimits.hours} 小时，暂存最近 {roomLimits.items} 条候选。已转入核对区或职责的原话单独保留。</small>
+          <label className="mr-check"><input type="checkbox" checked={minutes} onChange={e=>setMinutes(e.target.checked)}/>
+            <span>结束时生成本机纪要
+              <small>本场文字只在内存暂存，正常结束时交给当前标签页。撤销后丢弃本场暂存。采集声音需要另行同意。</small>
+            </span></label>
           <label className="mr-check"><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)}/>
             <span>允许为明确承诺建立本机核查提醒
               <small>只保存责任人、时间和相关原句，最多 {roomLimits.jobs} 项。同一发言人明确改期或取消时可调整提醒。条件句和外部操作留给我确认。</small>
@@ -151,9 +248,9 @@ export function MeetingRoom({name,sessionRev,review,onDraft}:Props){
             <span>明确说资料已更新时，允许本场自动复查一次</span></label></>:<small>只显示已启用且没有任何联网设置的本机职责。不会自动发邮件、提交或改写源文件。</small>}
         </div>
       </div>
-      <div className="meet-line">
+      <div className="meet-line mr-consent">
         <label className="mr-check"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>
-          我已获准将本场定稿字幕交给当前岗位管家临时处理</label>
+          我已获准将本场{minutes?'转写和定稿字幕':'定稿字幕'}交给当前岗位管家临时处理</label>
         <button className="btn primary" disabled={!ready} onClick={invite}><ShieldCheck size={16}/>邀请入会</button>
       </div>
     </>}
@@ -161,18 +258,25 @@ export function MeetingRoom({name,sessionRev,review,onDraft}:Props){
       <div className="mr-progress">
         <span>已收 {room.batches} 段 · {room.characters.toLocaleString()} 字</span>
         <span>{room.auto?'已建 '+room.created+' 项提醒':'仅建议'}</span>
+        <span>可转入核对 {forReview} 条</span>
         <span>北京时间 {wall(room.expires)} 到期</span>
       </div>
       {room.share&&<small>结束或撤销本场会立即停止其他岗位对选段的后续读取，不影响对方已独立确认的跟进。</small>}
+      {room.minutes&&<>
+        <MeetingCapture key={room.id} ref={capture} room={room} sessionRev={sessionRev} name={name} preferred={preferred}
+          busy={busy} finish={()=>void finish()} refresh={()=>void refresh()}/>
+        <TranscriptFeed key={'lines-'+room.id+'-'+(room.edits??0)} room={room} sessionRev={sessionRev} busy={busy}
+          verify={async cmd=>!!await refresh(cmd)}/>
+      </>}
       <div className="mr-grid">
         <div className="mr-options">
           <label>追加定稿字幕
             <textarea aria-label="追加定稿字幕" rows={5} maxLength={roomLimits.batch} value={text} disabled={busy}
               placeholder="按「发言人：原话」分行，日期和时间按北京时间识别。"
-              onChange={e=>{event.current=crypto.randomUUID();setText(e.target.value);setMessage('')}}/>
+              onChange={e=>{setDraft({roomId:room.id,eventId:crypto.randomUUID(),text:e.target.value});setMessage('')}}/>
           </label>
           <div className="meet-line">
-            <small>每段最多 {roomLimits.batch} 字，本场共 50 万字。</small>
+            <small>{text.length.toLocaleString()} / {roomLimits.batch.toLocaleString()} 字，本场上限 50 万字。</small>
             <button className="btn primary" disabled={busy||!text.trim()} onClick={append}>送入本场</button>
           </div>
           {!!message&&<small role="status"><Check size={13}/> {message}</small>}
@@ -185,8 +289,9 @@ export function MeetingRoom({name,sessionRev,review,onDraft}:Props){
             {ticket&&<><small>仅交给本机可信接入程序，调用约定见 docs/meeting-room.md。</small>
               <textarea readOnly aria-label="本机字幕接入参数" rows={4} value={JSON.stringify({id:room.id,rev:room.rev,sessionRev,ticket})}/></>}
           </details>
+          {!!forReview&&!room.minutes&&<small className="mr-before-close">结束后清除未转入核对区的原话。需跟进时，请先选择「放到下方逐条核对」。</small>}
           <div className="actions-row">
-            <button className="btn" disabled={busy} onClick={()=>send('end')}>结束接收，保留提醒</button>
+            <button className="btn" disabled={busy} onClick={()=>void finish()}>结束接收，保留提醒</button>
             <button className="text-button" disabled={busy} onClick={()=>setClosing(true)}>撤销会议授权</button>
           </div>
         </div>
@@ -194,7 +299,7 @@ export function MeetingRoom({name,sessionRev,review,onDraft}:Props){
           <div className="meet-line"><strong>会议中发现的事项</strong>
             <button className="text-button" disabled={busy} onClick={()=>void refresh()}>刷新进度</button></div>
           {!room.notes.length&&<small>原话里的明确核查、改期、取消与冲突会依次出现在这里。不会将会议发言视为完成凭证。</small>}
-          {room.notes.slice(0,all?undefined:4).map(n=><Event key={n.id} note={n} review={review}/>)}
+          {room.notes.slice(0,all?undefined:4).map(n=><Event key={n.id} note={n} review={review} disabled={busy||importing}/>)}
           {room.notes.length>4&&<button className="text-button" onClick={()=>setAll(!all)}>{all?'收起早前记录':'查看更早记录'}</button>}
         </div>
       </div>
@@ -202,11 +307,11 @@ export function MeetingRoom({name,sessionRev,review,onDraft}:Props){
     {closing&&<div className="meet-warning">停止接收字幕并尝试暂停本场自动建立的提醒。手工更改的职责及之前关联的职责保持原状。
       <div className="actions-row">
         <button className="btn" onClick={()=>setClosing(false)}>返回本场</button>
-        <button className="btn" disabled={busy} onClick={()=>send('revoke')}>确认撤销并暂停提醒</button>
+        <button className="btn" disabled={busy} onClick={()=>void finish(true)}>确认撤销并暂停提醒</button>
       </div>
     </div>}
     {error&&<p role="alert" className="meet-warning">{error}</p>}
   </section>
-    <MeetingGuests state={guests} sessionRev={sessionRev} onDraft={onDraft}/>
+    <MeetingGuests key={room?.id+'-'+room?.state} state={guests} sessionRev={sessionRev} onDraft={onDraft}/>
   </>
 }

@@ -1,0 +1,148 @@
+import {fragments,longMinuteLimits,minuteCandidates,transcriptLimit,type MeetingItem} from './meeting-desk.ts'
+
+export type AudioSource='mic'|'tab'|'room'|'file'
+export type TranscriptLine={source:AudioSource|'caption'|'mac';at:number;text:string;speaker?:string;reviewed?:true}
+export const minuteCategories={decision:'已决定',action:'跟进事项',open:'待确认',change:'变更与撤回',topic:'讨论重点'}
+export type MinuteKind=keyof typeof minuteCategories
+export type MinuteItem={kind:MinuteKind;text:string;refs:number[];fragmentIds?:string[];owner?:string;deadline?:string}
+export type MinuteBrief={method:'local'|'codex';title:string;items:MinuteItem[];limited?:boolean}
+export type MinuteRecord={id:string;day:string;raw:string;audio:boolean;autoCount:number}
+export {meetingIntent,meetingLink,type MeetingIntent} from './meeting-links.ts'
+export type StoredMinutes={id:string;day:string;title:string;at:string;content:string}
+
+const two=(n:number)=>String(n).padStart(2,'0')
+export function offsetLabel(ms:number){
+  const sec=Math.max(0,Math.floor(ms/1000))
+  return (sec>=3600?two(Math.floor(sec/3600))+':':'')+two(Math.floor(sec/60)%60)+':'+two(sec%60)
+}
+export const formatTranscript=(lines:TranscriptLine[])=>lines.map(l=>l.source==='caption'?l.reviewed?'['+offsetLabel(l.at)+'] '+l.text:l.text:
+  '['+offsetLabel(l.at)+'] '+(l.source==='room'&&l.speaker?l.speaker+'：':'')+l.text).join('\n')
+
+const unsure=/可能|暂定|还没|没(?:有)?决定|尚未|未决定|未确定|有待|待定|还需|暂不|先别|不确定|建议|提议|希望|计划|拟定|预计|如果|除非|前提|假设|比如|据说|听说|据称|也许|是否|能否|需不需要|能不能|待确认|待核实|待审批|待回复|明确后|通过后|不代表|吗|[?？“”「」"]/
+const decided=/决定|决议|达成一致|确认采用|确认通过|拍板|一致同意|正式通过|最终确定|最终选定|敲定|结论[：:]/
+const uncertainDecision=/没(?:有)?|并未|尚未|未能|[不未]|还没|不可|暂缓|拒绝/
+const withdrawnDecision=/(?:撤回|取消|撤销|作废).{0,12}(?:决定|决议|结论)|(?:决定|决议|结论).{0,8}(?:已撤回|作废|已撤销|已取消)/
+export function decisionText(t:string){
+  const i=t.search(decided)
+  return i!==-1&&!unsure.test(t)&&!withdrawnDecision.test(t)&&!uncertainDecision.test(t.slice(Math.max(0,i-7),i+2))&&!/暂不决定|决定不了|决定[了的]?[吗么呢吧]|谁决定|再决定|决定权|决定因素/.test(t)
+}
+
+function short(s:string,n=180){
+  if(s.length<=n)return s
+  const chars=Array.from(s.slice(0,2*n+1))
+  return chars.length<=n?s:chars.slice(0,n-1).join('')+'…'
+}
+const clean=(s:string)=>s.replace(/\s+/g,' ').trim()
+const visible=(s:string)=>short(clean(s))
+function row(item:MeetingItem,long:boolean):MinuteItem{
+  const initial=item.quotes[0],last=item.quotes.at(-1)!
+  const evidence=long&&item.quotes.length>longMinuteLimits.evidence?[initial,...item.quotes.slice(1-longMinuteLimits.evidence)]:item.quotes
+  const refs=[...new Set(evidence.map(q=>q.line))]
+  const fragmentIds=evidence.flatMap(q=>q.id?[q.id]:[])
+  const text=visible(item.quotes.length>1?item.action+' · '+last.text:initial.text)
+  const owner=item.owner||undefined
+  if(item.kind==='cancelled')return {kind:'change',text,refs,owner,fragmentIds}
+  const qualified=item.kind==='commitment'||item.kind==='revised'
+  const kind=qualified&&owner&&!item.condition&&!unsure.test(initial.text)&&!unsure.test(last.text)?'action':'open'
+  return {kind,refs,text,owner,deadline:item.deadline||undefined,fragmentIds}
+}
+
+export function localMinutes(raw:string,day:string):MinuteBrief{
+  const long=raw.length>transcriptLimit
+  const candidates=minuteCandidates(raw,day)
+  const items:MinuteItem[]=[],seen=new Set<string>(),groups=new Map<MinuteKind,MinuteItem[]>()
+  const decisions=new Map<string,MinuteItem[]>()
+  let limited=candidates.limited
+  const key=(i:MinuteItem)=>i.kind+'|'+(i.owner??'')+'|'+i.text
+  function remove(item:MinuteItem){
+    const index=items.indexOf(item)
+    if(index<0)return
+    const group=groups.get(item.kind)!
+    group.splice(group.indexOf(item),1)
+    items.splice(index,1)
+    seen.delete(key(item))
+  }
+  function add(item:MinuteItem){
+    if(seen.has(key(item)))return
+    const group=groups.get(item.kind)??[]
+    const limit=item.kind==='topic'?5:24
+    if(group.length>=limit){
+      limited=true
+      if(!long)return
+      // Reserve half of each section for the latest information. An early
+      // flood of topics must not hide a final decision or cancellation.
+      remove(group[Math.floor(limit/2)])
+    }
+    seen.add(key(item))
+    group.push(item)
+    groups.set(item.kind,group)
+    items.push(item)
+  }
+  const consumed=new Set(candidates.items.flatMap(a=>a.quotes.map(q=>q.id)))
+  for(const a of candidates.items){
+    if(a.kind==='change'&&withdrawnDecision.test(a.action))continue
+    add(row(a,long))
+  }
+  for(const f of fragments(raw)){
+    const text=visible(f.text)
+    if(!text||/^(?:嗯|啊|好[的吧]?|谢谢|收到|喂|大家好|再见|测试一下)[。，！ ]*$/.test(text))continue
+    const refs=[f.line],fragmentIds=[f.id]
+    if(long&&f.text.length>longMinuteLimits.statement){add({kind:'open',text,refs,fragmentIds});continue}
+    if(withdrawnDecision.test(f.text)){
+      const prior=decisions.get(f.speaker)??[]
+      if(f.speaker&&prior.length===1&&/^(?:我(?:们)?(?:确认)?|现在)?(?:撤回|取消|撤销)(?:刚才|前面|上面|之前|上一条|刚刚)(?:的)?(?:决定|决议|结论)[。！]?$/.test(f.text)){
+        const first=prior.pop()!
+        if(long)remove(first)
+        first.kind='change'
+        first.text=visible(first.text+' · '+text)
+        first.refs=[...new Set([...first.refs,...refs])]
+        first.fragmentIds?.push(...fragmentIds)
+        if(long)add(first)
+      }else add({kind:'open',text,refs,fragmentIds})
+      continue
+    }
+    if(decisionText(f.text)){
+      const decision:MinuteItem={kind:'decision',text,refs,fragmentIds}
+      const prior=decisions.get(f.speaker)??[]
+      if(prior.length<2)prior.push(decision)
+      decisions.set(f.speaker,prior)
+      add(decision)
+      continue
+    }
+    if(consumed.has(f.id))continue
+    if(unsure.test(f.text)||/负责人|风险|阻塞|卡在|问题|缺少|延迟|未完成|暂缓|需要确认|仍需|负责|取消|撤回|改期|更正/.test(text)){
+      add({kind:'open',text,refs,fragmentIds})
+    }else if(text.length>=4)add({kind:'topic',text,refs,fragmentIds})
+  }
+  items.sort((a,b)=>a.refs[0]-b.refs[0])
+  const lead=items.find(x=>x.kind==='decision')??items.find(x=>x.kind==='topic')??items[0]
+  const title=lead?short(lead.text.replace(/[。！？]$/,''),35):'会议记录'
+  return {method:'local',title,items,...limited?{limited}:{}}
+}
+
+export function minuteCounts(brief:MinuteBrief){
+  return Object.entries(minuteCategories).map(([kind,label])=>({kind,label,items:brief.items.filter(x=>x.kind===kind)}))
+}
+export function minutesMarkdown(brief:MinuteBrief,raw:string,day:string,notes='',audio=false){
+  const lines=raw.split('\n')
+  // Export data, never an active HTML tag, embedded image, or supplied link.
+  const quote=(s:string)=>s.replace(/[<>\\*_[\]!|#~\x60]/g,'\\$&').replace(/:\/\//g,':\\/\\/')
+  const md=['# '+quote(brief.title),'',day+' · '+(brief.method==='local'?'本机提炼':'Codex 整理')+' · 待核对']
+  if(audio)md.push('','含机器转写。请复核人名、数字和时点。')
+  if(notes.trim())md.push('','## 我的补充','',...notes.trim().split('\n').map(s=>'> '+quote(s)))
+  for(const {label,items} of minuteCounts(brief)){
+    if(!items.length)continue
+    md.push('','## '+label,'')
+    for(const item of items){
+      const meta=[item.owner,item.deadline].filter(Boolean).join(' · ')
+      md.push('- '+(meta?'〔'+quote(meta)+'〕 ':'')+quote(item.text)+' 〔第 '+item.refs.join('、')+' 行〕')
+    }
+  }
+  if(brief.limited)md.push('','仅列部分要点，完整内容请核对原始记录。')
+  const evidence=[...new Set(brief.items.flatMap(x=>x.refs))].sort((a,b)=>a-b)
+  if(evidence.length){
+    md.push('','## 发言依据','')
+    for(const ref of evidence)md.push('> 第 '+ref+' 行　'+quote(short(clean(lines[ref-1]??''),320)),'>')
+  }
+  return md.join('\n')+'\n'
+}

@@ -3,8 +3,10 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {fail,type Context} from '../store.ts'
 import {Sandbox,textFile,localBrowserMode,localBrowserLabel} from './sandbox.ts'
 import {DeskBrowser} from './browser.ts'
+import {searchEngine} from './start-page.ts'
 import {home,connectNetwork,readOnlyAddress} from './network.ts'
 import {sensitive} from '../chat/content.ts'
+import {privateWebInput,meetingBoundary} from '../../shared/web-intent.ts'
 import {computerLabel,type ComputerState,type FormValues,type ReportRef} from '../../shared/computer.ts'
 import {FormHost,formProfile} from './forms.ts'
 import type {WorkFiles} from './files.ts'
@@ -101,6 +103,9 @@ export class Workspace {
   get version(){return this.epoch}
   get documents(){return this.files.slice()}
   get visible(){return this.lastView}
+  get pageVersion(){return this.browser?.pageVersion}
+  get pageExcerpt(){return this.browser?.pageExcerpt}
+  get searchResults(){return this.browser?.searchResults??[]}
   get idle(){return Date.now()-this.lastActivity}
   touch(){this.lastActivity=Date.now()}
   private validateUrl(raw:string){
@@ -538,6 +543,9 @@ export class Workspace {
     if(this.fileOnly&&!['list','read_file','write_file','terminal'].includes(a.tool))fail(409,'浏览器暂时不可用。')
     if(this.browserOnly&&['list','read_file','write_file','terminal'].includes(a.tool))
       fail(403,'本机临时浏览器不提供文件或终端操作。')
+    // Reject protected destinations before recording an action title or
+    // exposing a query to a search provider. Redirects repeat this check.
+    if((a.tool==='open'||a.tool==='search')&&privateWebInput(a.target))throw Error(meetingBoundary)
     let detail=''
     if(['click','fill','press'].includes(a.tool)){
       detail=await this.browser!.describe(a.target)
@@ -562,7 +570,7 @@ export class Workspace {
       const title=label[a.tool]
       if(!title)throw Error('此工具不可执行。')
       const display=detail?plain(detail.split(' | ')[0],80):plain(a.target)
-      this.record(title+(display?' · '+display:''),a.tool==='search'?'搜狗网页搜索':a.tool==='terminal'?'受限终端 · /work':'')
+      this.record(title+(display?' · '+display:''),a.tool==='search'?searchEngine.name+'网页搜索':a.tool==='terminal'?'受限终端 · /work':'')
       check()
       switch(a.tool){
         case 'list':{
@@ -602,7 +610,7 @@ export class Workspace {
           return out.slice(0,3000).toWellFormed()||'命令执行成功，无输出。'
         }
       }
-      const op:WebAction=a.tool==='search'?{tool:'open',target:'https://www.sogou.com/web?query='+encodeURIComponent(a.target),value:''}:a as WebAction
+      const op:WebAction=a.tool==='search'?{tool:'open',target:searchEngine.url+'?'+searchEngine.param+'='+encodeURIComponent(a.target),value:''}:a as WebAction
       if(op.tool==='open')this.validateUrl(op.target)
       const before=this.downloads.length
       let result=''

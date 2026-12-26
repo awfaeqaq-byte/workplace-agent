@@ -1,5 +1,6 @@
 import type {Actor} from '../shared/flows.ts'
 import {isDirectWatch} from '../shared/companion.ts'
+import {pendingDraft} from './workspace-intent.ts'
 
 // User-authored text only. A candidate cannot start work, contact the web,
 // set an approval, or write a public search term. Leave those to the editor.
@@ -12,13 +13,12 @@ export function watchDraft(text:string){
   return {goal,urls,minutes}
 }
 type Draft=NonNullable<ReturnType<typeof watchDraft>>&{notes?:string;reviewAt?:string}
-let pending:{rev:number;actor:Actor;draft:Draft}|undefined
+const pending=pendingDraft<{rev:number;actor:Actor;draft:Draft}>()
 export function offerWatch(draft:Draft,rev:number,actor:Actor){
-  pending={draft,rev,actor}
+  pending.offer({draft,rev,actor})
   location.hash='/live'
 }
 export function takeWatch(rev:number,actor:Actor){
-  const offered=pending
-  pending=undefined
+  const offered=pending.take()
   return offered?.rev===rev&&offered.actor===actor?offered.draft:undefined
 }

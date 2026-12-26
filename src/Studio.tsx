@@ -2,22 +2,48 @@ import {useCallback,useEffect,useRef,useState} from 'react'
 import {ArrowRight,ChevronRight,Clock3,FileCode2,FolderOpen,History,Layers3,Library,Plus,RefreshCw,Trash2} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import type {Intent,Skill,StudioCommand,StudioState} from '../shared/kernel.ts'
-import {draft,examples,ongoing,statusLabel,studioApi,timeLabel} from './studio-client.ts'
+import {draft,examples,ongoing,studioApi} from './studio-client.ts'
 import {WatchList,Schedule} from './StudioWatch.tsx'
 import {StudioForm} from './StudioForm.tsx'
+import {RunList} from './RunList.tsx'
+import {editorMemory,workspaceOwner} from './workspace-intent.ts'
+import type {Draft} from './studio-client.ts'
 import {StudioReport,type Command} from './StudioReport.tsx'
 import {Confirm,Loading} from './ui.tsx'
 import './studio.css'
 
+const unfinished=editorMemory<Pick<Draft,'goal'|'text'|'script'|'mode'|'samples'>>()
+function linkedRun(){
+  const value=new URLSearchParams(location.hash.split('?')[1]).get('run')??''
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)?value:''
+}
+
 export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
   const [state,setState]=useState<StudioState>()
-  const [input,setInput]=useState(()=>draft(actor,rev))
-  const [selected,show]=useState(()=>{
-    const value=new URLSearchParams(location.hash.split('?')[1]).get('run')??''
-    return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)?value:''
-  })
+  const [owner]=useState(workspaceOwner)
+  const [initial]=useState(()=>draft(actor,rev))
+  const [saved]=useState(()=>!initial.goal?unfinished.read(owner):undefined)
+  const [restored,setRestored]=useState(!!saved)
+  const [revising,setRevising]=useState(false)
+  const [input,setInput]=useState<Draft>(()=>({...initial,...saved}))
+  const update=(d:Draft)=>{
+    setInput(d);warn('');setRestored(false);setRevising(false)
+    const local=d.mode==='agent'||d.mode==='author'||d.mode==='custom'
+    // Never revive a model/service selection, a file or a permission. Only the
+    // local note editor can resume without asking the user to choose a source.
+    const safe=local&&d.kind==='note'&&!d.lookup
+    const next={goal:d.goal,text:safe?d.text:'',script:safe?d.script:'',mode:safe?d.mode:'agent' as const,samples:safe?d.samples:[]}
+    unfinished.save(owner,next.goal||next.text||next.script?next:undefined)
+  }
+  const [selected,show]=useState(linkedRun)
+  const [fetched,inspected]=useState('')
   const view=useRef({id:selected,tools:false})
-  const select=(id:string)=>{view.current.id=id;show(id)}
+  const select=(id:string)=>{
+    view.current.id=id;show(id)
+    if(location.hash.startsWith('#/studio')&&(id||linkedRun())) {
+      history.replaceState(history.state,'',id?'#/studio?run='+id:'#/studio')
+    }
+  }
   const [schedule,setSchedule]=useState<Skill>()
   const [tab,openTab]=useState<'runs'|'skills'>('runs')
   const setTab=(t:'runs'|'skills')=>{view.current.tools=t==='skills';openTab(t)}
@@ -33,9 +59,10 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
   const load=useCallback(async()=>{
     const mine=++last.current,signal=controller.current.signal
     try{
-      const result=await studioApi<StudioState>(rev,signal,undefined,view.current)
+      const requested={...view.current}
+      const result=await studioApi<StudioState>(rev,signal,undefined,requested)
       if(mine!==last.current||signal.aborted||result.actor!==actor)return
-      setState(result);setOffline('')
+      setState(result);inspected(requested.id);setOffline('')
     }catch(e){
       if(signal.aborted||mine!==last.current)return
       if([401,403,409].includes((e as {status?:number}).status??0))setState(undefined)
@@ -46,8 +73,14 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
   const tracking=!!state?.watches.some(w=>w.next)
   useEffect(()=>{
     controller.current=new AbortController()
+    const change=()=>{
+      if(locked.current||!location.hash.startsWith('#/studio'))return
+      select(linkedRun());warn('');tell('')
+      void load()
+    }
+    window.addEventListener('hashchange',change)
     void load()
-    return ()=>controller.current.abort()
+    return ()=>{controller.current.abort();window.removeEventListener('hashchange',change)}
   },[load])
   useEffect(()=>{
     const update=()=>{if(!document.hidden&&!locked.current)void load()}
@@ -66,6 +99,7 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
     try{
       const {id}=await studioApi<{id:string}>(rev,controller.current.signal,c)
       if(c.op==='create'){
+        unfinished.save(owner,undefined);setRestored(false);setRevising(false)
         retry.current=undefined
         select(id);setTab('runs')
         window.scrollTo({top:0})
@@ -89,8 +123,17 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
       retry.current={key:crypto.randomUUID(),input:intent}
     void cmd({op:'create',...retry.current})
   }
-  const compose=(values:Partial<typeof input>={})=>{
+  const compose=(values:Partial<typeof input>={},fromReport=false)=>{
+    // An unrelated half-written request is never a source for a historical program.
+    // Keep the text-only undo slot until the user starts editing the replacement.
+    if(!fromReport)unfinished.save(owner,undefined)
+    setRestored(false);setRevising(fromReport)
     setInput({...draft(),...values});select('');warn('');tell('');window.scrollTo({top:0})
+  }
+  const undoRevision=()=>{
+    const prior=unfinished.read(owner)
+    if(!prior){tell('原草稿已过期，请重新输入。');return}
+    setInput({...draft(),...prior});setRestored(true);setRevising(false)
   }
   const run=state?.runs.find(r=>r.id===selected)
   return <div className="studio">
@@ -104,10 +147,16 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
     {(offline||error||state?.setupIssue)&&<div className="st-issue" role="alert">{offline||error||state?.setupIssue}</div>}
     {notice&&<div className="st-notice" role="status">{notice}</div>}
     {!state?!offline&&<Loading/>:<div className="st-layout">
-      {run?.summaryOnly?<Loading/>:run?<StudioReport error={error||offline} key={run.id} r={run} command={cmd} busy={busy} back={()=>{select('');warn('')}} edit={script=>compose({...input,mode:'custom',goal:run.goal,script})}
+      {selected&&fetched!==selected&&!offline?<Loading/>:
+       selected&&!run?<section className="panel no-access"><h2>当前岗位找不到这条委托</h2><p>记录可能已移除。可以从执行记录中重新选择。</p><button className="btn" onClick={()=>select('')}>返回委托</button></section>:
+      run?.summaryOnly?<Loading/>:run?<StudioReport actor={actor} revision={rev} error={error||offline} key={run.id} r={run} command={cmd} busy={busy} back={()=>{select('');warn('')}} edit={script=>compose({mode:'custom',goal:run.goal,script},true)}
         remove={()=>removeSet({name:'这条执行记录',cmd:{op:'delete',id:run.id,rev:run.rev}})}/>:
         <div className="st-stack">
-          <StudioForm reload={load} state={state} d={input} set={v=>{setInput(v);warn('')}} rev={rev} busy={busy} start={start} warn={warn}/>
+          {revising&&<p className="nx-draft-note" role="status"><span>仅带入历史程序和目标。请重新选择资料、填写核对样例。</span>
+            {unfinished.read(owner)&&<button type="button" onClick={undoRevision}>恢复原草稿</button>}</p>}
+          {restored&&<p className="nx-draft-note" role="status"><span>已恢复未提交内容，请重新核对资料、引擎与授权。</span>
+            <button type="button" onClick={()=>compose()}>清除草稿</button></p>}
+          <StudioForm reload={load} state={state} d={input} set={update} rev={rev} busy={busy} start={start} warn={warn}/>
           <div className="st-tries">
             <span>填入示例</span>
             {Object.entries(examples).map(([name,sample])=><button key={name} disabled={busy} onClick={()=>compose(sample)}>{name}<ArrowRight size={13}/></button>)}
@@ -123,12 +172,9 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
             <button aria-pressed={tab==='runs'} onClick={()=>{setTab('runs');void load()}}><History size={16}/>执行记录{active>0&&<b>{active}</b>}</button>
             <button aria-pressed={tab==='skills'} onClick={()=>{setTab('skills');void load()}}><Library size={16}/>我的工具 <small>{state.skills.length}</small></button>
           </div>
-          {tab==='runs'?(state.runs.length?<div className="st-list">
-            {state.runs.map(r=><button type="button" key={r.id} aria-current={run?.id===r.id?'true':undefined} className="st-item" onClick={()=>{select(r.id);void load();warn('');window.scrollTo({top:0})}}>
-              <div><b>{r.goal}</b><ChevronRight size={15}/></div>
-              <div><span className={'st-state '+r.status}>{statusLabel[r.status]}</span><small>{timeLabel(r.started)}</small></div>
-            </button>)}
-          </div>:<div className="st-empty"><Clock3 size={22}/><b>还没有执行记录</b><p>提交后可以关掉网页，稍后回来查进度。运行服务需要保持在线。</p></div>):
+          {tab==='runs'?(state.runs.length?<RunList runs={state.runs} selected={run?.id} busy={busy} open={r=>{
+            select(r.id);void load();warn('');window.scrollTo({top:0})
+          }}/>:<div className="st-empty"><Clock3 size={22}/><b>还没有执行记录</b><p>提交后可以关掉网页，稍后回来查进度。运行服务需要保持在线。</p></div>):
           (state.skills.length?<div className="st-list">
             {state.skills.map(s=><div key={s.id} className="st-item st-skill">
               <div><b>{s.title}</b><span className={'st-state '+(s.enabled?'done':'cancelled')}>{s.enabled?'已启用':'已停用'}</span></div>

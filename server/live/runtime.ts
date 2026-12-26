@@ -18,7 +18,8 @@ function explain(error:unknown) {
 
 // As in Orca's Look around, register the run before invoking any tool. A missed
 // slot is retried once, not replayed for every interval the service was asleep.
-export function startLiveRuntime(pool:Pool,investigate:Investigate) {
+export function startLiveRuntime(pool:Pool,investigate:Investigate,
+  reviewNext?:(pool:Pool,signal:AbortSignal)=>Promise<boolean>) {
   const active=new Map<string,{rev:number;stop:AbortController;done:Promise<void>}>()
   let polling:Promise<void>|undefined
   let closed=false
@@ -67,9 +68,22 @@ export function startLiveRuntime(pool:Pool,investigate:Investigate) {
   function kick(){
     if(!closed&&!polling)polling=fill().catch(logFailure).finally(()=>{polling=undefined})
   }
-  const timer=setInterval(kick,1000)
+  // Keep local reply checks from starving behind a pair of slow web requests.
+  // One bounded lane per runtime, no per-ticket timers or busy retry loop.
+  const reviews=new AbortController()
+  let reviewing:Promise<void>|undefined
+  async function review(){
+    if(!reviewNext)return
+    for(let i=0;i<8&&!closed;i++)if(!await reviewNext(pool,reviews.signal))break
+  }
+  const tick=()=>{
+    kick()
+    if(!closed&&reviewNext&&!reviewing)
+      reviewing=review().catch(logFailure).finally(()=>{reviewing=undefined})
+  }
+  const timer=setInterval(tick,1000)
   timer.unref()
-  kick()
+  tick()
   return {
     kick,
     cancel(id:string,rev:number){
@@ -79,8 +93,9 @@ export function startLiveRuntime(pool:Pool,investigate:Investigate) {
     async close(){
       closed=true
       clearInterval(timer)
+      reviews.abort()
       for(const work of active.values())work.stop.abort()
-      await polling
+      await Promise.all([polling,reviewing])
       await Promise.all([...active.values()].map(work=>work.done))
     }
   }

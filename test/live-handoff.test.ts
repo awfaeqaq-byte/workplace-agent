@@ -150,6 +150,10 @@ test('协作 · 两个岗位独立查证、预览和撤权，拒绝重放、冒�
     assert.equal(first(await call()).reply,'')
     assert.equal(first(await call(undefined,200,replies)).reply,'')
     await call(op(sealed,'withdraw'))
+    // A valid reply may have finished one local review before it was
+    // retracted. Use the now stable revision for the next independent issue.
+    const source=(await call()).jobs.find((row:Ticket)=>row.id===job.id)
+    preview.revision=source.rev
     const submit=async()=>{
       const v=(await call(preview)).preview
       return first(await call({...op(v,'send'),confirmed:true}))
@@ -165,7 +169,7 @@ test('协作 · 两个岗位独立查证、预览和撤权，拒绝重放、冒�
     const released=first(await call(op(first(await call(op(live,'accept'))),'release')))
     assert.equal(first(await call(op(released,'decline'))).status,'declined')
     await who('lin')
-    await call({op:'revoke',id:job.id,rev:job.rev},200,'live')
+    await call({op:'revoke',id:job.id,rev:source.rev},200,'live')
     await call(undefined,404,replies)
     assert.equal((await db.pool.query('SELECT 1 FROM live_handoffs WHERE job=$1',[job.id])).rowCount,0)
     const otherJob=await create('其他岗位已获准的公开说明')

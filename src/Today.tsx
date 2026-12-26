@@ -1,141 +1,167 @@
 import {useCallback,useEffect,useRef,useState} from 'react'
-import {ArrowRight,ArrowUpRight,ArrowUp,CalendarClock,Check,ChevronRight,Clock3,FileCheck2,Globe2,History,Inbox,Layers3,Link2,LoaderCircle,MessageSquare,Monitor,Radio,RefreshCw,ShieldCheck,Users,Video,Workflow} from 'lucide-react'
-import {areas,type Attention,type Snapshot} from '../shared/today.ts'
+import {ArrowRight,ArrowUpRight,Factory,Link2,Monitor,RefreshCw,Table2,Users,Video} from 'lucide-react'
+import type {Snapshot} from '../shared/today.ts'
 import {people,type Actor} from '../shared/flows.ts'
 import type {TeamIdentity} from '../shared/team.ts'
 import {offerWatch,watchDraft} from './watch-intent.ts'
-import {sendToStudio} from './studio-client.ts'
+import {openDowntimeSample,sendToStudio} from './studio-client.ts'
 import {Loading} from './ui.tsx'
+import {readOverview,openItems} from './overview.ts'
+import {productionSample} from './workspace-samples.ts'
+import {editorMemory,workspaceOwner} from './workspace-intent.ts'
+import {ActivityBoard,Followups,time} from './TodayBoard.tsx'
 import './today.css'
 
+type Props={actor:Actor;rev:number;team?:TeamIdentity}
 const offices:Partial<Record<Actor,string>>={boss:'星核 · 经营管家',lin:'销售管家',buyer:'采购管家',finance:'财务管家',legal:'法务管家',
   approver:'审批管家',zhou:'销售管家',chen:'销售管家',head:'销售管家',director:'我的管家'}
-const time=(s:string)=>new Date(s).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit'})
-function when(s:string,at:string){
-  const date=new Date(s)
-  if(date.toDateString()===new Date(at).toDateString())return '今天 '+time(s)
-  return (date.getMonth()+1)+' 月 '+date.getDate()+' 日 '+time(s)
-}
 const links=[
   {icon:Video,label:'邀请参加会议',note:'听取决定并跟进',to:'#/meeting-desk'},
   {icon:Monitor,label:'打开管家电脑',note:'浏览网页、处理文件',to:'#/assistant?computer=1'},
   {icon:Link2,label:'对接企业系统',note:'接收事件、核实回执',to:'#/bridge'},
   {icon:Users,label:'联系其他岗位',note:'只分享选定的内容',to:'#/handoff'}
 ]
-const icons={meeting:Video,live:Radio,studio:Workflow,bridge:FileCheck2,handoff:Users,companion:Inbox}
-function Card({item,at}:{item:Attention;at:string}){
-  const Icon=icons[item.area]
-  return <a className={'td-row td-'+item.level} href={item.href}><div className="td-glyph"><Icon size={18}/></div>
-    <div><p>{areas[item.area]}<span>{when(item.at,at)}</span></p><strong>{item.title}</strong><small>{item.reason}</small></div>
-    <ChevronRight size={16}/></a>
+const modes={auto:'自动选择',live:'持续跟进',studio:'一次分析'}
+type Choice=keyof typeof modes
+const unsent=editorMemory<{goal:string;choice:Choice}>()
+
+function Greeting({data,team}:{data:Snapshot;team?:TeamIdentity}) {
+  const clock=new Date(data.at)
+  const hour=clock.getHours()
+  const salutation=hour<5?'夜深了':hour<11?'早上好':hour<14?'中午好':hour<18?'下午好':'晚上好'
+  const actor=data.actor
+  const focus=openItems(data.focus).length
+  const duties=data.metrics.live+data.metrics.tracking
+  const pending=data.counts.waiting
+  const line=[focus&&focus+' 件事等你处理',pending&&pending+' 项等待回复',duties&&duties+' 项持续跟进中'].filter(Boolean).join('，')
+  return <div className={'td-head'+(hour<5||hour>=18?' td-late':'')}>
+    <div>
+      <span>{clock.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})}
+        <i aria-hidden="true"/>{offices[actor]??'个人管家'}{team?' · '+team.name:''}</span>
+      <h1>{salutation}{actor!=='director'&&!team?'，'+people[actor][0]:''}</h1>
+      <p>{line?line+'。':data.history.length?'待办已清空，最近的进展都在下方。':'交代一件事，我来查资料、算数据，或持续跟进。'}</p>
+    </div>
+  </div>
 }
-export function Today({actor,rev,team}:{actor:Actor;rev:number;team?:TeamIdentity}){
+function Composer({actor,rev,allowComputer}:{actor:Actor;rev:number;allowComputer:boolean}) {
+  const [owner]=useState(workspaceOwner)
+  const [stored]=useState(()=>unsent.read(owner))
+  const [goal,write]=useState(stored?.goal??'')
+  const [choice,pick]=useState<Choice>(stored?.choice??'auto')
+  const update=(value:string,mode:Choice)=>{
+    write(value);pick(mode)
+    unsent.save(owner,value.trim()?{goal:value,choice:mode}:undefined)
+  }
+  const text=goal.trim()
+  const suggested=watchDraft(text)
+  const tracking=choice==='live'||choice==='auto'&&!!suggested
+  const enough=text.length>=2
+  const next=!enough&&choice==='auto'?'下一步':tracking?'选跟进来源':'选分析资料'
+  return <section className="td-start" aria-label="委托新任务">
+    <form className="td-composer" onSubmit={e=>{
+      e.preventDefault()
+      if(!enough)return
+      unsent.save(owner,undefined)
+      if(tracking)offerWatch(suggested??{goal:text,minutes:60,urls:[]},rev,actor)
+      else sendToStudio(text,actor,rev)
+    }}>
+      <div className="td-label"><img src="/nexus.svg" width="22" height="22" alt=""/>交给管家
+        <span>{goal.length>=260?goal.length+' / 300':'确认后才开始'}</span></div>
+      <textarea aria-label="交代新任务" maxLength={300} rows={2} value={goal} onChange={e=>update(e.target.value,choice)}
+        onKeyDown={e=>{
+          if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.nativeEvent.isComposing&&!e.repeat){
+            e.preventDefault()
+            e.currentTarget.form?.requestSubmit()
+          }
+        }} placeholder={choice==='live'?'想让我跟进什么？比如，每天核对最新报价与设备表现':
+          choice==='studio'?'说说你要的结果，比如，按产线汇总停机分钟':'你想让我做什么？'}/>
+      <div className="td-actions">
+        <div role="group" aria-label="任务类型">{(Object.keys(modes) as Choice[]).map(k=>
+          <button type="button" key={k} onClick={()=>update(goal,k)} aria-pressed={choice===k}>{modes[k]}</button>)}</div>
+        <button className="td-next" aria-label="下一步" aria-keyshortcuts="Control+Enter Meta+Enter" title={next+' · ⌘ / Ctrl + Enter'}
+          disabled={!enough}><span>{next}</span><ArrowRight size={17}/></button>
+      </div>
+    </form>
+    <nav className="td-shortcuts" aria-label="常用操作">
+      {links.filter(l=>allowComputer||!l.to.includes('assistant')).map(({icon:Icon,label,note,to})=>
+        <a href={to} key={to} title={note}><Icon size={17}/><span>{label}</span></a>)}
+    </nav>
+  </section>
+}
+
+function Starter({actor,rev}:Props) {
+  return <section className="td-examples">
+    <h2>试试示例资料</h2>
+    <div>
+      <button type="button" onClick={()=>offerWatch({...productionSample,urls:[],minutes:60},rev,actor)}>
+        <Factory size={20}/><span><strong>机械臂该换了吗？</strong><small>结合良品率、停机损失和新机报价持续调查</small></span><ArrowUpRight size={16}/>
+      </button>
+      <button type="button" onClick={()=>openDowntimeSample(actor,rev)}>
+        <Table2 size={20}/><span><strong>哪条产线停机最久？</strong><small>汇总停机分钟，验证后可保存为工具</small></span><ArrowUpRight size={16}/>
+      </button>
+    </div>
+  </section>
+}
+export function Today({actor,rev,team}:Props) {
   const [data,set]=useState<Snapshot>()
   const [problem,warn]=useState('')
-  const [goal,write]=useState('')
-  const [recent,history]=useState(false)
-  const [showMore,more]=useState(false)
-  const [choice,pick]=useState<'auto'|'live'|'studio'>('auto')
   const [busy,loading]=useState(false)
-  const newest=useRef(0)
-  const ctrl=useRef(new AbortController())
+  const request=useRef<AbortController|undefined>(undefined)
   const blocked=actor==='guest'||actor==='status'
   const load=useCallback(async(manual=false)=>{
-    if(blocked)return
-    const mine=++newest.current
+    if(blocked||(!manual&&request.current))return
+    request.current?.abort()
+    const ctl=new AbortController()
+    request.current=ctl
     if(manual)loading(true)
-    const {signal}=ctrl.current
     try{
-      const res=await fetch('/v1/today',{cache:'no-store',headers:{'x-session-revision':String(rev)},signal:AbortSignal.any([signal,AbortSignal.timeout(12000)])})
-      const value=await res.json()
-      if(mine!==newest.current||signal.aborted)return
-      if(!res.ok||value.actor!==actor)throw Error()
-      set(value);warn('')
+      const snapshot=await readOverview(actor,rev,ctl.signal)
+      if(ctl.signal.aborted)return
+      set(snapshot);warn('')
     }catch{
-      if(mine!==newest.current||signal.aborted)return
-      set(undefined);warn('刚才的状态已过期，请检查服务和当前登录身份。')
-    }finally{if(!signal.aborted&&mine===newest.current)loading(false)}
+      if(ctl.signal.aborted)return
+      // Never show previous duties under an uncertain identity. Keep a
+      // non-sensitive reload action available to recover a lost connection.
+      set(undefined);warn('暂时无法核实当前岗位的工作进度。请检查连接后重试。')
+    }finally{
+      if(request.current===ctl){request.current=undefined;loading(false)}
+    }
   },[actor,rev,blocked])
   useEffect(()=>{
-    ctrl.current=new AbortController()
     const refresh=()=>{if(!document.hidden)void load()}
+    const reread=()=>set(snapshot=>snapshot?{...snapshot}:snapshot)
     refresh()
-    const id=setInterval(refresh,9500)
+    const timer=setInterval(refresh,9500)
     document.addEventListener('visibilitychange',refresh)
-    return ()=>{clearInterval(id);ctrl.current.abort();document.removeEventListener('visibilitychange',refresh)}
+    window.addEventListener('storage',reread)
+    window.addEventListener('live-badges',reread)
+    return ()=>{
+      clearInterval(timer);request.current?.abort();request.current=undefined
+      document.removeEventListener('visibilitychange',refresh)
+      window.removeEventListener('storage',reread)
+      window.removeEventListener('live-badges',reread)
+    }
   },[load])
   if(blocked)return <section className="panel no-access"><h2>当前身份没有个人工作台权限</h2><p>请使用已加入团队的岗位或切换本机演示身份。</p><a className="btn" href="#/team">成员与设备</a></section>
-  if(problem)return <div className="panel no-access" role="alert"><p>{problem}</p><button className="btn" onClick={()=>void load(true)}>重新读取</button></div>
-  if(!data)return <Loading/>
-  const {metrics:m,counts,at}=data
-  const suggested=watchDraft(goal)
-  const tracking=choice==='live'||choice==='auto'&&!!suggested
-  const active=m.live+m.tracking
-  const rows=recent?data.history:data.focus
-  const allowComputer=team||actor==='director'||actor==='lin'
+  if(!data&&!problem)return <Loading/>
+  const allowComputer=!!team||actor==='director'||actor==='lin'
+  const starter=data&&!data.history.length&&!data.next.length&&!data.running.length&&!data.focus.length&&!data.waiting.length
   return <div className="today">
-    <div className="td-head">
-      <div><span>{new Date(at).toLocaleDateString('zh-CN',{weekday:'long',month:'long',day:'numeric'})}{team?' · '+team.name+' / '+people[actor][1]:' · 本机工作区'}</span>
-        <h1>{offices[actor]??'我的管家'}</h1></div>
-      <div className="td-stamp"><button className="btn" disabled={busy} onClick={()=>void load(true)}><RefreshCw size={14} className={busy?'spin':''}/>刷新</button>
-        <small>{time(at)} 更新</small></div>
-    </div>
+    {data?<Greeting data={data} team={team}/>:<div className="td-error" role="alert">
+      <span>{problem}</span><button className="btn" onClick={()=>void load(true)} disabled={busy}>重新读取</button></div>}
     <div className="td-grid">
       <div className="td-primary">
-        <form className="td-composer" onSubmit={e=>{
-          e.preventDefault()
-          const text=goal.trim()
-          if(!text||text.length<2)return
-          if(tracking)offerWatch(suggested??{goal:text,minutes:60,urls:[]},rev,actor)
-          else sendToStudio(text,actor,rev)
-        }}>
-          <div className="td-label"><span className="td-symbol"><Layers3 size={16}/></span>交给管家<span>先确认资料和权限</span></div>
-          <textarea aria-label="交代新任务" maxLength={300} rows={3} value={goal} onChange={e=>write(e.target.value)}
-            placeholder="想让我处理什么，或持续关注哪件事？"/>
-          <div className="td-actions">
-            <div>{(['auto','live','studio'] as const).map((k,i)=><button type="button" key={k} onClick={()=>pick(k)} aria-pressed={choice===k}>{['自动选择','持续跟进','一次分析'][i]}</button>)}</div>
-            <button className="td-next" aria-label="下一步" disabled={goal.trim().length<2}><span>{tracking?'选跟进来源':'选分析资料'}</span><ArrowUp size={18}/></button>
-          </div>
-        </form>
-        <div className="td-shortcuts">
-          {links.filter(l=>allowComputer||!l.to.includes('assistant')).map(({icon:Icon,label,note,to})=>
-            <a href={to} key={to}><Icon size={19}/><span>{label}<small>{note}</small></span><ArrowUpRight size={14}/></a>)}
-        </div>
-        <section className="panel td-board">
-          <header><div className="td-switch">
-            <button onClick={()=>{history(false);more(false)}} aria-pressed={!recent}><Inbox size={17}/>需要你处理 <em>{data.focus.length}</em></button>
-            <button onClick={()=>{history(true);more(false)}} aria-pressed={recent}><History size={17}/>最近完成</button></div>
-            {counts.waiting>0&&<span className="td-waiting">另有 {counts.waiting} 项等待对方处理</span>}</header>
-          {rows.length>0?<>
-            {rows.slice(0,showMore?rows.length:4).map(i=><Card key={i.area+i.id} at={at} item={i}/>)}
-            {rows.length>4&&<button className="td-more" onClick={()=>more(v=>!v)}>{showMore?'收起':'查看其余 '+(rows.length-4)+' 项'}</button>}
-          </>:<div className="td-empty">
-            <span>{recent?<History/>:<Check/>}</span>
-            <div><h3>{recent?'还没有完成记录':'暂时没有需要确认的事项'}</h3>
-              <p>{recent?'调查结果、工具返回和岗位回复会出现在这里。':active?'我会继续跟进。新的变化或到期事项会出现在这里。':'设置一项职责后，我会在有变化或需要你决定时提醒。'}</p></div>
-          </div>}
-        </section>
+        <Composer actor={actor} rev={rev} allowComputer={allowComputer}/>
+        {data&&<>
+          <div className="td-section"><h2>工作动态</h2>
+            <button onClick={()=>void load(true)} aria-label="刷新" disabled={busy} title="刷新">
+              <time dateTime={data.at}>{time(data.at)} 更新</time><RefreshCw size={14} className={busy?'spin':''}/>
+            </button></div>
+          <ActivityBoard data={data}/>
+          {starter&&<Starter actor={actor} rev={rev}/>}
+        </>}
       </div>
-      <aside className="td-rail">
-        <section className="panel td-monitor">
-          <header><h2><Radio size={18}/>后台跟进</h2><a href="#/live">查看职责 <ArrowRight size={13}/></a></header>
-          <dl>{[['持续跟进',active],['累计检查',m.checks],['静默复查',m.silent]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-          {data.next.length>0?<div className="td-upcoming"><h3><CalendarClock size={15}/>接下来</h3>
-            {data.next.slice(0,5).map((v,i)=><a key={i} href={v.href}><span>{v.busy?<><LoaderCircle size={14} className="spin"/>处理中</>:when(v.at,at)} · {v.kind}</span><b>{v.title}</b></a>)}
-          </div>:<div className="td-onboard">
-            <h3>从一份真实资料开始</h3>
-            <p>选一份内部记录，或添加公开网址。设好复查时间，关掉网页也能继续跟进。</p>
-            <a href="#/live"><Globe2 size={16}/>设置主动调查<ChevronRight size={15}/></a></div>}
-          <footer><Clock3 size={13}/>{counts.working?counts.working+' 项任务正在排队或运行':'当前没有排队中的任务'}</footer>
-        </section>
-        <section className="panel td-quick">
-          <a href="#/studio"><Workflow size={16}/>执行中心<small>{m.tools} 个可用工具</small><ChevronRight size={14}/></a>
-          {allowComputer&&<a href="#/assistant"><MessageSquare size={16}/>和管家对话<small>{m.files} 份工作文件</small><ChevronRight size={14}/></a>}
-          <a href="#/companion"><Inbox size={16}/>个人收件箱<small>{data.quiet?'勿扰时段':'记忆与偏好'}</small><ChevronRight size={14}/></a>
-          <a href="#/team"><ShieldCheck size={16}/>{team?'已登录的设备':'建立团队'}<small>{team?'查看授权':'邀请同事'}</small><ChevronRight size={14}/></a>
-        </section>
-        <p className="td-note"><ShieldCheck size={15}/><span>只汇总当前岗位获准查看的事项。{team?'跨岗协作需要单独授权。':'可以建立独立团队，分配岗位和设备。'}</span></p>
-      </aside>
+      {data&&<Followups data={data} team={!!team} allowComputer={allowComputer}/>}
     </div>
   </div>
 }

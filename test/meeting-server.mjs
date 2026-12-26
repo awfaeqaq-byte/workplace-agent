@@ -1,5 +1,5 @@
 // Test-only process. Do not attach to an existing workbench or default data.
-import {access,mkdir,mkdtemp} from 'node:fs/promises'
+import {access,mkdir,mkdtempDisposable} from 'node:fs/promises'
 import {createServer} from 'node:net'
 import {once} from 'node:events'
 import {spawn} from 'node:child_process'
@@ -12,7 +12,10 @@ export async function withTestWorkbench(check){
   await mkdir(out,{recursive:true})
   const build=process.env.NEXUS_UI_DIR ?? 'dist'
   await access(build+'/index.html')
-  const dir=await mkdtemp('.local/research-db-')
+  // Dispose only the fresh cluster owned by this run, after the server exits.
+  // Screenshots and the acceptance report live outside this directory.
+  await using temporary=await mkdtempDisposable('.local/research-db-')
+  const dir=temporary.path
   const reserve=createServer()
   reserve.listen(0,'127.0.0.1')
   await once(reserve,'listening')

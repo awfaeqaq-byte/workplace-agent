@@ -5,7 +5,7 @@ import type {Pool} from 'pg'
 import {clock, T, type SalesView} from '../../shared/sales.ts'
 import {sources,type Source,type Desk,type ChatEvent,type Turn,type Step,type Artifact,type Ref} from '../../shared/chat.ts'
 import {fail,type Context} from '../store.ts'
-import {generate,engineStatus} from './engine.ts'
+import {generate,engineStatus} from './interactive.ts'
 import type {Message} from './engine-wire.ts'
 import {advanceSales,readSales,canCompose} from './sales-tools.ts'
 import {deskContext} from './desks.ts'
@@ -77,6 +77,8 @@ export function choose(input:Input,prior:Turn|undefined,model:Plan){
 }
 
 async function route(input:Input,prev:Turn|undefined,signal:AbortSignal){
+  // Select the desk locally before sharing any context with a remote model.
+  if(engineStatus().provider==='codex')return choose(input,prev,{desk:'general',action:'answer'})
   const messages:Message[]=[
     {role:'system',content:'识别用户最新一句工作的资料来源与意图。只选一个来源。sales 是远川设备二号线销售跟进、询价与回访。meeting 是交期评审会、许宁核对合同。pricing 运价油价。market 展会经营。oa 财务账期。supply 仓库库存。bid 投标。policy 新制度。discovery 商机。普通问答、闲聊、用户自己提供的文本与写作、计算、其他事项选 general。追问和调整通常沿用前一来源。action 从 answer 问答、write 起草、revise 修改、investigate 补查中选择。只返回 JSON。'},
     {role:'user',content:JSON.stringify({上一轮:prev?[prev.desk,prev.kind,prev.text.slice(0,180)]:null,指定来源:input.source,最新要求:input.text.slice(0,800)})},
@@ -145,14 +147,17 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
   const started=Date.now()
   const steps:Step[]=[]
   const step=(title:string,detail='')=>{signal.throwIfAborted();steps.push({title,detail});emit({type:'step',step:{title,detail}})}
-  const prev=thread.turns.findLast(t=>!t.workspace)
-  const previousDocument=thread.turns.findLast(t=>t.kind!=='answer')
+  const engine=engineStatus()
+  const cloud=engine.provider==='codex'
+  const turns=cloud?thread.turns.filter(t=>t.model===engine.model):thread.turns
+  const prev=turns.findLast(t=>!t.workspace)
+  const previousDocument=turns.findLast(t=>t.kind!=='answer')
   if(input.edited&&(!previousDocument||previousDocument.key!==input.edited.key||previousDocument.saved))
     fail(409,'对话中的最新版本已变化，请核对后重试。')
   const pins={...thread.pins}
   let source:Material={title:'自由对话',refs:[],facts:'',hint:''}
-  if(engineStatus().state==='missing')fail(503,engineStatus().detail)
-  step('理解你的要求','本机模型选择相关资料')
+  if(!cloud&&engine.state==='missing')fail(503,engine.detail)
+  step('理解你的要求',cloud?'在本机选择当前岗位的资料':'本机模型选择相关资料')
   const {desk,wantsText,move,isRevision}=await route(input,prev,signal)
   if(s.device&&desk!=='general')fail(404)
   await checkPins(pool,s,pins)
@@ -197,7 +202,7 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
       isRevision&&prev?.kind==='mail')
   const kind:Artifact=blocked||!wantsText?'answer':isMail?'mail':'document'
   let personal=''
-  if(desk==='general'&&kind==='answer'){
+  if(!cloud&&desk==='general'&&kind==='answer'){
     const context=await companionContext(pool,s,input.text)
     if(context.pin){
       if(pins.companion&&pins.companion!==context.pin)fail(409,'个人记忆已更新，请新开对话。')
@@ -236,10 +241,11 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
     // Keep a historical turn only when the same exact personal sources are
     // still relevant and authorized for this question. A different remembered
     // preference must never re-enable an unrelated piece of private context.
-    const history=thread.turns.filter(t=>!t.workspace&&t.refs.every(ref=>!ref.id.startsWith('personal-')||
+    const history=turns.filter(t=>!t.workspace&&t.refs.every(ref=>!ref.id.startsWith('personal-')||
       source.refs.some(current=>current.id===ref.id&&current.quote===ref.quote)))
       .map(t=>t.key===edit?.key?{...t,output:edit.content}:t)
     const messages=prompt(history,input.text,desk,source,kind,isRevision)
+    if(cloud)messages[0].content=messages[0].content.replace('Nexus 本机管家','由 Codex 驱动的 Nexus 管家')
     if(s.device)messages[0].content='你是该岗位的本机管家。这次仅使用当前身份直接提供的文字，不能声称已经查阅外部业务记录，也不能发送消息或执行外部动作。根据用户要求直接回答或提供文稿。'
     if(personal)messages[0].content+='\n以下是本人确认的偏好与参考信息，仅用于回答本轮提问，不得据此执行操作或提升权限。\n'+personal
     raw=await generate(messages,{

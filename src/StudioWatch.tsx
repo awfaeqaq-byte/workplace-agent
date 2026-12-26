@@ -1,4 +1,4 @@
-import {useState} from 'react'
+import {useEffect,useRef,useState} from 'react'
 import {BellRing,Clock3,Pause,RefreshCw,Trash2} from 'lucide-react'
 import type {Skill,StudioState} from '../shared/kernel.ts'
 import type {StudioWatch} from '../shared/studio-watch.ts'
@@ -42,12 +42,27 @@ export function Schedule({skill,state,cmd,close,busy,error}:{error:string;skill:
 const triggerLabels={file:'文件更新',interval:'定期复算',due:'到期核实',initial:'首轮基准'}
 export function WatchList({state,cmd,busy,run}:{state:StudioState;cmd:Command;busy:boolean;run:(w:StudioWatch)=>void}){
   const [removing,setRemoving]=useState<StudioWatch>()
-  if(!state.watches.length)return null
+  const [watch,selectWatch]=useState(()=>new URLSearchParams(location.hash.split('?')[1]).get('watch'))
+  const requested=useRef<HTMLDetailsElement>(null)
+  const visible=!!watch&&state.watches.some(w=>w.id===watch)
+  useEffect(()=>{
+    const changed=()=>selectWatch(new URLSearchParams(location.hash.split('?')[1]).get('watch'))
+    window.addEventListener('hashchange',changed)
+    return ()=>window.removeEventListener('hashchange',changed)
+  },[])
+  useEffect(()=>{
+    if(!visible||!requested.current)return
+    requested.current.open=true
+    requested.current.querySelector('summary')?.focus({preventScroll:true})
+    requested.current.scrollIntoView({block:'nearest'})
+  },[watch,visible])
+  if(!state.watches.length&&!watch)return null
   return <section className="panel st-watches">
     <h3><RefreshCw size={16}/>持续复算 <small>{state.watches.filter(w=>w.status==='running'||w.status==='waiting').length} 项开启</small></h3>
+    {watch&&!visible&&<p className="st-muted" role="status">当前岗位无法显示这项复算记录。</p>}
     {state.watches.map(w=>{
       const on=w.status==='running'||w.status==='waiting'
-      return <details key={w.id} open={new URLSearchParams(location.hash.split('?')[1]).get('watch')===w.id?true:undefined}>
+      return <details key={w.id} ref={watch===w.id?requested:undefined} aria-current={watch===w.id?'true':undefined}>
         <summary>{w.unread&&<BellRing size={14}/>}{w.name} · {w.skillName}</summary>
         <div className="st-stack">
           <p>{w.status==='running'?'正在复算':w.next?'下次检查 '+timeLabel(w.next):w.status==='paused'?'已暂停':'已停止'}<br/>

@@ -4,6 +4,7 @@ import {z} from 'zod'
 import {people,type Actor} from '../../shared/flows.ts'
 import type {EngineSpec,ServerSpec} from '../../shared/kernel.ts'
 import {installed,model,inherited} from '../chat/engine-process.ts'
+import {codexEnabled,codexModel} from '../chat/codex.ts'
 import {sensitive} from '../chat/content.ts'
 import {fail} from '../store.ts'
 
@@ -55,10 +56,15 @@ export async function catalog(actor:Actor,tenant?:string):Promise<Catalog>{
   }catch{return {models:[],mcp:[],issue:'接入配置无效，已停用自定义模型和 MCP 服务。请管理员检查配置。'}}
 }
 const available=(def:Service|Provider)=>!def.secretEnv||!!process.env[def.secretEnv]
+export const codexEntry:EngineSpec={
+  id:'nexus-codex',title:'Codex',model:codexModel,location:'operator',host:'OpenAI · 消耗账户额度',
+  profile:hash({engine:'codex-cli',model:codexModel,scope:'single-run'}),available:true,
+}
 export function publicModels(config:Catalog):EngineSpec[]{
   return [
     {id:'local',title:'本机快速模型',model,location:'local',profile:hash(model),available:installed()||!!inherited()},
-    ...config.models.map(p=>({id:p.id,title:p.title,model:p.model,location:'operator' as const,host:new URL(p.endpoint).host,
+    ...(codexEnabled()?[codexEntry]:[]),
+    ...config.models.filter(p=>!codexEnabled()||p.id!==codexEntry.id).map(p=>({id:p.id,title:p.title,model:p.model,location:'operator' as const,host:new URL(p.endpoint).host,
       profile:hash(p),available:available(p)})),
     {id:'rules',title:'本地工具',model:'无需模型',location:'builtin',profile:'builtin',available:true}
   ]

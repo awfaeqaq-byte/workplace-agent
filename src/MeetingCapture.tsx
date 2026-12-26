@@ -1,0 +1,371 @@
+import {lazy,Suspense,useCallback,useEffect,useImperativeHandle,useRef,useState,type Ref} from 'react'
+import {AppWindow,AudioLines,AudioWaveform,Check,FileAudio,Mic,MonitorSpeaker,Square,UsersRound} from 'lucide-react'
+import {offsetLabel,formatTranscript,localMinutes,minuteCategories,type AudioSource,type TranscriptLine} from '../shared/meeting-minutes.ts'
+import {dayAt,type RoomCommand,type RoomView} from '../shared/meeting-room.ts'
+import {Overlay} from './ui.tsx'
+import {acquireCapture,audioContext,audioTap,captureInputs,meetingRequest,pcmBase64,readRecording,type CaptureInput,type Tap} from './meeting-audio.ts'
+import {workspaceOwner} from './workspace-intent.ts'
+import type {MeetingMethod} from '../shared/meeting-links.ts'
+
+const LiveKitMeeting=lazy(()=>import('./LiveKitMeeting.tsx'))
+const MacMeetingAudio=lazy(()=>import('./MacMeetingAudio.tsx'))
+const macDesktop=/Mac/.test(navigator.platform)&&navigator.maxTouchPoints<2&&window.isSecureContext&&['127.0.0.1','localhost'].includes(location.hostname)
+type SpeechStatus={ready:boolean;detail:string;model:string}
+const sources=[
+  {id:'room',title:'独立入会',label:'本机 LiveKit',icon:UsersRound},
+  {id:'tab',title:'共享会议声音',label:'浏览器标签页',icon:MonitorSpeaker},
+  {id:'mac',title:'Mac 应用',label:'客户端声音',icon:AppWindow},
+  {id:'mic',title:'现场听会',label:'麦克风',icon:Mic},
+  {id:'file',title:'转写录音',label:'音频文件',icon:FileAudio},
+] as const
+export function MeetingMethods({value,pick,disabled}:{value?:MeetingMethod;pick:(id:MeetingMethod)=>void;disabled:boolean}){
+  return <div className="mc-methods" role="group" aria-label="选择听会方式">
+    {sources.filter(s=>s.id!=='mac'||macDesktop).map(({id,title,label,icon:Icon})=><button key={id} disabled={disabled} type="button"
+      aria-pressed={id===value} onClick={()=>pick(id)}>
+      <Icon size={18}/><span>{title}<small>{label}</small></span>{id===value&&<Check size={15}/>}</button>)}
+  </div>
+}
+const help={
+  room:'让管家以独立身份进入本机会议室。参会者自愿开麦后，管家按人转写，不发言、不发消息。',
+  tab:'选择会议标签页并勾选「共享标签页音频」。默认只听网页播放的声音，通常不含你的发言。不读取画面，不推断说话人。',
+  mic:'只使用你接下来选择的麦克风。请让发言人靠近麦克风，混合声音不推断说话人。',
+  file:'选择 WAV、MP3 或 M4A 录音。浏览器在本机解码，最长 60 分钟、最大 100 MB。请每场只导入一份完整录音。',
+}
+const startLabel={room:'打开本机会议室',tab:'选择会议标签页',mic:'开启麦克风',file:'选择本机录音'}
+export type CaptureControl={finish:()=>Promise<boolean>;cancel:()=>void}
+type Props={
+  ref:Ref<CaptureControl>;room:RoomView;sessionRev:number;name:string;preferred:MeetingMethod
+  refresh:()=>void;busy:boolean;finish:()=>void
+}
+type Flow={
+  ctx?:AudioContext;devices:AbortController;taps:Set<Tap>;abort:AbortController;owner:object
+  stopMic?:()=>void
+  queue:Promise<void>;pending:number;count:number;stopping:boolean;failure:string;file?:Promise<void>
+}
+const issue=(e:unknown)=>{
+  if(e instanceof DOMException){
+    if(e.name==='NotAllowedError'||e.name==='AbortError')return '未授权或已取消。没有启动采集。'
+    if(e.name==='NotFoundError')return '未找到音频设备。可导入已有录音。'
+    if(e.name==='NotReadableError')return '无法读取声音。请检查系统和浏览器的录音或共享权限。'
+  }
+  if(e instanceof TypeError)return '本机服务连接中断，已停止采集。请核对已有转写后再继续。'
+  return e instanceof Error?e.message:'未能处理声音，请检查设备或改用定稿字幕。'
+}
+const sourceLabel={mic:'麦克风',tab:'会议标签页',file:'录音',room:'参会者',caption:'定稿字幕',mac:'会议应用'}
+
+type Verify=Extract<RoomCommand,{op:'verify'}>
+type Edit={index:number;eventId:string;value:string;ready:number;process:boolean}
+type FeedProps={room:RoomView;sessionRev:number;busy:boolean;verify:(cmd:Verify)=>Promise<boolean>}
+export function TranscriptFeed({room,sessionRev,verify,busy}:FeedProps){
+  const [lines,setLines]=useState<TranscriptLine[]>([])
+  const [full,expand]=useState(false)
+  const [failed,setFailed]=useState(false)
+  const [retry,refresh]=useState(0)
+  const [edit,modify]=useState<Edit>()
+  const [hint,warn]=useState('')
+  useEffect(()=>{
+    if(room.batches<=lines.length){setFailed(false);return}
+    const abort=new AbortController()
+    meetingRequest<{from:number;lines:TranscriptLine[]}>(sessionRev,'meetings/transcript/'+room.id+'?from='+lines.length,undefined,abort.signal)
+      .then(r=>{
+        if(abort.signal.aborted)return
+        setLines(current=>current.length===r.from?[...current,...r.lines]:current)
+        setFailed(false)
+      }).catch(()=>{if(!abort.signal.aborted)setFailed(true)})
+    return ()=>abort.abort()
+  },[room.id,room.batches,sessionRev,lines.length,retry])
+  if(!lines.length&&!failed)return null
+  const first=full?0:Math.max(lines.length-3,0)
+  const original=edit&&lines[edit.index]
+  const latest=edit&&edit.index===room.batches-1
+  const process=!!(latest&&edit?.process)
+  const verified=edit?.ready===room.rev
+  const received=lines.slice(-8).filter(l=>l.source!=='caption')
+  const cues=received.length?localMinutes(formatTranscript(received),dayAt(room.started)).items.filter(i=>i.kind!=='topic').slice(-3):[]
+  async function send(){
+    if(!edit||!verified||!edit.value.trim()||busy)return
+    warn('')
+    const ok=await verify({op:'verify',id:room.id,rev:room.rev,index:edit.index,text:edit.value.trim(),
+      eventId:edit.eventId,confirmed:true,process})
+    if(ok)modify(undefined)
+    else warn('暂时未能核对。请检查发言内容、最新进度和授权后重试。')
+  }
+  return <div className="mc-feed">
+    <div className="meet-line"><strong>转写记录 · {lines.length} 段</strong>
+      {lines.length>3&&<button className="text-button" onClick={()=>expand(!full)}>{full?'只看最近三段':'查看全部转写'}</button>}
+    </div>
+    {failed&&<button className="text-button" onClick={()=>refresh(x=>x+1)}>未能获取最新转写，重新读取</button>}
+    <div className="mc-lines" tabIndex={0} aria-label="本场转写">
+      {lines.slice(first).map((l,i)=><div key={first+i}>
+        <small>{offsetLabel(l.at)}　{l.reviewed?'已核对':l.speaker||sourceLabel[l.source]}{l.source!=='caption'&&' · 待核对'}</small>
+        <p>{l.text}</p>
+        {l.source!=='caption'&&<button className="text-button" disabled={busy} onClick={()=>{
+          warn('');modify({index:first+i,eventId:crypto.randomUUID(),value:(l.speaker?l.speaker+'：':'')+l.text,ready:0,process:false})
+        }}>校对这句</button>}
+      </div>)}
+    </div>
+    {!!cues.length&&<div className="mc-cues">
+      <small>最近发言中的线索 · 机器转写待核实</small>
+      {cues.map((c,i)=><p key={i}><b>{c.kind==='decision'?'可能的决定':minuteCategories[c.kind]}</b>　{c.text}</p>)}
+    </div>}
+    {edit&&original&&<Overlay title="校对本句转写" sub={offsetLabel(original.at)+' · '+(original.speaker||sourceLabel[original.source])} close={()=>{if(!busy)modify(undefined)}}>
+      <div className="meet-edit">
+        <blockquote>{original.text}</blockquote>
+        <label>发言人和原话<input type="text" maxLength={1600} value={edit.value} disabled={busy}
+          placeholder="例如 许宁：我明天下午三点核对库存。" onChange={e=>modify({...edit,value:e.target.value,ready:0,eventId:crypto.randomUUID()})}/></label>
+        {latest?<label className="meet-allow"><input type="checkbox" checked={process} disabled={busy} onChange={e=>modify({...edit,ready:0,process:e.target.checked,eventId:crypto.randomUUID()})}/>
+          同时按本场权限处理这句。{room.auto?'明确承诺可能建立、调整或暂停本机核查提醒。':'仅提供跟进建议。'}{room.link?.recheck?'可触发已关联资料的复查。':''}{room.share?'可作为岗位邀请的备选原话。':''}</label>:
+          <p className="meet-warning">已有后续发言，补改这句只更新纪要，不触发提醒或资料复查。</p>}
+        <label className="meet-allow"><input type="checkbox" checked={verified} disabled={busy}
+          onChange={e=>modify({...edit,ready:e.target.checked?room.rev:0})}/>我已核对发言人和原话，允许替换本场的这一句转写</label>
+        {hint&&<p className="meet-warning" role="alert">{hint}</p>}
+        <div className="actions-row end"><button className="btn" disabled={busy} onClick={()=>modify(undefined)}>取消</button>
+          <button className="btn primary" disabled={busy||!verified||!edit.value.trim()} onClick={()=>void send()}>{process?'确认并按本场权限处理':'只更新纪要'}</button></div>
+      </div>
+    </Overlay>}
+  </div>
+}
+
+export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,finish}:Props){
+  const [method,pick]=useState<MeetingMethod>(preferred==='mac'&&!macDesktop?'tab':preferred)
+  const mac=useRef<CaptureControl>(null)
+  const voice=useRef<{stop:(holdUntil?:AbortSignal)=>void}>(null)
+  const [macActive,setMacActive]=useState(false)
+  const [status,setStatus]=useState<SpeechStatus>()
+  const [consent,confirm]=useState(false)
+  const [withMic,includeMic]=useState(false)
+  const [micLevel,meterMic]=useState(0)
+  const [running,run]=useState<AudioSource>()
+  const [starting,start]=useState(false)
+  const [stopping,setStopping]=useState(false)
+  const [progress,setProgress]=useState(0)
+  const [error,setError]=useState('')
+  const [notice,note]=useState('')
+  const [queued,setQueued]=useState(0)
+  const [tracks,setTracks]=useState(0)
+  const [level,meter]=useState(0)
+  const fileInput=useRef<HTMLInputElement>(null)
+  const flow=useRef<Flow|undefined>(undefined)
+  const refreshFn=useRef(refresh);refreshFn.current=refresh
+  const live=(f:Flow)=>flow.current===f&&!f.abort.signal.aborted&&workspaceOwner()===f.owner
+  const enabled=!!status?.ready&&!busy&&!running&&!starting&&!stopping
+  const statusCheck=useCallback((signal?:AbortSignal)=>{
+    meetingRequest<SpeechStatus>(sessionRev,'meetings/speech',undefined,signal)
+      .then(data=>{if(!signal?.aborted)setStatus(data)})
+      .catch(()=>{if(!signal?.aborted)setStatus({ready:false,model:'',detail:'暂时无法读取本机语音组件。'})})
+  },[sessionRev])
+  function reset(f:Flow,notify=true){
+    if(flow.current!==f)return
+    flow.current=undefined
+    f.abort.abort()
+    voice.current?.stop()
+    f.devices.abort()
+    for(const tap of f.taps)tap.cancel()
+    f.taps.clear()
+    void f.ctx?.close().catch(()=>{})
+    if(notify){
+      run(undefined);start(false);setStopping(false);setTracks(0);meter(0);confirm(false);setQueued(0)
+      includeMic(false);meterMic(0)
+    }
+  }
+  function cancel(notify=true){
+    const f=flow.current
+    if(f)reset(f,notify)
+  }
+  async function drain(reason=''){
+    const f=flow.current
+    if(!f)return true
+    if(f.stopping)return false
+    if(f.file){setError('正在转写录音，请等待完成，或先取消剩余内容再结束会议。');return false}
+    f.stopping=true
+    setStopping(true)
+    const flushed=[...f.taps].map(t=>t.finish())
+    voice.current?.stop(f.abort.signal)
+    f.devices.abort()
+    await Promise.all(flushed)
+    await f.queue
+    if(!live(f))return false
+    reset(f)
+    refreshFn.current()
+    if(f.failure){setError(f.failure);return false}
+    note(reason+(f.count?'已停止采集，本次转写 '+f.count+' 段。':'已停止。本次没有识别到清晰发言。'))
+    return true
+  }
+  useImperativeHandle(ref,()=>({finish:()=>mac.current?.finish()??drain(),cancel:()=>{mac.current?.cancel();cancel()}}))
+  useEffect(()=>{
+    const controller=new AbortController()
+    statusCheck(controller.signal)
+    const halt=()=>cancel()
+    const offline=()=>{if(flow.current){halt();setError('网络已断开，停止采集。请在恢复后核对最后一段。')}}
+    const leave=(e:BeforeUnloadEvent)=>{if(flow.current){e.preventDefault();e.returnValue=true}}
+    window.addEventListener('pagehide',halt)
+    window.addEventListener('offline',offline)
+    window.addEventListener('beforeunload',leave)
+    window.addEventListener('nexus-session-stale',halt)
+    return ()=>{
+      controller.abort();cancel(false)
+      window.removeEventListener('pagehide',halt)
+      window.removeEventListener('offline',offline)
+      window.removeEventListener('beforeunload',leave)
+      window.removeEventListener('nexus-session-stale',halt)
+    }
+  },[statusCheck,room.id])
+  function enqueue(f:Flow,pcm:Int16Array,at:number,source:AudioSource,speaker?:string){
+    if(!live(f)){pcm.fill(0);return Promise.resolve()}
+    if(f.pending>=8){
+      pcm.fill(0)
+      f.failure='转写积压，已停止采集。请检查已收录片段，并补充未处理内容。'
+      reset(f);setError(f.failure);return Promise.resolve()
+    }
+    setQueued(++f.pending)
+    const eventId=crypto.randomUUID()
+    f.queue=f.queue.then(async()=>{
+      if(!live(f)){pcm.fill(0);return}
+      const payload={id:room.id,eventId,source,at,speaker,pcm:pcmBase64(pcm),consent:true}
+      pcm.fill(0)
+      for(let attempt=0;attempt<3;attempt++){
+        try{
+          const result=await meetingRequest<{accepted?:boolean}>(sessionRev,'meetings/speech',payload,f.abort.signal,32_000)
+          if(live(f)&&result.accepted){f.count++;refreshFn.current()}
+          return
+        }catch(e){
+          if(!live(f))return
+          if(attempt<2&&e instanceof Error&&/正在处理另一段|正在转写上一段/.test(e.message)){
+            await new Promise(r=>setTimeout(r,200*(attempt+1)));continue
+          }
+          f.failure=issue(e)
+          setError(f.failure)
+          reset(f);refreshFn.current()
+          return
+        }
+      }
+    }).finally(()=>{if(live(f))setQueued(--f.pending)})
+    return f.queue
+  }
+  const attach=useCallback((track:MediaStreamTrack,speaker?:string,input?:CaptureInput)=>{
+    const f=flow.current
+    if(!f?.ctx||!live(f)||f.stopping||method==='mac')return ()=>{}
+    const startAt=Math.max(0,Date.now()-Date.parse(room.started))
+    const source=input?.source??method
+    const label=source==='room'?speaker?.replace(/[^\p{L}\p{N} ._·-]/gu,'').trim().slice(0,20)||undefined:undefined
+    const extra=method==='tab'&&input?.source==='mic'
+    const display=extra?meterMic:meter
+    const tap=audioTap(f.ctx,track,(pcm,ms)=>void enqueue(f,pcm,Math.min(startAt+ms,14400000),source,label),
+      value=>{if(live(f))display(Math.min(1,value*14))})
+    f.taps.add(tap)
+    setTracks(f.taps.size)
+    if(extra)f.stopMic=()=>{
+      if(!live(f)||f.stopping)return
+      const flushed=tap.finish()
+      input.stop()
+      f.stopMic=undefined
+      includeMic(false);meterMic(0);note('麦克风已关闭。继续收录会议标签页声音。')
+      // Keep this tap in the drain set until its tail has reached the queue.
+      void flushed.then(()=>{if(live(f)){f.taps.delete(tap);setTracks(f.taps.size)}})
+    }
+    return ()=>{
+      if(f.stopping)return
+      if(live(f)){
+        // A remote participant withdrew or disconnected. Do not upload the tail.
+        tap.cancel();f.taps.delete(tap);setTracks(f.taps.size);meter(0)
+      }
+    }
+  },[room.id,room.started,method,sessionRev])
+  async function begin(file?:File){
+    if(method==='mac'||!consent||!enabled||flow.current||method==='file'&&!file)return
+    setProgress(0);note('');setError('');start(true)
+    const f:Flow={abort:new AbortController(),devices:new AbortController(),owner:workspaceOwner(),taps:new Set(),queue:Promise.resolve(),pending:0,count:0,failure:'',stopping:false}
+    flow.current=f
+    try{
+      if(!navigator.mediaDevices||method==='tab'&&!navigator.mediaDevices.getDisplayMedia)throw Error('当前浏览器不支持共享标签页声音。请在桌面版 Chrome 打开本机工作台，或导入录音。')
+      if(method!=='room')await acquireCapture(room.id,f.abort.signal)
+      if(!live(f))return
+      // Request capture during the initiating click's transient activation.
+      // No other page may hold a capture lease, even while the chooser is up.
+      const media=method==='tab'||method==='mic'?captureInputs(method,withMic,f.devices.signal,source=>{
+        if(!live(f)||f.stopping)return
+        if(f.taps.size)void drain(sourceLabel[source]+'已断开。')
+        else{reset(f);setError(sourceLabel[source]+'已断开，未启动采集。请重新选择。')}
+      },muted=>{
+        if(live(f)&&!f.stopping)note(muted.length?muted.map(s=>sourceLabel[s]).join('、')+'已静音，请检查音频来源。':'')
+      }):Promise.resolve([])
+      const context=audioContext().then(ctx=>{if(live(f)&&!f.stopping)f.ctx=ctx;else void ctx.close()})
+      const [inputs]=await Promise.all([media,context])
+      if(!live(f)||f.stopping||!f.ctx){f.devices.abort();return}
+      for(const input of inputs)attach(input.track,undefined,input)
+      run(method);start(false)
+      if(method==='file'&&file){
+        f.file=readRecording(file,f.ctx,f.abort.signal,(pcm,at)=>enqueue(f,pcm,at,'file'),setProgress)
+        await f.file
+        if(live(f)&&!f.stopping){
+          reset(f);refreshFn.current()
+          note(f.count?'录音已转写为 '+f.count+' 段。请结束本场并核对纪要。':'录音中没有识别到清晰发言。')
+        }
+      }
+    }catch(e){
+      if(live(f)){reset(f);setError(issue(e))}
+    }
+  }
+  const capturing=!!running||starting
+  return <div className="mc-capture">
+    <div className="meet-line">
+      <h2><AudioLines size={18}/>让管家听会</h2>
+      <span className={'mc-badge'+(status?.ready?' mc-ready':'')}>{status?.ready?'本机中文识别':status?'语音未连接':'检查语音组件…'}</span>
+    </div>
+    {!capturing&&<MeetingMethods value={method} disabled={macActive||busy} pick={id=>{
+      if(id!==method){pick(id);confirm(false);includeMic(false);setError('');note('')}
+    }}/>}
+    {status&&!status.ready?<div className="meet-warning">
+      <p>{status.detail}</p>
+      <small>可继续使用下方定稿字幕，或在本机项目目录运行 <code>node scripts/meeting-speech.mjs install</code>。</small>
+      <button className="text-button" onClick={()=>statusCheck()}>重新检查语音组件</button>
+    </div>:<>
+      {method==='mac'?<Suspense fallback={<small>正在载入应用听会…</small>}>
+        <MacMeetingAudio ref={mac} roomId={room.id} sessionRev={sessionRev} refresh={refresh} onActive={setMacActive} disabled={busy}/>
+      </Suspense>:!capturing&&<><p>{help[method]}</p>
+        {method==='tab'&&<label className="mr-check">
+          <input type="checkbox" disabled={!enabled} checked={withMic} onChange={e=>{includeMic(e.target.checked);confirm(false)}}/>
+          <span>同时收录我的麦克风（可选）
+            <small>会议网页静音后，这里的麦克风仍会收音。两路分开转写，建议戴耳机，避免回声和重复记录。</small>
+          </span>
+        </label>}
+        <div className="meet-line mc-cta">
+          <label className="mr-check"><input type="checkbox" checked={consent} disabled={!enabled} onChange={e=>confirm(e.target.checked)}/>
+            <span>已取得参会人同意，本次可以处理声音
+              <small>仅本机转写，不保存录音。转写需核对，不自动新建或改变职责。</small>
+            </span>
+          </label>
+          <input ref={fileInput} hidden type="file" aria-label="选择会议录音" accept="audio/*,.wav,.mp3,.m4a,.aac,.webm,.ogg" onChange={e=>{
+            const file=e.target.files?.[0];e.target.value=''
+            if(file)void begin(file)
+          }}/>
+          <button className="btn primary" disabled={!consent||!enabled} onClick={()=>method==='file'?fileInput.current?.click():void begin()}>{startLabel[method]}</button>
+        </div>
+      </>}
+      {capturing&&<div className="meet-line mc-running">
+        <div>
+          <strong><AudioWaveform size={17}/> {starting?'等待授权':stopping?'收尾中':method==='file'?'录音转写 '+progress+'%':tracks?'正在听会 · '+(withMic?'会议标签页和麦克风':sourceLabel[method]):'等待接入音轨'}</strong>
+          {running&&running!=='file'&&!stopping&&(withMic?<div>
+            <small>会议标签页</small><meter min={0} max={1} value={level} aria-label="会议标签页电平"/>
+            <small>麦克风 · 不随会议网页静音</small><meter min={0} max={1} value={micLevel} aria-label="麦克风电平"/>
+            <button type="button" className="text-button" onClick={()=>flow.current?.stopMic?.()}>停止收录麦克风</button>
+          </div>:<meter min={0} max={1} value={level} aria-label="音频电平"/>)}
+          <small>{queued?queued+' 段等待识别 · ':''}保留本页打开，离开本页即停止。</small>
+          {running==='tab'&&!stopping&&<small>退出外部会议后，请在这里停止采集。</small>}
+        </div>
+        <div className="actions-row">
+          <button className="btn" disabled={stopping} onClick={()=>{
+            if(method==='file'||starting){cancel();note('已取消。已完成的转写保留在本场。')}
+            else void drain()
+          }}><Square size={14}/>{method==='file'||starting?'取消采集':'停止采集'}</button>
+          {running&&running!=='file'&&<button className="btn primary" disabled={busy||stopping} onClick={finish}>结束并整理纪要</button>}
+        </div>
+      </div>}
+      {running==='room'&&!stopping&&<Suspense fallback={<small>正在载入本机会议室…</small>}>
+        <LiveKitMeeting ref={voice} roomId={room.id} sessionRev={sessionRev} name={name} onTrack={attach}/>
+      </Suspense>}
+    </>}
+    {error&&<p role="alert" className="meet-warning">{error}</p>}
+    {notice&&<small role="status">{notice}</small>}
+  </div>
+}

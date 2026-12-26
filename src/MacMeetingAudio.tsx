@@ -1,0 +1,199 @@
+import {useEffect,useImperativeHandle,useRef,useState,type Ref} from 'react'
+import {AppWindow, Check, MonitorSpeaker, Pause, RefreshCw, Square} from 'lucide-react'
+import type {CaptureControl} from './MeetingCapture.tsx'
+import {acquireCapture} from './meeting-audio.ts'
+import {workspaceFetch, workspaceOwner} from './workspace-intent.ts'
+import './mac-meeting-audio.css'
+
+type App = {name:string;pid:number;choice:string}
+type Props = {
+  ref:Ref<CaptureControl>;roomId:string;sessionRev:number;refresh:()=>void
+  disabled?:boolean;onActive?:(active:boolean)=>void
+}
+type Capture = {
+  owner:object;abort:AbortController;lease:string;started:boolean;ready:boolean;count:number
+  timer?:number;finishing?:Promise<boolean>
+}
+const path='/v1/chat/meeting-mac-audio'
+const issue=(e:unknown)=>e instanceof Error&&e.name==='Error'?e.message:'本机连接已中断，应用听会已停止。请核对最后一段。'
+
+export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,onActive}:Props){
+  const [apps,setApps]=useState<App[]>([])
+  const [chosen,choose]=useState('')
+  const [consent,allow]=useState(false)
+  const [notice,note]=useState('')
+  const [error,warn]=useState('')
+  const [phase,setPhase]=useState<'idle'|'listing'|'starting'|'live'|'finishing'>('idle')
+  const [count,seen]=useState(0)
+  const app=apps.find(a=>a.choice===chosen)
+  const current=useRef<Capture|undefined>(undefined)
+  const listing=useRef<AbortController|undefined>(undefined)
+  const events=useRef({refresh,onActive})
+  events.current={refresh,onActive}
+  const active=phase!=='idle'&&phase!=='listing'
+  const valid=(f:Capture)=>current.current===f&&!f.abort.signal.aborted&&workspaceOwner()===f.owner
+
+  async function post(op:string,fields:object={},signal?:AbortSignal) {
+    const response=await workspaceFetch(path,{
+      method:'POST',cache:'no-store',keepalive:op==='cancel',
+      headers:{'content-type':'application/json','x-session-revision':String(sessionRev)},
+      body:JSON.stringify({op,id:roomId,...fields}),signal:signal??AbortSignal.timeout(op==='finish'?24000:9000)
+    })
+    if(!response.ok){
+      const body=await response.json().catch(()=>({}))
+      throw Error(body.message||'当前工作区未配对，或本次听会已失效。请在本机重新确认。')
+    }
+    return response
+  }
+  function reset(f:Capture,message='',notify=true){
+    if(f!==current.current)return
+    current.current=undefined
+    clearInterval(f.timer)
+    f.abort.abort()
+    events.current.onActive?.(false)
+    if(notify){
+      setPhase('idle');setApps([]);choose('');allow(false);note(message)
+      if(f.count)events.current.refresh()
+    }
+  }
+  function cancel(notify=true,message='已停止。未提交的最后一段已丢弃。'){
+    listing.current?.abort()
+    const f=current.current
+    if(!f)return
+    if(valid(f)&&f.started)void post('cancel',{lease:f.lease}).catch(()=>{})
+    reset(f,message,notify)
+  }
+  function finish():Promise<boolean>{
+    const f=current.current
+    if(!f)return Promise.resolve(true)
+    if(!f.ready){cancel();return Promise.resolve(true)}
+    if(f.finishing)return f.finishing
+    setPhase('finishing')
+    f.finishing=(async()=>{
+      try{
+        const {finished}=await (await post('finish',{lease:f.lease})).json()
+        if(finished!==true)throw Error('尾段没有完成转写，请先核对本场已有内容。')
+        reset(f,'本次已收录 '+f.count+' 段，请核对转写。')
+        return true
+      }catch(e){
+        cancel(true,'');warn(issue(e));return false
+      }
+    })()
+    return f.finishing
+  }
+  useImperativeHandle(ref,()=>({finish,cancel:()=>cancel()}))
+  useEffect(()=>{
+    const leave=()=>cancel()
+    const offline=()=>cancel(true,'连接已断开，已停止应用听会。')
+    const unload=(e:BeforeUnloadEvent)=>{if(current.current){e.preventDefault();e.returnValue=true}}
+    window.addEventListener('pagehide',leave)
+    window.addEventListener('nexus-session-stale',leave)
+    window.addEventListener('offline',offline)
+    window.addEventListener('beforeunload',unload)
+    return ()=>{
+      window.removeEventListener('pagehide',leave)
+      window.removeEventListener('nexus-session-stale',leave)
+      window.removeEventListener('offline',offline)
+      window.removeEventListener('beforeunload',unload)
+      cancel(false)
+    }
+  },[roomId,sessionRev])
+
+  async function list(){
+    if(disabled||current.current||phase==='listing')return
+    listing.current?.abort()
+    const controller=new AbortController()
+    listing.current=controller
+    warn('');note('');allow(false);choose('');setApps([]);setPhase('listing')
+    try{
+      const {apps}=await (await post('list',{},AbortSignal.any([controller.signal,AbortSignal.timeout(10000)]))).json()
+      if(controller.signal.aborted)return
+      setApps(apps)
+      note(apps.length?'':'未找到受支持且已签名的会议应用。请先打开应用并入会。')
+    }catch(e){if(!controller.signal.aborted)warn(issue(e))}
+    finally{if(!controller.signal.aborted)setPhase('idle')}
+  }
+
+  async function begin(){
+    if(disabled||!app||!consent||current.current)return
+    const f:Capture={owner:workspaceOwner(),abort:new AbortController(),lease:crypto.randomUUID(),started:false,ready:false,count:0}
+    current.current=f
+    setPhase('starting');note('');warn('');seen(0);events.current.onActive?.(true)
+    try{
+      await acquireCapture(roomId,f.abort.signal)
+      if(!valid(f))return
+      f.started=true
+      const response=await post('start',{lease:f.lease,choice:app.choice,consent:true},f.abort.signal)
+      if(!valid(f))return
+      if(!response.body)throw Error('本机未返回听会状态。')
+      const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
+      let text='',pinging=false,lastPulse=Date.now(),lastReply=0
+      // Respond to the server's streamed heartbeat. Browser timers alone may
+      // be heavily throttled when the participant switches to the meeting app.
+      const renew=()=>{
+        if(pinging||Date.now()-lastReply<3000)return
+        if(!valid(f)){cancel();return}
+        lastReply=Date.now()
+        pinging=true
+        void post('pulse',{lease:f.lease},AbortSignal.timeout(5000))
+          .catch(e=>{if(valid(f)&&!f.finishing){cancel(true,'');warn(issue(e))}})
+          .finally(()=>{pinging=false})
+      }
+      f.timer=window.setInterval(()=>{
+        if(Date.now()-lastPulse>12000)cancel(true,'本机连接超时，已停止应用听会。')
+      },3000)
+      while(valid(f)){
+        const part=await reader.read()
+        if(!valid(f))return
+        if(part.done)throw Error('应用端连接中断，已停止采集。请核对最后一段。')
+        text+=part.value
+        if(text.length>16384)throw Error('应用端状态异常，已停止采集。')
+        const lines=text.split('\n')
+        text=lines.pop()??''
+        for(const row of lines){
+          if(!row)continue
+          const event=JSON.parse(row)
+          if(event.state==='pulse'){lastPulse=Date.now();renew();continue}
+          if(event.state==='finished'){reset(f,'本次已收录 '+event.count+' 段，请核对转写。');return}
+          if(event.state==='stopped'){reset(f,event.detail||'已停止采集。');return}
+          if(event.state==='listening'){f.ready=true;setPhase('live')}
+          if(event.state==='heard'){f.count=event.count;seen(event.count);events.current.refresh()}
+        }
+      }
+    }catch(e){if(valid(f)){cancel(true,'');warn(issue(e))}}
+  }
+
+  return <section className="mac-meeting" aria-label="Mac 应用听会">
+    <div className="mac-heading">
+      <span><MonitorSpeaker size={18}/>Mac 应用听会</span>
+      {!active&&<button type="button" className="text-button" disabled={disabled||phase==='listing'} onClick={()=>void list()}>
+        <RefreshCw size={14}/>{phase==='listing'?'正在查找…':apps.length?'刷新应用':'查看可用应用'}
+      </button>}
+    </div>
+    {!active?<><p>先在腾讯会议、飞书或 Zoom 入会。只听所选应用播放的声音，包括它的提示音，不采集麦克风或屏幕。</p>
+      {apps.length>0&&<>
+        <div className="mac-choices" role="group" aria-label="选择一个会议应用">
+          {apps.map(a=><button key={a.choice} type="button" disabled={disabled} aria-pressed={chosen===a.choice}
+            onClick={()=>{choose(a.choice);allow(false)}}>
+            <AppWindow size={17}/><span>{a.name}<small>PID {a.pid}</small></span>{a.choice===chosen&&<Check size={16}/>}
+          </button>)}
+        </div>
+        <label className="mr-check"><input type="checkbox" checked={consent} disabled={!app||disabled} onChange={e=>allow(e.target.checked)}/>
+          <span>已获参会人许可，允许本次转写{app?'「'+app.name+'」':'所选应用'}的声音。
+            <small>本机离线处理。请在 Mac 上再次确认，混合音轨不推断发言人。</small>
+          </span>
+        </label>
+        <button className="btn primary" type="button" disabled={!consent||!app||disabled} onClick={()=>void begin()}>确认应用并开始</button>
+      </>}
+    </>:<div className="mac-controls">
+      <span role="status"><strong>{phase==='starting'?'等待 Mac 确认':phase==='finishing'?'正在处理尾段':'正在听会'} · {app?.name}</strong>
+        <small>PID {app?.pid} · 已转写 {count} 段。请保持本页打开。</small></span>
+      <div className="actions-row">
+        {phase==='live'&&<button type="button" className="btn" onClick={()=>void finish()}><Square size={14}/>停止并保留尾段</button>}
+        <button type="button" className="text-button" onClick={()=>cancel()}><Pause size={14}/>{phase==='starting'?'取消听会':'立即暂停'}</button>
+      </div>
+    </div>}
+    {notice&&<small role="status">{notice}</small>}
+    {error&&<p role="alert" className="meet-warning">{error}</p>}
+  </section>
+}

@@ -3,6 +3,7 @@ import {ArrowRight,Braces,ChevronDown,FileUp,Globe2,LockKeyhole,Play,Plus,Search
 import {modes,type Intent,type Mode,type StudioState,type ToolSpec} from '../shared/kernel.ts'
 import {type Draft,engineFor,makeIntent,studioApi} from './studio-client.ts'
 import {StudioFiles} from './StudioFiles.tsx'
+import {RecordPreview} from './RecordPreview.tsx'
 import {Overlay} from './ui.tsx'
 
 type Props={reload:()=>Promise<void>;state:StudioState;rev:number;d:Draft;set:(d:Draft)=>void;busy:boolean;start:(i:Intent)=>void;warn:(s:string)=>void}
@@ -14,6 +15,7 @@ const help:Record<Mode,string>={
   custom:'在隔离环境里处理数据。每次运行都有时间和内存上限。',
   mcp:'读取管理员授权的工具目录。只有再次确认后，指定服务才会收到参数。'
 }
+
 function Remote({state,d,rev,set,warn}:Props){
   const [tools,setTools]=useState<ToolSpec[]>([])
   const [reading,setReading]=useState(false)
@@ -58,6 +60,11 @@ export function StudioForm(props:Props){
   const remote=d.mode==='mcp'
   const scripted=['custom','skill'].includes(d.mode)
   const supportsWeb=['agent','summarize'].includes(d.mode)
+  const needsModel=d.mode==='summarize'&&engine.id==='rules'
+  const hasModel=state.models.some(m=>m.id!=='rules'&&m.available)
+  const goalInput=useRef<HTMLTextAreaElement>(null)
+  const needsText=!remote&&d.kind==='note'&&!(supportsWeb&&d.lookup&&engine.id!=='rules')
+  const missingText=needsText&&!d.text.trim()
   const [preview,previewSet]=useState<Intent>()
   const file=useRef<HTMLInputElement>(null)
   const enabled=state.skills.filter(s=>s.enabled)
@@ -76,6 +83,8 @@ export function StudioForm(props:Props){
   }
   return <form className="panel st-new" onSubmit={e=>{
     e.preventDefault()
+    if(needsModel){warn('整理与核查需要可用的模型。');return}
+    if(missingText){warn('请先选择一份资料或填写文本。');return}
     try{
       const input=makeIntent(d,state)
       if(input.public||input.external)previewSet(input)
@@ -86,7 +95,7 @@ export function StudioForm(props:Props){
       <select aria-label="执行方式" value={d.mode} onChange={e=>choose(e.target.value as Mode)}>
         {Object.entries(modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
       </select><ChevronDown size={14}/></label></div>
-    <textarea className="st-goal" maxLength={600} required aria-label="委托目标" value={d.goal} autoComplete="off" rows={2}
+    <textarea ref={goalInput} className="st-goal" maxLength={600} required aria-label="委托目标" value={d.goal} autoComplete="off" rows={2}
       onChange={e=>set({...d,goal:e.target.value})} placeholder={remote?'用一句话记录调用目的':'想让管家完成什么？'}/>
     <p className="st-muted">{help[d.mode]}</p>
     {remote?<Remote {...props}/>:<>
@@ -107,7 +116,7 @@ export function StudioForm(props:Props){
             }}/>
             <button type="button" className="st-link" onClick={()=>file.current?.click()}><FileUp size={15}/>选文件</button></>}
         </div>
-        {d.kind==='note'?<textarea className="st-data" aria-label="本次资料" value={d.text} rows={5} maxLength={100000}
+        {d.kind==='note'?<textarea className="st-data" aria-label="本次资料" value={d.text} required={needsText} rows={5} maxLength={100000}
           onChange={e=>set({...d,text:e.target.value})} placeholder={'粘贴原始记录、CSV 或 JSON，也可以导入本机文件。'+(supportsWeb&&d.lookup?'仅查公开资料时可留空。':'')}/>:
           d.kind==='file'?state.files.length?<label>文件版本<select required value={d.file} onChange={e=>set({...d,file:e.target.value})}><option value="">从我的电脑中选择</option>
             {state.files.map(f=><option key={f.version} value={f.version}>{f.name} · {Math.ceil(f.size/1024)} KB</option>)}</select></label>:
@@ -115,6 +124,11 @@ export function StudioForm(props:Props){
           state.jobs.length?<label>选择一份完成的调查<select required value={d.job} onChange={e=>set({...d,job:e.target.value})}>
             <option value="">选择最新一轮</option>{state.jobs.map(j=><option key={j.id} value={j.id+'@'+j.rev}>{j.goal} · {j.summary}</option>)}</select></label>:
           <p>还没有可用的调查。<a href="#/live">发起主动调查 <ArrowRight size={13}/></a></p>}
+        {d.kind==='note'&&<RecordPreview text={d.text} onGoal={engine.id==='rules'&&(d.mode==='agent'||d.mode==='author')?goal=>{
+          set({...d,goal})
+          goalInput.current?.focus()
+          goalInput.current?.scrollIntoView({block:'center'})
+        }:undefined}/>}
         {d.kind!=='job'&&<StudioFiles state={state} rev={props.rev} text={d.kind==='note'?d.text:''}
           file={d.kind==='file'?state.files.find(f=>f.version===d.file):undefined}
           use={async f=>{await props.reload();set({...d,kind:'file',file:f?.version??''})}}/>}
@@ -125,10 +139,12 @@ export function StudioForm(props:Props){
         <p className="st-muted">可用 rows（记录数组）、headers（列名）、text（原文）。请用 return 返回可转为 JSON 的值。CSV 的单元格是字符串。</p>
       </div>}
       {!scripted&&<div className="st-engine">
-        <label>使用的引擎<select aria-label="使用的引擎" value={engine.id} onChange={e=>set({...d,model:e.target.value,lookup:e.target.value==='rules'?false:d.lookup})}>
+        <label>使用的引擎<select aria-label="使用的引擎" disabled={needsModel&&!hasModel} value={needsModel?'':engine.id} onChange={e=>set({...d,model:e.target.value,lookup:e.target.value==='rules'?false:d.lookup})}>
+          {needsModel&&<option value="" disabled>{hasModel?'请明确选择一个模型':'暂无可用模型'}</option>}
           {state.models.map(m=><option key={m.id} value={m.id} disabled={!m.available||m.id==='rules'&&(d.mode==='summarize'||supportsWeb&&d.lookup)}>{m.title} · {m.model}{m.host?' · '+m.host:''}{m.available?'':'（不可用）'}</option>)}
         </select></label>
-        {engine.id==='rules'&&<p className="st-muted">支持分组求和、平均、极值、计数和两列加减乘。可以试试“按产线汇总数量 × 单价”。</p>}
+        {needsModel?<p className="st-muted" role="status">整理与核查需要可用的模型。{hasModel?'选择引擎后再核对资料范围。':'当前可先试用下方的「按产线汇总停机时长」。'}</p>:
+          engine.id==='rules'&&<p className="st-muted">展开表格预览可用列名填写目标。支持分组求和、平均、极值、计数和两列加减乘。</p>}
       </div>}
       {supportsWeb&&engine.id!=='rules'&&<div className="st-stack">
         <label className="st-check"><input type="checkbox" checked={d.lookup} onChange={e=>set({...d,lookup:e.target.checked})}/><Globe2 size={15}/>补充查阅公开资料</label>
@@ -149,8 +165,8 @@ export function StudioForm(props:Props){
       </details>}
     </>}
     <div className="st-line st-submit">
-      <small><LockKeyhole size={13}/>{remote?'先预览，不会直接调用':engine.location==='operator'||supportsWeb&&d.lookup?'发送前将请你核对范围':'资料仅在当前服务处理'}</small>
-      <button className="btn primary" disabled={busy||d.goal.trim().length<2||remote&&!d.remote||!engine.available||d.mode==='summarize'&&engine.id==='rules'}>
+      <small><LockKeyhole size={13}/>{missingText?'请填写资料或选择其他来源':remote?'先预览，不会直接调用':engine.location==='operator'||supportsWeb&&d.lookup?'发送前将请你核对范围':'资料仅在当前服务处理'}</small>
+      <button className="btn primary" disabled={busy||missingText||d.goal.trim().length<2||remote&&!d.remote||!engine.available||needsModel}>
         <Play size={14} fill="currentColor"/>{busy?'正在提交':remote?'预览参数':'交给管家'}</button>
     </div>
     {preview&&<Overlay title="核对本次数据流向" close={()=>previewSet(undefined)}>
@@ -158,6 +174,7 @@ export function StudioForm(props:Props){
         {preview.public&&<><b>公开查询</b><p>检索词将发给必应。管家会读取指定页面、搜索结果及相关公开链接。</p>
           <pre>{[preview.public.query,...preview.public.urls].filter(Boolean).join('\n')||'未指定公开资料'}</pre></>}
         {preview.external&&<><b>{engine.title} · {engine.host}</b><p>向此模型端点发送目标、选定资料的原文片段或字段、样例、候选程序，以及可能的公开资料片段与计算结果。仅限本次任务。</p>
+          {engine.id==='nexus-codex'&&<p>本次委托可能多次调用 Codex 并消耗账号额度。离开页面后仍将继续，定时复算不会沿用此次授权。</p>}
           <pre>{preview.goal+'\n'+(preview.source.kind==='note'?preview.source.text.slice(0,300):preview.source.kind==='file'?preview.source.name:'所选调查摘要，客户及制度类仅含汇总')}</pre></>}
         <div className="actions-row end"><button type="button" className="btn" onClick={()=>previewSet(undefined)}>返回修改</button>
           <button type="button" className="btn primary" onClick={()=>{previewSet(undefined);start(preview)}}>仅本次允许</button></div>

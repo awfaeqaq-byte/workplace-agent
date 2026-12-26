@@ -5,7 +5,7 @@ import {sources,type ChatView,type ChatEvent,type Source} from '../../shared/cha
 import {fail,type Context} from '../store.ts'
 import {sensitive} from './content.ts'
 import {checkPins,checkStamp,readThread,storeThread,saveIntoThread,type ThreadData} from './history.ts'
-import {closeEngine,engineStatus,warm} from './engine.ts'
+import {closeEngine,engineStatus,warm} from './interactive.ts'
 import {respond} from './assistant.ts'
 import {localBrowserMode} from '../agent/sandbox.ts'
 import {registerWorkspaces} from '../agent/http.ts'
@@ -33,7 +33,12 @@ function failure(err:unknown):ChatEvent{
   return {type:'failure',message,expired}
 }
 
-export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>){
+export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean){
+  const unpaired='请用「打开 Nexus Codex」在这个浏览器中连接，再发消息。'
+  function status(req:FastifyRequest){
+    const value=engineStatus()
+    return value.provider==='codex'&&!paired(req)?{...value,state:'missing' as const,detail:unpaired}:value
+  }
   const active=new Map<string,AbortController>()
   app.addHook('preClose',async()=>{
     for(const controller of active.values())controller.abort()
@@ -52,12 +57,14 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
     active.set(key,ctrl)
     try{return await fn(ctrl.signal)}finally{active.delete(key)}
   }
-  app.get('/v1/chat',async req=>view(await readThread(pool,await session(req))))
-  app.get('/v1/chat/status',async req=>{await session(req);return engineStatus()})
+  app.get('/v1/chat',async req=>({...view(await readThread(pool,await session(req))),engine:status(req)}))
+  app.get('/v1/chat/status',async req=>{await session(req);return status(req)})
   app.post('/v1/chat/start',async req=>{
     await session(req)
     z.strictObject({}).parse(req.body)
-    if(engineStatus().state!=='missing')void warm().catch(()=>{})
+    const engine=engineStatus()
+    if(engine.provider==='codex'&&!paired(req))return status(req)
+    if(engine.provider==='codex'||engine.state!=='missing')void warm().catch(()=>{})
     return engineStatus()
   })
   app.post('/v1/chat/reset',async req=>{
@@ -71,7 +78,9 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
     return exclusive(s,async()=>view(await saveIntoThread(pool,s,data)))
   })
   app.post('/v1/chat/send',async (req,reply)=>{
+    if(engineStatus().provider==='codex'&&!paired(req))fail(403,unpaired)
     const s=await session(req)
+    if(s.device&&engineStatus().provider==='codex')fail(403,'Codex 仅供本机个人工作区使用。')
     const input=message.parse(req.body)
     if(s.device&&!input.computer){
       if(input.source!=='auto'&&input.source!=='general')fail(404)

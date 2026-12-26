@@ -1,19 +1,34 @@
+import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import {useCallback,useEffect,useRef,useState} from 'react'
-import {ArrowRight,BellOff,BookmarkCheck,ChevronDown,Clock3,FileText,History,Inbox,LockKeyhole,Plus,Quote,Settings2,Trash2} from 'lucide-react'
+import {AlarmClock,ArrowRight,BellOff,BookmarkCheck,CalendarClock,Check,ChevronDown,Clock3,FileText,History,Inbox,LockKeyhole,Plus,Quote,Search,Settings2,Trash2,X} from 'lucide-react'
 import {people,type Actor} from '../shared/flows.ts'
-import {memoryKinds,sourceLabels,type CompanionAction,type CompanionSettings,type CompanionView,type MemoryItem} from '../shared/companion.ts'
+import {isCompanionPending,isCompanionScheduled,maxReminderDelay,memoryKinds,reminderExpiry,restoredExpiry,sourceLabels,type CompanionAction,type CompanionSettings,type CompanionView,type MemoryItem} from '../shared/companion.ts'
 import './live.css'
 import './companion.css'
 
 type Props={actor:Actor;sessionRev:number;team?:boolean;onDraft:(goal:string,notes:string,reviewAt?:string)=>void}
-type Tab=MemoryItem['status']
-const tabs={pending:'待确认',saved:'已记住',observing:'待观察'} as const
-const time=(s:string)=>new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
+type Tab=MemoryItem['status']|'scheduled'
+const tabs={pending:'待确认',scheduled:'已安排',saved:'已记住',observing:'待观察'} as const
+const time=(s:string|number)=>{
+  const d=new Date(s)
+  return d.toLocaleString('zh-CN',{year:d.getFullYear()!==new Date().getFullYear()?'numeric':undefined,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+}
+function routeTab():Tab{
+  const raw=new URLSearchParams(location.hash.split('?')[1]).get('tab')
+  return raw&&Object.hasOwn(tabs,raw)?raw as Tab:'pending'
+}
+function queue(item:MemoryItem,now:number):Tab|undefined{
+  if(isCompanionScheduled(item,now))return 'scheduled'
+  if(item.status!=='pending')return item.status
+  if(isCompanionPending(item,now))return 'pending'
+}
+const ordered=(a:MemoryItem,b:MemoryItem)=>a.remindAt&&b.remindAt?
+  a.remindAt.localeCompare(b.remindAt):a.remindAt?-1:b.remindAt?1:0
 const changed='companion:changed'
 type Submit=(cmd:CompanionAction,success?:string)=>Promise<CompanionView|undefined>
 
 async function request<T>(revision:number,suffix:string,signal:AbortSignal,body?:object):Promise<T>{
-  const res=await fetch('/v1/companion'+suffix,{method:body?'POST':'GET',cache:'no-store',
+  const res=await workspaceFetch('/v1/companion'+suffix,{method:body?'POST':'GET',cache:'no-store',
     headers:{'x-session-revision':String(revision),...(body?{'content-type':'application/json'}:{})},
     body:body&&JSON.stringify(body),signal:AbortSignal.any([signal,AbortSignal.timeout(12_000)])})
   const data=await res.json()
@@ -71,7 +86,7 @@ function ConfirmRemoval({action,view,busy,submit,close}:{action:Removal;view:Com
   </div>
 }
 
-function Settings({view,canChat,busy,submit}:{view:CompanionView;canChat:boolean;busy:boolean;submit:Submit}){
+function Settings({view,canChat,busy,submit,team}:{view:CompanionView;canChat:boolean;busy:boolean;submit:Submit;team?:boolean}){
   const s=view.settings
   const [from,setFrom]=useState(s.from),[to,setTo]=useState(s.to)
   const [erase,setErase]=useState(false)
@@ -84,25 +99,25 @@ function Settings({view,canChat,busy,submit}:{view:CompanionView;canChat:boolean
       <input aria-label={label} type="checkbox" checked={s[key]} disabled={busy} onChange={e=>void update({[key]:e.target.checked})}/>
     </label>
   }
-  return <aside className="panel cm-settings">
+  return <aside className="panel cm-settings" id="cm-settings" tabIndex={-1} aria-label="整理范围与提醒">
     <h2><Settings2 size={18}/>整理范围</h2>
-    {canChat?toggle('collect','从新对话发现需求','只看我新发的普通消息，跳过电脑模式。'):<p className="live-fine">当前身份可手动添加线索，暂未开放管家对话。</p>}
-    {toggle('decisions','从已接受事项发现需求','只提取开启后我确认跟进的职责目标。')}
-    {canChat&&toggle('recall','在新对话中引用记忆','仅限已确认的内容，只供本机普通问答参考。')}
+    {canChat?toggle('collect','从新对话发现需求','只看你新发的普通消息，跳过电脑模式。'):<p className="live-fine">当前身份可手动添加线索，暂未开放管家对话。</p>}
+    {toggle('decisions','从已接受事项发现需求','只读取开启后你确认跟进的职责目标。')}
+    {canChat&&toggle('recall','在新对话中引用记忆','只把已记住的内容用于本机普通问答。')}
     <div className="cm-scope">
-      <span><Clock3 size={14}/>{view.nextAt?'每 5 分钟整理一次':'定时整理未开启'}</span>
+      <span><Clock3 size={14}/>{s.decisions?'每 5 分钟整理一次':s.collect?'新对话保存时整理':'自动整理未开启'}</span>
       {view.lastAt&&<small>上次整理 {time(view.lastAt)}</small>}
-      {view.nextAt&&<small>下次整理 {time(view.nextAt)}</small>}
-      {view.nextAt&&<button className="text-button" disabled={busy} onClick={()=>void submit({op:'review'},'已按开启的范围整理。')}>立即整理</button>}
+      {s.decisions&&view.nextAt&&<small>下次整理 {time(view.nextAt)}</small>}
+      {s.decisions&&view.nextAt&&<button className="text-button" disabled={busy} onClick={()=>void submit({op:'review'},'已按开启的范围整理。')}>立即整理</button>}
     </div>
-    {toggle('quiet','勿扰时段','隐藏收件箱角标，保留待确认建议。')}
+    {toggle('quiet','勿扰时段','隐藏角标与主页待确认提示，收件箱内仍可查看。')}
     {s.quiet&&<div className="cm-quiet">
       <div className="cm-times"><input type="time" aria-label="勿扰开始" value={from} onChange={e=>setFrom(e.target.value)}/><span>至</span><input type="time" aria-label="勿扰结束" value={to} onChange={e=>setTo(e.target.value)}/></div>
       <small>{view.timeZone}{from===to?' · 起止时间须不同':''}</small>
       {(from!==s.from||to!==s.to)&&<button className="btn" disabled={busy||from===to||!from||!to} onClick={()=>void update({from,to})}>保存时段</button>}
     </div>}
     <details className="cm-privacy"><summary><LockKeyhole size={14}/>数据与撤回说明<ChevronDown size={14}/></summary>
-      <p>本机按浏览器会话与身份分别保存。关闭收集只影响新内容。待确认与待观察保留 3 天，确认后默认保留 30 天。</p>
+      <p>{team?'同一岗位已配对的设备共享本页记录。':'本机按浏览器会话与身份分别保存。'}关闭收集只影响新内容。建议默认保留 3 天，记忆默认保留 30 天。设置提醒时，可确认将建议和依据保留至提醒后至少 24 小时。</p>
       <p>忽略或删除会移除本页原文并保留去重标记 30 天。撤回、修改、到期或停止引用会让已引用旧记忆的对话失效。独立保存的职责和原对话记录仍由各自页面管理。</p>
       {erase?<ConfirmRemoval action={{op:'clear'}} view={view} busy={busy} submit={submit} close={()=>setErase(false)}/>:
       <button className="text-button live-danger" disabled={busy} onClick={()=>setErase(true)}><Trash2 size={14}/>清空并关闭</button>}
@@ -120,17 +135,95 @@ const reason=(item:MemoryItem)=>{
   return '你提出持续跟进的意向，可以先核对数据来源和复查周期。'
 }
 const expiresIn=(days:number)=>new Date(Date.now()+days*86_400_000).toISOString()
-const localDate=(s:string)=>{const d=new Date(s);return new Date(+d-d.getTimezoneOffset()*60_000).toISOString().slice(0,16)}
+const localDate=(s:string|number)=>{const d=new Date(s);return new Date(+d-d.getTimezoneOffset()*60_000).toISOString().slice(0,16)}
 
-function Card({item,busy,submit,onDraft,view}:{item:MemoryItem;busy:boolean;submit:Submit;onDraft:Props['onDraft'];view:CompanionView}){
+// Only unfinished form values survive a temporary loss of visibility. Never
+// retain an approval, deletion consent, or a snapshot for display while offline.
+type FormDraft={mode:'edit';text:string;expiry:string}|{mode:'remind';value?:string}
+type Forms=Map<string,FormDraft>
+// PostgreSQL JSONB can return citation keys in a different order from an
+// in-memory create response. Compare explicit values, including the evidence.
+const recordVersion=(i:MemoryItem)=>JSON.stringify([i.id,i.kind,i.status,i.createdAt,i.text,i.expiresAt,i.originalExpiresAt,i.remindAt,
+  i.citations.map(c=>[c.source,c.ref,c.at,c.quote])])
+type CardProps={item:MemoryItem;busy:boolean;submit:Submit;onDraft:Props['onDraft'];view:CompanionView;select:(tab:Tab)=>void;forms:Forms}
+function Reminder({item,view,busy,submit,close,select,forms}:Omit<CardProps,'onDraft'>&{close:()=>void}){
+  const now=Date.parse(view.asOf)
+  const scheduled=isCompanionScheduled(item,now)
+  const sources=item.citations.map(c=>c.ref).join('|')
+  const [originalSources]=useState(sources)
+  const stale=originalSources!==sources
+  const [shortcuts]=useState(()=>{
+    const tomorrow=new Date(now)
+    tomorrow.setDate(tomorrow.getDate()+1)
+    tomorrow.setHours(9,0,0,0)
+    return [
+      ...(item.suggestedAt?[{label:'按原话',value:localDate(item.suggestedAt)}]:[]),
+      {label:'1 小时后',value:localDate(Math.ceil(now/60_000)*60_000+3_600_000)},
+      {label:'明早 9 点',value:localDate(+tomorrow)},
+    ].filter((option,index,list)=>list.findIndex(other=>option.value===other.value)===index)
+  })
+  const version=recordVersion(item)
+  const [value,change]=useState(()=>{
+    const prior=forms.get(version)
+    return prior?.mode==='remind'&&prior.value!==undefined?prior.value:scheduled?localDate(item.remindAt):shortcuts[0].value
+  })
+  function setValue(value:string){
+    if(stale)return
+    forms.set(version,{mode:'remind',value})
+    change(value)
+  }
+  const at=Date.parse(value)
+  const valid=at>now&&at<=now+maxReminderDelay&&localDate(at)===value
+  const unchanged=scheduled&&at===Date.parse(item.remindAt)
+  const end=reminderExpiry(item,at)
+  const save=async()=>{
+    if(!valid||busy||unchanged||stale)return
+    const next=await submit({op:'remind',id:item.id,remindAt:new Date(at).toISOString(),expiresAt:new Date(end).toISOString()},
+      '已安排站内提醒，到点回到待确认。')
+    if(next){close();select('scheduled')}
+  }
+  return <div className="cm-schedule" role="group" aria-label="安排站内提醒">
+    <div className="live-line"><strong><CalendarClock size={16}/>{scheduled?'修改提醒时间':'什么时候再看？'}</strong>
+      <small>{Intl.DateTimeFormat().resolvedOptions().timeZone}</small></div>
+    <div className="actions-row cm-shortcuts">{shortcuts.map(x=>
+      <button key={x.label} aria-pressed={value===x.value} disabled={busy||stale} onClick={()=>setValue(x.value)}>{x.label}</button>)}</div>
+    <input type="datetime-local" aria-label="提醒时间" min={localDate(now+60_000)} max={localDate(now+maxReminderDelay)}
+      disabled={busy||stale} value={value} onChange={e=>setValue(e.target.value)}/>
+    {stale?<p role="alert">依据有变化，请取消后重新核对提醒时间。</p>:
+      valid?<p>建议和依据保留至 <strong>{time(end)}</strong>。只在站内提醒，不会加入记忆或开始调查。{view.settings.quiet?'勿扰时段内可在收件箱查看。':''}</p>:
+      <p role="alert">请选择未来 30 天内的有效时间。</p>}
+    <div className="actions-row">
+      <button className="btn primary" disabled={busy||!valid||unchanged||stale} onClick={save}><Check size={15}/>{scheduled?'确认改期':'确认提醒'}</button>
+      <button className="btn ghost" disabled={busy} onClick={close}>取消</button>
+    </div>
+  </div>
+}
+
+function Card({item,busy,submit,onDraft,view,select,forms}:CardProps){
   const saved=item.status==='saved'
-  const [editing,edit]=useState(false)
-  const [text,setText]=useState(item.text)
-  const [expiry,setExpiry]=useState(localDate(item.expiresAt))
+  const now=Date.parse(view.asOf)
+  const scheduled=isCompanionScheduled(item,now)
+  const due=!!item.remindAt&&!scheduled
+  const version=recordVersion(item)
+  const initial=forms.get(version)
+  const [scheduling,schedule]=useState(initial?.mode==='remind')
+  const [editor,edit]=useState(()=>initial?.mode==='edit'?{...initial,version}:undefined)
+  const editing=editor?.version===version
+  const text=editing?editor.text:item.text
+  const expiry=editing?editor.expiry:localDate(item.expiresAt)
+  function update(text:string,expiry:string){
+    forms.set(version,{mode:'edit',text,expiry})
+    edit({mode:'edit',text,expiry,version})
+  }
+  function discard(){forms.delete(version);edit(undefined);schedule(false)}
   const [remove,confirm]=useState<Removal>()
   async function approve(){
     const expiresAt=editing?new Date(expiry).toISOString():expiresIn(30)
-    if(await submit({op:'save',id:item.id,text,expiresAt},'已加入个人记忆，不会自动创建职责。'))edit(false)
+    if(await submit({op:'save',id:item.id,text,expiresAt},'已加入个人记忆，不会自动创建职责。'))discard()
+  }
+  async function cancelReminder(){
+    const result=await submit({op:'unschedule',id:item.id},'已取消提醒，建议留在待确认。')
+    if(result)select('pending')
   }
   async function draft(){
     const view=await submit({op:'draft',id:item.id})
@@ -139,32 +232,46 @@ function Card({item,busy,submit,onDraft,view}:{item:MemoryItem;busy:boolean;subm
     const goal=current.kind==='interest'?'持续关注'+current.text:current.text
     onDraft(goal,'')
   }
-  return <article className="panel cm-item">
+  const reminderFirst=!!item.remindAt||item.kind==='task'
+  const reminder=item.status==='pending'&&<button className={reminderFirst?'btn primary':'btn'} disabled={busy} onClick={()=>{forms.set(version,{mode:'remind'});schedule(true)}}>
+    <AlarmClock size={15}/>{scheduled?'改期':due?'再次提醒':'稍后提醒'}</button>
+  return <article className={'cm-item'+(due?' cm-due':'')}>
     <div className="live-line">
-      <span className={'tag'+(saved?'':item.status==='pending'?' alert':' dim')}>{memoryKinds[item.kind]}</span>
-      <small>{time(item.expiresAt)} 到期</small>
+      <div className="cm-kind"><span>{memoryKinds[item.kind]}</span>
+        {item.remindAt&&<strong><AlarmClock size={14}/>{due?'已到提醒时间':'提醒'} · {time(item.remindAt)}</strong>}
+      </div>
+      <small>保留至 {time(item.expiresAt)}</small>
     </div>
     {editing?<div className="cm-edit">
-      <label>调整内容<textarea aria-label="调整内容" value={text} rows={2} maxLength={240} onChange={e=>setText(e.target.value)}/></label>
-      <label>保留到<input type="datetime-local" aria-label="保留到" value={expiry} onChange={e=>setExpiry(e.target.value)}/></label>
+      <label>调整内容<textarea aria-label="调整内容" value={text} rows={2} maxLength={240} onChange={e=>update(e.target.value,expiry)}/></label>
+      <label>保留到<input type="datetime-local" aria-label="保留到" value={expiry} onChange={e=>update(text,e.target.value)}/></label>
       <div className="actions-row">
         <button className="btn primary" disabled={busy||!expiry||text.trim().length<2} onClick={async()=>{
           if(saved){await approve();return}
-          if(await submit({op:'edit',id:item.id,text,expiresAt:new Date(expiry).toISOString()},'已更新建议。'))edit(false)
+          if(await submit({op:'edit',id:item.id,text,expiresAt:new Date(expiry).toISOString()},'已更新建议。'))discard()
         }}>{saved?'保存修改':'更新建议'}</button>
         {!saved&&<button className="btn" disabled={busy||!expiry||text.trim().length<2} onClick={approve}>按此期限记住</button>}
-        <button className="btn ghost" onClick={()=>{edit(false);setText(item.text);setExpiry(localDate(item.expiresAt))}}>取消</button>
+        <button className="btn ghost" onClick={discard}>取消</button>
       </div>
-    </div>:<><h3>{item.text}</h3>{!saved&&<p className="live-fine">{reason(item)}</p>}</>}
+    </div>:<div className="cm-content">
+      <h3>{item.text}</h3>
+      {!saved&&<p className="live-fine">{scheduled?'到点后将回到待确认。'+(restoredExpiry(item,now)!==Date.parse(item.expiresAt)?'现在取消会将保留期缩短至 '+time(restoredExpiry(item,now))+'。':''):
+        due?'这是你安排的站内提醒。核对后可移除时间，或再次提醒。':
+        item.suggestedAt?'从原话识别到 '+time(item.suggestedAt)+'，确认后才会提醒。':reason(item)}</p>}
+    </div>}
     <details className="cm-proof">
       <summary><Quote size={14}/>查看依据 · {item.citations.length} 条<ChevronDown size={14}/></summary>
       {item.citations.map(c=><blockquote key={c.ref}><small>{sourceLabels[c.source]} · {time(c.at)} · {c.ref.slice(0,8)}</small>{c.quote}</blockquote>)}
     </details>
     {remove&&<ConfirmRemoval action={remove} view={view} busy={busy} submit={submit} close={()=>confirm(undefined)}/>}
-    {!editing&&!remove&&<div className="actions-row">
-      {item.kind!=='preference'&&item.status!=='observing'&&<button className="btn primary" disabled={busy} onClick={draft}>起草职责<ArrowRight size={14}/></button>}
-      {!saved&&<button className={'btn'+(item.kind==='preference'?' primary':'')} disabled={busy} onClick={approve}><BookmarkCheck size={15}/>记住 30 天</button>}
-      <button className="btn" disabled={busy} onClick={()=>edit(true)}>编辑</button>
+    {scheduling&&<Reminder item={item} view={view} busy={busy} submit={submit} select={select} forms={forms} close={discard}/>}
+    {!editing&&!remove&&!scheduling&&<div className="actions-row cm-actions">
+      {reminderFirst&&reminder}
+      {item.remindAt&&<button className="btn" disabled={busy} onClick={cancelReminder}>{scheduled?'取消提醒':'移除时间'}</button>}
+      {!scheduled&&item.kind!=='preference'&&item.status!=='observing'&&<button className={reminderFirst?'btn':'btn primary'} disabled={busy} onClick={draft}>起草职责<ArrowRight size={14}/></button>}
+      {!scheduled&&!saved&&<button className={item.kind==='preference'&&!due?'btn primary':'btn'} disabled={busy} onClick={approve}><BookmarkCheck size={15}/>记住 30 天</button>}
+      {!reminderFirst&&reminder}
+      {!item.remindAt&&<button className="btn ghost" disabled={busy} onClick={()=>update(item.text,localDate(item.expiresAt))}>编辑</button>}
       {saved&&<button className="btn" disabled={busy} onClick={()=>confirm({op:'withdraw',id:item.id})}>撤回记忆</button>}
       <button className="btn ghost" disabled={busy} onClick={()=>saved?confirm({op:'forget',id:item.id}):void submit({op:'forget',id:item.id},'已忽略，30 天内不再重复建议。')}>{saved?'删除':'忽略'}</button>
     </div>}
@@ -174,22 +281,59 @@ function Card({item,busy,submit,onDraft,view}:{item:MemoryItem;busy:boolean;subm
 export function Companion({actor,sessionRev,onDraft,team}:Props){
   const [view,setView]=useState<CompanionView>()
   const [busy,setBusy]=useState(false),[error,fail]=useState(''),[message,notice]=useState('')
-  const [tab,select]=useState<Tab>('pending')
+  const [tab,setTab]=useState<Tab>(routeTab)
+  const [search,setSearch]=useState('')
   const [note,setNote]=useState(''),[importing,setImport]=useState(false)
+  const [owner]=useState(workspaceOwner)
+  const [forms]=useState<Forms>(()=>new Map())
+  const input=useRef<HTMLInputElement>(null)
   const ctrl=useRef<AbortController|null>(null),flight=useRef(false),seq=useRef(0)
   const canChat=!!team||actor==='lin'||actor==='director'
+  function select(next:Tab){
+    setTab(next);setSearch('')
+    if(location.hash.split('?')[0]==='#/companion'){
+      history.replaceState(history.state,'','#/companion'+(next==='pending'?'':'?tab='+next))
+    }
+  }
+  useEffect(()=>{
+    function route(){setTab(routeTab());setSearch('')}
+    window.addEventListener('hashchange',route)
+    return ()=>window.removeEventListener('hashchange',route)
+  },[])
+  useEffect(()=>{
+    if(!message)return
+    const clear=window.setTimeout(()=>notice(''),7000)
+    return ()=>window.clearTimeout(clear)
+  },[message])
+  const hide=useCallback((denied=false)=>{
+    setView(undefined);setImport(false);notice('')
+    if(denied||owner!==workspaceOwner()){
+      forms.clear();setNote('');setSearch('')
+    }
+  },[forms,owner])
+  const accept=useCallback((next:CompanionView)=>{
+    if(owner!==workspaceOwner()){hide(true);return}
+    const live=new Set(next.items.filter(i=>Date.parse(i.expiresAt)>Date.parse(next.asOf)).map(recordVersion))
+    for(const key of forms.keys())if(!live.has(key))forms.delete(key)
+    if(document.hidden){hide();return}
+    setView(next);fail('')
+  },[forms,owner,hide])
   const refresh=useCallback(async()=>{
     const signal=ctrl.current?.signal
-    if(!signal||flight.current||signal.aborted)return
+    if(!signal||signal.aborted)return
+    if(document.hidden){if(!flight.current)++seq.current;hide();return}
+    if(flight.current)return
     const n=++seq.current
-    if(document.hidden){setView(undefined);return}
     try{
       const v=await request<CompanionView>(sessionRev,'',signal)
-      if(!signal.aborted&&n===seq.current){setView(v);fail('')}
-    }catch{
-      if(!signal.aborted&&n===seq.current){setView(undefined);setNote('');fail('无法核对当前身份或收件箱，请重新连接。')}
+      if(!signal.aborted&&n===seq.current)accept(v)
+    }catch(e){
+      if(!signal.aborted&&n===seq.current){
+        hide([401,403,409].includes((e as {code?:number}).code??0))
+        fail('无法核对当前身份或收件箱，请重新连接。')
+      }
     }
-  },[sessionRev])
+  },[sessionRev,accept,hide])
   useEffect(()=>{
     ctrl.current=new AbortController()
     void refresh()
@@ -197,6 +341,20 @@ export function Companion({actor,sessionRev,onDraft,team}:Props){
     document.addEventListener('visibilitychange',refresh)
     return ()=>{ctrl.current?.abort();clearInterval(timer);document.removeEventListener('visibilitychange',refresh)}
   },[refresh])
+  useEffect(()=>{
+    if(!view)return
+    // Request a fresh authorised view when a deadline falls before the next
+    // poll. A client timer must never restore an item from a stale snapshot.
+    const now=Date.parse(view.asOf)
+    const next=Math.min(...view.items.flatMap(item=>isCompanionScheduled(item,now)?
+      [Date.parse(item.remindAt),Date.parse(item.expiresAt)]:[Date.parse(item.expiresAt)]))
+    if(!(next>now&&next-now<12_000))return
+    const timer=window.setTimeout(()=>{
+      void refresh()
+      window.dispatchEvent(new Event(changed))
+    },next-now+20)
+    return ()=>window.clearTimeout(timer)
+  },[refresh,view])
   const submit:Submit=async(action,success)=>{
     const signal=ctrl.current?.signal
     if(!view||!signal||signal.aborted||flight.current)return
@@ -206,43 +364,70 @@ export function Companion({actor,sessionRev,onDraft,team}:Props){
     try{
       const next=await request<CompanionView>(sessionRev,'',signal,{...action,rev:view.rev})
       if(signal.aborted||n!==seq.current)return
-      setView(next)
+      if(owner!==workspaceOwner()){hide(true);return}
+      if(action.op==='clear'){forms.clear();setNote('');setSearch('')}
+      accept(next)
       window.dispatchEvent(new Event(changed))
       if(success)notice(success+(next.removedTurns===undefined?'':'已清除 '+next.removedTurns+' 轮相关对话。'))
       return next
     }catch(e){
       if(signal.aborted)return
       const code=(e as {code?:number}).code
-      if(!code||[401,403,409].includes(code)){setView(undefined);setNote('')}
+      if(!code||code>=500||[401,403,409].includes(code))hide(!!code&&[401,403,409].includes(code))
       fail((e as Error).message)
     }finally{flight.current=false;if(!signal.aborted)setBusy(false)}
   }
   if(!view)return <div className="panel no-access">{error?<><p role="alert">{error}</p><button className="btn" onClick={refresh}>重新读取</button></>:'正在核对个人收件箱…'}</div>
-  const pending=view.items.filter(e=>e.status==='pending')
-  const filtered=view.items.filter(e=>e.status===tab)
+  const now=Date.parse(view.asOf)
+  const lists:Record<Tab,MemoryItem[]>={pending:[],scheduled:[],observing:[],saved:[]}
+  for(const item of view.items){
+    const key=queue(item,now)
+    if(key)lists[key].push(item)
+  }
+  const query=search.trim().normalize('NFKC').toLowerCase()
+  const filtered=lists[tab].filter(e=>!query||
+    [e.text,memoryKinds[e.kind],...e.citations.map(c=>c.quote)].some(t=>t.normalize('NFKC').toLowerCase().includes(query))).sort(ordered)
+  const pending=lists.pending
+  const due=pending.filter(i=>i.remindAt).length
   async function add(){
     const v=await submit({op:'add',text:note})
     if(!v)return
-    const added=v.items.find(e=>e.citations.some(c=>c.quote===note.trim()))
+    const added=v.items.find(e=>e.id===v.addedId)
+    const target=added&&queue(added,Date.parse(v.asOf))
     setNote('')
-    select(added?.status??'pending')
-    notice(added?.status==='observing'?'只看到一次提及，已放入待观察。':'已核对，相同主题会合并显示。')
+    select(target??'pending')
+    notice(target==='observing'?'只看到一次提及，已放入待观察。':target==='scheduled'?'这条建议已有提醒，原有时间保留。':
+      target==='saved'?'这条内容已记住。':added&&added.citations.length>1?'已合并相同主题，可展开查看依据。':'')
   }
+  function example(text:string){setNote(text);input.current?.focus()}
+  const empty={
+    pending:['没有待确认的建议',lists.scheduled.length?'已安排的建议到点会出现在这里。':'写下一句偏好、待办或跟进意向，也可以选择自动整理的范围。'],
+    scheduled:['暂无待提醒的建议','在「待确认」里点「稍后提醒」。到点后，原建议会回到待确认。'],
+    saved:['还没有确认的记忆','点击建议中的「记住 30 天」，也可以在编辑中自选到期时间。'],
+    observing:['尚未发现需要观察的主题','同一兴趣被提及两次后，管家会将它移到待确认。'],
+  }[tab]
   return <div className="live-page cm-page">
     <div className="page-header"><h1>管家收件箱</h1>
-      <span className="cm-owner"><LockKeyhole size={14}/>{people[actor][0]} · 仅本人可见</span>
+      <div className="cm-header-info">
+        <span className="cm-owner"><LockKeyhole size={14}/>{people[actor][0]} · {team?'同岗设备可见':'仅本人可见'}</span>
+        <button className="text-button cm-jump" aria-controls="cm-settings" onClick={()=>{const el=document.getElementById('cm-settings');el?.focus({preventScroll:true});el?.scrollIntoView({block:'start'})}}><Settings2 size={15}/>整理范围</button>
+      </div>
     </div>
     <div className="cm-columns">
-      <div className="live-stack">
+      <div className="live-stack cm-main">
         <section className="panel cm-intake">
-          <div className="live-line"><h2><Inbox size={19}/>{pending.length?pending.length+' 条建议等你确认':'有哪些事值得持续关注？'}</h2>
+          <div className="live-line"><h2><Inbox size={19}/>{pending.length?pending.length+' 条建议等你确认':lists.scheduled.length?lists.scheduled.length+' 条提醒已安排':'有什么想让管家记得？'}</h2>
             {view.quiet&&<span className="cm-owner"><BellOff size={14}/>勿扰中</span>}</div>
-          <p className="live-fine">从自己的对话和决定中发现线索。你确认后，管家才能在以后的回答中引用。</p>
           <div className="cm-compose">
-            <input aria-label="补充本人需求" placeholder="我想了解机械臂的维护成本" value={note} maxLength={240} onChange={e=>setNote(e.target.value)}
+            <input ref={input} aria-label="补充本人需求" placeholder={view.items.length?'写下一句待办、关注或偏好':'明天上午九点提醒我核对交期'} value={note} maxLength={240} disabled={busy} onChange={e=>setNote(e.target.value)}
               onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&note.trim().length>=2)void add()}}/>
             <button className="btn primary" disabled={busy||note.trim().length<2} onClick={add}><Plus size={16}/>添加线索</button>
           </div>
+          {!view.items.length&&!note&&<div className="cm-samples"><small>试填一句</small>
+            <button disabled={busy} onClick={()=>example('明天上午九点提醒我核对交期')}>定时提醒</button>
+            <button disabled={busy} onClick={()=>example('我喜欢先看结论再看依据')}>回答偏好</button>
+            <button disabled={busy} onClick={()=>example('请每天跟进机械臂的维护成本')}>持续跟进</button>
+          </div>}
           <div className="live-line"><button className="text-button" aria-expanded={importing} onClick={()=>setImport(!importing)}><History size={15}/>整理近期记录</button>
             {canChat&&<a className="text-button" href="#/assistant">和管家对话<ArrowRight size={14}/></a>}</div>
           {importing&&<div className="cm-once">
@@ -250,26 +435,34 @@ export function Companion({actor,sessionRev,onDraft,team}:Props){
             <div className="actions-row">
               <button className="btn primary" disabled={busy} onClick={async()=>{
                 const next=await submit({op:'recent'},'整理完毕。只提及一次的主题会保留在待观察。')
-                if(next){setImport(false);select(next.items.some(i=>i.status==='pending')?'pending':'observing')}
+                if(next){setImport(false);select(next.items.some(i=>isCompanionPending(i,Date.parse(next.asOf)))?'pending':
+                  next.items.some(i=>i.status==='observing')?'observing':next.items.some(i=>isCompanionScheduled(i,Date.parse(next.asOf)))?'scheduled':'pending')}
               }}>允许本次整理</button>
               <button className="btn" onClick={()=>setImport(false)}>取消</button>
             </div>
           </div>}
         </section>
         {(error||message)&&<div className={error?'live-error':'live-notice'} role={error?'alert':'status'}>{error||message}</div>}
-        <div className="cm-tabs" role="group" aria-label="筛选记录">
-          {(Object.keys(tabs) as Tab[]).map(key=><button key={key} aria-pressed={tab===key} onClick={()=>{select(key);notice('');fail('')}}>
-            {tabs[key]}<b>{view.items.filter(e=>e.status===key).length}</b></button>)}
-        </div>
-        {filtered.length?filtered.map(e=><Card key={[e.id,e.text,e.expiresAt,e.status].join('/')} view={view} item={e} busy={busy} submit={submit} onDraft={onDraft}/>):
-          <div className="panel cm-empty">
-            <span>{tab==='saved'?<BookmarkCheck/>:<FileText/>}</span>
-            <h3>{{pending:'没有待确认的建议',observing:'尚未发现需要观察的主题',saved:'还没有确认的记忆'}[tab]}</h3>
-            <p className="live-fine">{tab==='pending'?'写下一句偏好、待办或跟进意向，也可以选择自动整理的范围。':tab==='saved'?'点击建议中的「记住 30 天」，也可以在编辑中自选到期时间。':'同一兴趣被提及两次后，管家会将它移到待确认。'}</p>
+        <section className="panel cm-queue" aria-label="个人建议与记忆">
+          <div className="cm-tabs" role="group" aria-label="筛选记录">
+            {(Object.keys(tabs) as Tab[]).map(key=><button key={key} aria-pressed={tab===key} onClick={()=>{select(key);notice('');fail('')}}>
+              {tabs[key]}<b>{lists[key].length}</b></button>)}
+          </div>
+          {tab==='scheduled'&&due>0&&<button className="text-button cm-due-link" onClick={()=>select('pending')}><AlarmClock size={15}/>{due} 条提醒已到，查看待确认<ArrowRight size={14}/></button>}
+          {(lists[tab].length>3||search)&&<div className="cm-search">
+            <Search size={16}/><input type="search" aria-label="搜索当前列表" value={search} placeholder="搜索建议、类别或原话" onChange={e=>setSearch(e.target.value)}/>
+            {search&&<button className="icon" aria-label="清除搜索" onClick={()=>setSearch('')}><X size={15}/></button>}
           </div>}
-        <p className="cm-footer">起草职责只打开编辑页。你补充资料并确认创建后，管家才会开始调查。</p>
+          {filtered.length?filtered.map(e=><Card key={[e.id,e.text,e.expiresAt,e.status,e.remindAt].join('/')} view={view} item={e} busy={busy} submit={submit} onDraft={onDraft} select={select} forms={forms}/>):
+            <div className="cm-empty">
+              <span>{query?<Search/>:tab==='saved'?<BookmarkCheck/>:tab==='scheduled'?<CalendarClock/>:<FileText/>}</span>
+              <h3>{query?'没有匹配的记录':empty[0]}</h3>
+              <p className="live-fine">{query?'换个关键词或查看其他列表。':empty[1]}</p>
+            </div>}
+        </section>
+        <p className="cm-footer">只有已记住的内容可以在普通对话中引用。起草职责后，补充资料并确认创建才会开始调查。</p>
       </div>
-      <Settings key={view.settings.from+view.settings.to} view={view} canChat={canChat} busy={busy} submit={submit}/>
+      <Settings key={view.settings.from+view.settings.to} view={view} canChat={canChat} busy={busy} submit={submit} team={team}/>
     </div>
   </div>
 }

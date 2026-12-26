@@ -1,6 +1,8 @@
 import {ChevronDown, ScanLine} from 'lucide-react'
 import type {Discovery} from '../shared/discovery.ts'
 import {CrmPanel} from './ResearchCrm.tsx'
+import {DiscoveryScenario} from './DiscoveryScenario.tsx'
+import {asEstimate} from './discovery-scenario.ts'
 import './discovery.css'
 
 const number=(v:number)=>v.toLocaleString('zh-CN',{maximumFractionDigits:2})
@@ -8,6 +10,7 @@ const tag={urgent:'优先核查',review:'建议复核',quiet:'继续观察'}
 
 export function DiscoveryPanel({data,hideSummary=false}:{data:Discovery;hideSummary?:boolean}){
   const econ=data.economics
+  const source=asEstimate(econ)
   const rows=data.signals.filter(s=>s.state!=='missing').slice(0,3)
   const amount=(n:number)=>number(n)+econ!.currency
   return <section className={'nx-find nx-find-'+data.priority} aria-label="主动发现">
@@ -22,7 +25,7 @@ export function DiscoveryPanel({data,hideSummary=false}:{data:Discovery;hideSumm
       </div>)}
     </div>}
     {econ&&<div className="nx-find-cost">
-      <strong>{econ.group&&econ.group+' · '}换新试算</strong>
+      <strong>{econ.group&&econ.group+' · '}换新试算{source&&' · 原报告'}</strong>
       {!!(econ.netInvestment!=null||econ.monthlySavings!=null)&&<div className="nx-find-math">
         {econ.netInvestment!=null&&<span>净投入 <b>{amount(econ.netInvestment)}</b></span>}
         {econ.monthlySavings!=null&&<span>月净节省 <b>{amount(econ.monthlySavings)}</b></span>}
@@ -34,6 +37,7 @@ export function DiscoveryPanel({data,hideSummary=false}:{data:Discovery;hideSumm
         <ul>{econ.workings.map((s,i)=><li key={i}>{s}</li>)}</ul>
       </details>}
     </div>}
+    {source&&<DiscoveryScenario key={JSON.stringify([data.key,econ?.group,source])} source={source}/>}
     <div className="nx-find-actions">
       <strong>下一步</strong>{data.next.map((s,i)=><p key={i}>{s}</p>)}
     </div>

@@ -1,6 +1,7 @@
 import type {Message} from '../chat/engine-wire.ts'
 import {generate,engineStatus} from '../chat/engine.ts'
-import {catalog,cleanResponse,hash,serviceFetch,type Provider} from './catalog.ts'
+import {codexEnabled,codexGenerate} from '../chat/codex.ts'
+import {catalog,codexEntry,cleanResponse,hash,serviceFetch,type Provider} from './catalog.ts'
 import type {Intent} from '../../shared/kernel.ts'
 import type {Actor} from '../../shared/flows.ts'
 import {fail} from '../store.ts'
@@ -24,6 +25,10 @@ export function selectModel(actor:Actor,input:Intent,tenant?:string):Ask{
     return cleanResponse(await generate(messages,{signal,maxTokens,temperature:0,jsonSchema}))
   }
   if(input.model==='rules')return async()=>fail(409,'这个任务需要选择一个模型。')
+  if(codexEnabled()&&input.model===codexEntry.id)return async(messages,jsonSchema,maxTokens,signal)=>{
+    if(!input.external?.confirmed||input.external.profile!==codexEntry.profile)fail(409,'请重新确认本次 Codex 任务的资料范围。')
+    return cleanResponse(await codexGenerate(messages,{signal,jsonSchema,maxTokens}))
+  }
   return async(messages,schema,tokens,signal)=>{
     const def=(await catalog(actor,tenant)).models.find(p=>p.id===input.model)
     if(!def||!input.external?.confirmed||input.external.profile!==hash(def))

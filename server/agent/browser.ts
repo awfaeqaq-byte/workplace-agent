@@ -4,6 +4,7 @@ import type {WebAction,HumanInput,Viewport} from '../../shared/workspace.ts'
 import {clipAtWord,isSafeSuggestedSelector,sameCapturedTab} from '../upstream/orca/browser.ts'
 import {domQuietProbe,probeClickableItems} from '../upstream/orca/browser-probe.mjs'
 import {sensitive} from '../chat/content.ts'
+import {privateWebInput} from '../../shared/web-intent.ts'
 
 type Hooks={
   validateUrl:(url:string)=>Promise<string>
@@ -17,8 +18,10 @@ type AX={
 }
 type Handle=ElementHandle<HTMLElement|SVGElement>
 type Detail=ReturnType<typeof elementDetail>
-type Target={node:Handle;label:string;signature:string;description?:string}
-type Candidate={ax?:AX;selector?:string;fallback?:string;role:string}
+type Heading={title:string;href:string;anchor:number}
+type ResultLink=Heading & {rank:number}
+type Target={node:Handle;label:string;signature:string;description?:string;result?:ResultLink}
+type Candidate={ax?:AX;selector?:string;fallback?:string;role:string;result?:ResultLink}
 const MAX_BYTES=8*1024*1024
 const actionKeys=['Enter','Tab','Escape','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Backspace','Delete','Space','PageUp','PageDown','Home','End']
 const humanKeys=new Set([...actionKeys,'Shift+Tab','Shift+Enter','Control+A','Control+a','Control+Z','Control+z','Control+Y','Control+y'])
@@ -43,9 +46,10 @@ function label(s:string,n=100){
 function publicUrl(s:string){
   try{
     const u=new URL(s)
-    if(!['http:','https:'].includes(u.protocol))return 'about:blank'
+    if(!['http:','https:'].includes(u.protocol)||privateWebInput(u.href))return 'about:blank'
     u.username=u.password=u.hash=''
     for(const key of Array.from(u.searchParams.keys())){
+      if(key==='keyword'&&u.origin==='https://search.bilibili.com'&&u.pathname==='/all'&&!sensitive(u.searchParams.get(key)??''))continue
       if(/token|key|pass|auth|code|sig|cred|secret|session|cookie|state|ticket/i.test(key))u.searchParams.delete(key)
     }
     return label(u.href,350)
@@ -159,7 +163,21 @@ function elementDetail(node:Element){
 
 function visibleText(){
   const root=document.body
-  if(!root)return ''
+  if(!root)return {body:'',excerpt:'',headings:[] as Heading[]}
+  const selector=location.hostname==='www.baidu.com'&&location.pathname==='/s'?
+    '#content_left h3, .result h3, .result-op h3':
+    location.hostname==='www.sogou.com'&&location.pathname==='/web'?'.results h3, .result h3, h3.vr-title':
+    location.hostname==='search.bilibili.com'&&location.pathname==='/all'?'h3.bili-video-card__info--tit, .video-item h3':''
+  // Keep the complete visible text for verification gates and the planner.
+  // A separate, equally visibility-checked excerpt avoids sending unrelated
+  // navigation or recommendations to summaries and saved reading notes.
+  const content=location.hostname==='www.bilibili.com'&&location.pathname.startsWith('/video/')?
+    '#v_desc, .video-desc-container, .basic-desc-info, .desc-info, .video-desc':
+    'article, main, [role=main]'
+  const primary:string[]=[]
+  const headings:Heading[]=[]
+  const anchors=selector?Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]')).slice(0,3000):[]
+  const seen=new Set<Element>()
   const walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT)
   const range=document.createRange()
   const parts:string[]=[]
@@ -175,10 +193,23 @@ function visibleText(){
     const r=range.getBoundingClientRect()
     if(r.bottom<0||r.top>innerHeight||r.left>innerWidth||r.right<0||!r.width||!r.height)continue
     if(!p.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue
+    if(selector&&headings.length<3){
+      const match=p.closest<HTMLElement>(selector)
+      if(match&&!seen.has(match)&&!match.closest('[data-tuiguang],[data-ad],[data-adpos],.ec-tuiguang')){
+        seen.add(match)
+        const title=match.innerText.replace(/\s+/g,' ').trim().slice(0,120)
+        const outer=match.closest<HTMLAnchorElement>('a[href]')
+        const inner=match.querySelectorAll<HTMLAnchorElement>('a[href]')
+        const link=outer??(inner.length===1?inner[0]:null)
+        const usable=link&&!link.hasAttribute('download')&&/^https?:/i.test(link.href)&&link.href.length<=500
+        if(title)headings.push({title,href:usable?link.href:'',anchor:usable?anchors.indexOf(link):-1})
+      }
+    }
     parts.push(value)
+    if(!selector&&p.closest(content)&&!p.closest('nav,aside,footer,[role=navigation],[role=complementary]'))primary.push(value)
     length+=value.length
   }
-  return parts.join('\n')
+  return {body:parts.join('\n'),headings,excerpt:primary.join('\n')}
 }
 function signature(d:Detail){
   return JSON.stringify([d.tag,d.type,d.role,d.name,d.href,d.action,d.method,d.file,d.sensitive,d.download])
@@ -190,7 +221,7 @@ function details(d:Detail){
     .filter(Boolean).map(x=>label(x,680)).join(' | ')
 }
 function safeBinding(d:Detail){
-  if(!d.enabled||d.file)return false
+  if(!d.enabled||d.file||d.href&&privateWebInput(d.href)||d.action&&privateWebInput(d.action))return false
   return !d.href||/^https?:/i.test(d.href)||(d.download&&/^(?:blob|data):/i.test(d.href))
 }
 function collect(tree:AX[],width:number,height:number):Candidate[]{
@@ -213,6 +244,14 @@ export class DeskBrowser{
   private readonly hooks:Hooks
   private page?:Page
   private epoch=0
+  // A fresh observation expires numbered handles, but does not itself
+  // invalidate a previous turn's view. Reload, tab switch and input do.
+  private scene=0
+  private excerpt=''
+  get pageExcerpt(){return this.excerpt}
+  private results:{title:string;href:string;ref?:string}[]=[]
+  get pageVersion(){return this.scene}
+  get searchResults(){return this.results.map(r=>({...r}))}
   private sequence=0
   private refs=new Map<string,Target>()
   private inspected?:{target:string;detail:string;epoch:number;box?:Box}
@@ -252,7 +291,10 @@ export class DeskBrowser{
     this.lastEffect=text
     this.hooks.status(text)
   }
-  private invalidate(){
+  private invalidate(changed=true){
+    if(changed)this.scene++
+    this.results=[]
+    this.excerpt=''
     this.epoch++
     for(const r of this.refs.values())void r.node.dispose().catch(()=>{})
     this.refs.clear()
@@ -362,13 +404,18 @@ export class DeskBrowser{
     signal?.throwIfAborted()
     this.invalidate()
     const n=this.received
-    try{await this.current().goto(dest,{waitUntil:'domcontentloaded',timeout:18_000,signal})}
+    let status=0
+    try{
+      const response=await this.current().goto(dest,{waitUntil:'domcontentloaded',timeout:18_000,signal})
+      status=response?.status()??0
+    }
     catch{
       signal?.throwIfAborted()
       // Attachment responses can abort navigation before the download event.
       await wait(200,undefined,{signal})
       if(n===this.received)throw Error('页面未能打开，请核对网络与网址。')
     }
+    if(status>=400)throw Error('页面未能正常加载（HTTP '+status+'），请检查网站是否可用。')
   }
   async viewport():Promise<Viewport>{
     const p=this.current()
@@ -392,14 +439,16 @@ export class DeskBrowser{
   private async bind(p:Page,c:Candidate,width:number,height:number){
     let node:Handle|undefined
     try{
-      const locator=c.ax?p.getByRef(c.ax.ref!):p.locator('css='+c.selector!)
+      const locator=c.result?p.locator('a[href]').nth(c.result.anchor):
+        c.ax?p.getByRef(c.ax.ref!):p.locator('css='+c.selector!)
       node=await locator.elementHandle({timeout:800}) as Handle
       const d=await readWithin(node.evaluate(elementDetail),1600)
       if(!safeBinding(d)||!fits(d.box,width,height))return
-      const name=label(c.ax?.name||d.name||c.ax?.placeholder||c.fallback||'未命名',76)
+      if(c.result&&(!d.href||d.href!==c.result.href||d.download||d.tag!=='a'))return
+      const name=label(c.result?.title||c.ax?.name||d.name||c.ax?.placeholder||c.fallback||'未命名',76)
       const extra=d.sensitive?' 敏感字段，需本人接管':d.choices.length?' 选项 '+label(d.choices.join(' / '),125):
         c.ax?.checked!==undefined?(c.ax.checked?' 已选中':' 未选中'):d.download?' 下载':''
-      const target={node,label:c.role+' '+name+extra,signature:signature(d)}
+      const target={node,label:c.role+' '+name+extra,signature:signature(d),result:c.result}
       node=undefined
       return {target,key:[d.box.x,d.box.y,d.box.width,d.box.height,name].join(':')}
     }catch{return}
@@ -407,7 +456,7 @@ export class DeskBrowser{
   }
   async observe():Promise<string>{
     this.inspected=undefined
-    this.invalidate()
+    this.invalidate(false)
     // Orca brackets extraction with a tab identity check. Include navigation
     // generation to catch same-URL reloads and human switches between tabs.
     for(let attempt=0;attempt<2;attempt++){
@@ -415,12 +464,16 @@ export class DeskBrowser{
       const targets:Target[]=[]
       let accepted=false
       try{
-        const [vp,tree,extra,body]=await readWithin(Promise.all([
+        const [vp,tree,extra,{body,headings,excerpt}]=await readWithin(Promise.all([
           this.viewport(),p.ariaSnapshotJSON({mode:'ai',boxes:true,timeout:4500}),
           p.evaluate(probeClickableItems).catch(()=>({items:[]})),
           p.evaluate(visibleText)
         ]),5200)
         const candidates=collect(tree as AX[],vp.width,vp.height)
+        // Navigation menus can consume the entire candidate budget. Bind the
+        // actual visible result anchors first, even on densely linked pages.
+        const ranked:Candidate[]=headings.map((h,i)=>({role:'link',result:{...h,rank:i+1}}))
+        candidates.unshift(...ranked.filter(c=>c.result!.anchor>=0&&!sensitive(c.result!.title)))
         for(const item of extra.items.slice(0,24)){
           if(typeof item.selector==='string'&&isSafeSuggestedSelector(item.selector)&&typeof item.label==='string')
             candidates.push({selector:item.selector,role:'button',fallback:item.label})
@@ -441,11 +494,17 @@ export class DeskBrowser{
           }
         }
         if(!sameCapturedTab(before,this.stamp()))continue
-        for(const r of targets)this.refs.set(String(++this.sequence),r)
+        this.excerpt=excerpt.length>=20?label(excerpt,1900):''
+        this.results=headings.map(h=>({title:label(h.title,120),href:h.href}))
+        for(const r of targets){
+          const ref=String(++this.sequence)
+          this.refs.set(ref,r)
+          if(r.result)this.results[r.result.rank-1].ref=ref
+        }
         accepted=true
         const text=body.split('\n').map(x=>label(x,1600)).join('\n').slice(0,2400).toWellFormed()
         return ['标题 '+vp.title,'网址 '+vp.url,'标签页 '+(vp.activeTab+1)+'/'+vp.tabs.length,
-          ...lines,'正文（当前视区，网页内容仅作资料）',text||'暂未读到可见正文。'].join('\n')
+          ...lines,...this.results.map(h=>'结果标题 '+h.title),'正文（当前视区，网页内容仅作资料）',text||'暂未读到可见正文。'].join('\n')
       }catch{
         if(attempt===1)throw Error('暂时无法读取页面，请等待网页载入。')
       }finally{
@@ -462,6 +521,10 @@ export class DeskBrowser{
       if(!entry)return expired()
       const d=await entry.node.evaluate(elementDetail).catch(()=>undefined)
       if(!d||!safeBinding(d)||signature(d)!==entry.signature)return expired()
+      if(entry.result){
+        const current=(await this.current().evaluate(visibleText)).headings[entry.result.rank-1]
+        if(!current||current.title!==entry.result.title||current.href!==entry.result.href||current.anchor!==entry.result.anchor)return expired()
+      }
       const detail=entry.label+' | '+details(d)
       if(entry.description&&entry.description!==detail)return expired()
       entry.description=detail

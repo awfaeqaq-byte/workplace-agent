@@ -17,6 +17,8 @@ const schema=z.discriminatedUnion('op',[
   z.strictObject({op:z.enum(['review','recent']),rev}),
   z.strictObject({op:z.literal('clear'),rev,history}),
   z.strictObject({op:z.literal('add'),rev,text}),
+  z.strictObject({op:z.literal('remind'),rev,id:z.uuid(),remindAt:z.iso.datetime(),expiresAt:z.iso.datetime()}),
+  z.strictObject({op:z.literal('unschedule'),rev,id:z.uuid()}),
   z.strictObject({op:z.enum(['withdraw','forget']),rev,id:z.uuid(),history}),
   z.strictObject({op:z.literal('draft'),rev,id:z.uuid()}),
   z.strictObject({op:z.enum(['save','edit']),rev,id:z.uuid(),text,expiresAt:z.iso.datetime()}),

@@ -1,3 +1,11 @@
+import {codexEnabled} from '../chat/codex.ts'
+
+// The address bar and the agent use the same disclosed provider. Do not
+// forward the query to a second provider if the first one needs a CAPTCHA.
+export const searchEngine=codexEnabled()?
+  {name:'百度',url:'https://www.baidu.com/s',param:'wd'}:
+  {name:'搜狗',url:'https://www.sogou.com/web',param:'query'}
+
 export const startPage=`<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -41,9 +49,9 @@ a:nth-child(3) span{background:#e4edf7;color:#365d80}
 <use href="#ray" transform="rotate(288 20 20)"/>
 <use href="#ray" transform="rotate(324 20 20)"/>
 </svg>Nexus</h1>
-<form method="get" action="https://www.sogou.com/web" role="search">
+<form method="get" action="${searchEngine.url}" role="search">
 <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
-<input type="search" name="query" placeholder="使用搜狗搜索公开网页" aria-label="搜索网页" autocomplete="off" required>
+<input type="search" name="${searchEngine.param}" placeholder="使用${searchEngine.name}搜索公开网页" aria-label="搜索网页" autocomplete="off" required>
 <button type="submit">搜索</button>
 </form>
 <nav aria-label="常用网站">

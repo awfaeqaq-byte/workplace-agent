@@ -1,9 +1,10 @@
 import {z} from 'zod'
 import {fileName,textFile,tools,type Action,type FileInfo,type Tool} from '../../shared/workspace.ts'
-import {generate} from '../chat/engine.ts'
+import {generate} from '../chat/interactive.ts'
 import {sensitive} from '../chat/content.ts'
 import {parseRecord} from '../eval/json.ts'
 import {linkCarriesCredential} from '../upstream/orca/support.ts'
+import {privateWebInput,webIntent} from '../../shared/web-intent.ts'
 
 export type PlanInput={
   goal:string
@@ -57,12 +58,13 @@ export function namedOutputs(goal:string){
 }
 const keys='Enter Tab Escape ArrowUp ArrowDown ArrowLeft ArrowRight Backspace Delete Space PageUp PageDown Home End'
 const homepages:Record<string,RegExp>={
+  'www.bilibili.com':/哔哩哔哩|b\s*站|\bbilibili\b/i,
   'www.baidu.com':/百度|baidu/i,'www.bing.com':/必应|bing/i,
   'www.wikipedia.org':/维基百科|wikipedia/i,'zh.wikipedia.org':/维基百科|wikipedia/i,
   'example.com':/example\.com/i,'www.example.com':/example\.com/i,
 }
 const usage:Record<Tool,string>={
-  open:'target 填用户给出的完整网址，或点名网站的 HTTPS 首页（百度 www.baidu.com、必应 www.bing.com、维基百科 zh.wikipedia.org、example.com）',
+  open:'target 填用户给出的完整网址，或点名网站的 HTTPS 首页（B 站 www.bilibili.com、百度 www.baidu.com、必应 www.bing.com、维基百科 zh.wikipedia.org、example.com）',
   search:'target 填当前要求中的公开搜索原词。未知网址先搜索',
   read:'读取当前页可见文字，target 和 value 都留空。已读到完整内容则直接使用，不重复读取',
   click:'target 填当前页面方括号内的数字编号',
@@ -138,14 +140,16 @@ export function userLinks(goal:string){
   for(const [token] of goal.matchAll(pattern)){
     const raw=token.replace(/[,.!?;]+$/,'')
     const url=/^https?:\/\//i.test(raw)?raw:'https://'+raw
-    if(URL.canParse(url)&&!linkCarriesCredential(url))out.push(new URL(url).href)
+    if(URL.canParse(url)&&!linkCarriesCredential(url)&&!privateWebInput(url))out.push(new URL(url).href)
   }
   return [...new Set(out)]
 }
 export function directUrl(target:string,goal:string){
-  if(!URL.canParse(target)||linkCarriesCredential(target))return false
+  if(!URL.canParse(target)||linkCarriesCredential(target)||privateWebInput(target))return false
   const u=new URL(target)
   if(!['https:','http:'].includes(u.protocol))return false
+  const intent=webIntent(goal)
+  if(intent?.kind==='open'&&intent.target===u.href)return true
   if(u.href==='https://'+u.hostname+'/'&&Object.hasOwn(homepages,u.hostname)&&homepages[u.hostname].test(goal))return true
   return userLinks(goal).includes(u.href)
 }

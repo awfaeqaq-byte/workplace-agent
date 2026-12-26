@@ -1,20 +1,43 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
-import {ArrowRight,Check,ClipboardList,Clock3,FileUp,LockKeyhole,Mic,Pause,Plus,Quote,RotateCcw,Square,UserRound} from 'lucide-react'
+import {ArrowRight,Check,ChevronDown,ClipboardCheck,ClipboardList,Clock3,FileUp,LockKeyhole,Mic,Pause,Plus,Quote,RotateCcw,Square,UserRound} from 'lucide-react'
 import {people,type Actor} from '../shared/flows.ts'
 import type {LiveJob,LiveState} from '../shared/live.ts'
-import {identify,localDate,meetingDraft,nextCheck,transcriptLimit,type MeetingItem} from '../shared/meeting-desk.ts'
+import {fragments,identify,localDate,matchMeetingDuties,meetingAnchor,meetingDraft,nextCheck,transcriptLimit,type MeetingItem,type MeetingQuote} from '../shared/meeting-desk.ts'
+import {dayAt,type RoomNote} from '../shared/meeting-room.ts'
 import {Confirm,Overlay} from './ui.tsx'
 import {MeetingRoom} from './MeetingRoom.tsx'
+import {meetingEntry} from './meeting-intent.ts'
+import {MeetingMinutes,MinutesArchive,useMinuteOptions} from './MeetingMinutes.tsx'
+import type {MinuteItem,MinuteRecord} from '../shared/meeting-minutes.ts'
+import {workspaceOwner,workspaceFetch} from './workspace-intent.ts'
 import './meeting-desk.css'
+import './meeting-media.css'
 
 type Props={actor:Actor;sessionRev:number;onDraft:(goal:string,notes:string,reviewAt?:string)=>void}
-type Session={key:string;id:string;day:string;text:string;dismissed:string[];drafts:Record<string,MeetingItem>}
-// Keep unfinished items only for this tab and identity, without writing the
-// transcript to browser storage or to the server on every interim utterance.
-let memory:Session|undefined
-const empty=(key:string):Session=>({key,id:crypto.randomUUID(),day:localDate(),text:'',dismissed:[],drafts:{}})
-const token=(i:MeetingItem)=>JSON.stringify(i.quotes)
+type Session={key:string;id:string;day:string;text:string;selected:string[];dismissed:string[];drafts:Record<string,MeetingItem>;unconfirmed:string[];fromRoom:boolean;audio:boolean
+  manual:MeetingItem[];editor:object;autoCount:number}
+// A fresh cookie/device can have the very same actor and revision. Key both the
+// React subtree and its in-tab drafts by the shell's opaque authenticated owner.
+type Receipt=MinuteRecord&{session?:Session}
+type DeskMemory={id:string;value?:Session;receipts?:Receipt[];removed?:Set<string>}
+const sessions=new WeakMap<object,DeskMemory>()
+const empty=(key:string):Session=>({key,id:crypto.randomUUID(),day:localDate(),text:'',selected:[],dismissed:[],drafts:{},unconfirmed:[],fromRoom:false,audio:false,manual:[],editor:{},autoCount:0})
+const token=(i:MeetingItem)=>JSON.stringify([i.kind,i.quotes])
 const labels={commitment:'承诺',question:'待核问题',change:'变更待核实',cancelled:'已取消',revised:'已更正'}
+const categories={all:'全部事项',clear:'明确承诺',confirm:'待澄清',closed:'已跟进或取消'} as const
+type Category=keyof typeof categories
+const uncertain=(item:MeetingItem)=>item.kind==='question'||item.kind==='change'
+const ownerLabel=(item:MeetingItem)=>uncertain(item)||!item.owner?'责任人待确认':item.owner
+function reviewRow(item:MeetingItem,session:Session,match:ReturnType<typeof matchMeetingDuties<LiveJob>>[number]){
+  const {running,revised,ambiguous}=match
+  const old=session.drafts[meetingAnchor(item)],key=token(item)
+  const same=old&&token(old)===key
+  const hidden=session.dismissed.includes(key)
+  const canPrepare=!hidden&&!running&&!ambiguous&&item.kind!=='cancelled'
+  const category:Category=revised||ambiguous?'confirm':running||item.kind==='cancelled'?'closed':
+    uncertain(item)||!item.owner||!item.due||item.condition?'confirm':'clear'
+  return {key,item,...match,old,same,hidden,canPrepare,category,selected:canPrepare&&session.selected.includes(key)}
+}
 type Speech={
   lang:string;continuous:boolean;interimResults:boolean;start:()=>void;abort:()=>void
   onresult:(e:{resultIndex:number;results:ArrayLike<{isFinal:boolean;0:{transcript:string}}>})=>void
@@ -25,48 +48,72 @@ function speechEngine(){
   const w=window as Window&{SpeechRecognition?:Recognizer;webkitSpeechRecognition?:Recognizer}
   return w.SpeechRecognition??w.webkitSpeechRecognition
 }
-function Evidence({item}:{item:MeetingItem}){
+function Evidence({item,locate}:{item:MeetingItem;locate?:(line:number)=>void}){
   return <div className="meet-proof">
     {item.quotes.map((q,i)=><blockquote key={i}>
-      <small>第 {q.line} 行 {q.time}　{q.speaker||'未标注发言人'}{i>0?' · 后续发言':''}</small>
+      <div className="meet-line">
+        <small>第 {q.line} 行 {q.time}　{q.speaker||'未标注发言人'}{i>0?' · 后续发言':''}</small>
+        {locate&&<button className="text-button" aria-label={'定位第 '+q.line+' 行原文'} onClick={()=>locate(q.line)}>定位原文</button>}
+      </div>
       <div>{q.text}</div>
     </blockquote>)}
   </div>
 }
 function Editor({item,meeting,close,proceed}:{item:MeetingItem;meeting:Session;close:()=>void;proceed:(v:MeetingItem)=>void}){
-  const [draft,setDraft]=useState(item)
+  // A question or proposed change does not establish an owner or an agreed
+  // deadline. Only transfer information the reviewer actually confirmed.
+  const [draft,setDraft]=useState(()=>uncertain(item)?{...item,owner:'',due:''}:item)
   const [allowed,setAllowed]=useState(false)
-  const check=meetingDraft(draft,meeting.id,meeting.day)
-  const valid=draft.owner.trim()&&draft.action.trim()&&check.goal.length<=300&&check.notes.length<=30000
+  function update(change:Partial<MeetingItem>){setAllowed(false);setDraft({...draft,...change})}
+  const validTime=!draft.due||(/^\d{4}-/.test(draft.due)&&Date.parse(draft.due)>Date.now())
+  const check=meetingDraft(validTime?draft:{...draft,due:''},meeting.id,meeting.day)
+  const valid=draft.owner.trim()&&draft.action.trim()&&validTime&&check.goal.length<=300&&check.notes.length<=30000
+  function submit(){
+    if(!valid||!allowed)return
+    if(draft.due&&Date.parse(draft.due)<=Date.now()){setAllowed(false);return}
+    proceed({...draft,owner:draft.owner.trim(),action:draft.action.trim(),condition:draft.condition.trim()})
+  }
   return <Overlay title="核对跟进内容" sub="仅交给当前身份的管家" close={close} wide>
     <div className="meet-edit">
       <Evidence item={item}/>
-      {['question','change'].includes(item.kind)&&<p className="meet-warning">未识别到确定承诺。请先核实发言人、变更范围和时间，或仅创建求证事项。</p>}
-      <label>跟进事项<textarea rows={2} value={draft.action} onChange={e=>setDraft({...draft,action:e.target.value})}/></label>
+      {uncertain(item)&&<p className="meet-warning">这是待核问题或变更提议。请填写负责核实的人和核实内容，不要把发言当成承诺。</p>}
+      <label>跟进事项<textarea aria-label="跟进事项" rows={2} value={draft.action} onChange={e=>update({action:e.target.value})}/></label>
       <div className="meet-pair">
-        <label>责任人<input type="text" value={draft.owner} maxLength={46} placeholder="请核实后填写" onChange={e=>setDraft({...draft,owner:e.target.value})}/></label>
-        <label>提醒核查时间（本机时间）<input type="datetime-local" value={draft.due} onChange={e=>setDraft({...draft,due:e.target.value})}/></label>
+        <label>责任人<input type="text" value={draft.owner} maxLength={46} placeholder="请核实后填写" onChange={e=>update({owner:e.target.value})}/></label>
+        <label>提醒核查时间（本机时间）<input type="datetime-local" value={draft.due} onChange={e=>update({due:e.target.value})}/></label>
       </div>
-      <label>前置条件和限制<input type="text" value={draft.condition} placeholder="无条件可留空" onChange={e=>setDraft({...draft,condition:e.target.value})}/></label>
+      {!validTime?<p role="alert" className="meet-warning">请选择未来的核查时间，或清空时间后只跟进事项。</p>:
+        !draft.due&&<small>未设置具体时间，后续不会额外安排到点提醒。</small>}
+      <label>前置条件和限制<input type="text" value={draft.condition} placeholder="无条件可留空" onChange={e=>update({condition:e.target.value})}/></label>
       <div className="meet-insight"><strong>建议先做</strong>{nextCheck(draft)}</div>
       {check.goal.length>300&&<p role="alert" className="meet-warning">请简化事项或条件，超出职责长度 {check.goal.length-300} 字。</p>}
       {check.notes.length>30000&&<p role="alert" className="meet-warning">原文过长，请先缩短会议输入。</p>}
       <label className="meet-allow"><input type="checkbox" checked={allowed} onChange={e=>setAllowed(e.target.checked)}/>
-        我有权将这条发言及其更正用于个人跟进。只带入上面的原文、核对信息和建议，不通知他人。</label>
+        我有权将本条原话、更正和核对建议用于个人跟进，不通知他人。</label>
       <div className="meet-line">
         <small>下一页点击「开始调查」后才生效。</small>
-        <button className="btn primary" disabled={!allowed||!valid} onClick={()=>proceed(draft)}>继续到职责草稿<ArrowRight size={15}/></button>
+        <button className="btn primary" disabled={!allowed||!valid} onClick={submit}>继续到职责草稿<ArrowRight size={15}/></button>
       </div>
     </div>
   </Overlay>
 }
 
 export function MeetingDesk(props:Props){
-  return <Desk key={props.actor+'-'+props.sessionRev} {...props}/>
+  const owner=workspaceOwner()
+  let memory=sessions.get(owner)
+  if(!memory){memory={id:crypto.randomUUID()};sessions.set(owner,memory)}
+  return <Desk key={memory.id+'-'+props.actor+'-'+props.sessionRev} owner={owner} memory={memory} {...props}/>
 }
-function Desk({actor,sessionRev,onDraft}:Props){
+function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory:DeskMemory}){
   const key=actor+'-'+sessionRev
-  const [session,setSession]=useState(()=>memory?.key===key?memory:empty(key))
+  const options=useMinuteOptions(sessionRev)
+  const [entry]=useState(()=>meetingEntry.take())
+  const [receipts,setReceipts]=useState<Receipt[]>(()=>memory.value?.key===key?memory.receipts??[]:[])
+  const [removed,setRemoved]=useState(()=>memory.removed??new Set<string>())
+  const [evidence,chooseQuote]=useState<MeetingQuote[]>()
+  const [session,setSession]=useState(()=>memory.value?.key===key?memory.value:empty(key))
+  const [category,filter]=useState<Category>('all')
+  const [person,choosePerson]=useState('')
   const [edit,setEdit]=useState<MeetingItem>()
   const [reset,setReset]=useState(false)
   const [voice,setVoice]=useState(false)
@@ -80,12 +127,56 @@ function Desk({actor,sessionRev,onDraft}:Props){
   const [importing,setImporting]=useState(false)
   const speech=useRef<Speech|undefined>(undefined)
   const picker=useRef<HTMLInputElement>(null)
+  const transcript=useRef<HTMLTextAreaElement>(null)
+  const work=useRef<HTMLDivElement>(null)
   const stored=useRef(session)
+  const replacing=useRef(false)
+  useEffect(()=>{
+    const el=transcript.current
+    if(!el)return
+    function before(){
+      replacing.current=!!el?.value.trim()&&el.selectionStart===0&&el.selectionEnd===el.value.length
+    }
+    el.addEventListener('beforeinput',before)
+    return ()=>el.removeEventListener('beforeinput',before)
+  },[])
   const revision=useRef(0)
   function save(change:Partial<Session>){
+    if(workspaceOwner()!==owner)return
     const next={...stored.current,...change}
-    memory=stored.current=next
+    if(change.text!==undefined&&next.text!==stored.current.text&&next.manual.length){
+      const exact=new Set([...fragments(next.text)].map(q=>JSON.stringify([q.line,q.speaker,q.time,q.text])))
+      next.manual=next.manual.filter(item=>item.quotes.every(q=>exact.has(JSON.stringify([q.line,q.speaker,q.time,q.text]))))
+    }
+    if(!next.text.trim()&&stored.current.text.trim())next.editor={}
+    memory.value=stored.current=next
     setSession(next)
+  }
+  function remember(records:Receipt[]){
+    if(workspaceOwner()!==owner)return
+    memory.receipts=records
+    setReceipts(records)
+  }
+  function toSession(record:Receipt):Session{
+    return record.session??{...empty(key),id:record.id,day:record.day,text:record.raw,fromRoom:true,audio:record.audio,editor:record,autoCount:record.autoCount,
+      unconfirmed:record.audio?record.raw.split('\n').map(s=>s.trim()):[]}
+  }
+  function activate(record:Receipt){
+    if(workspaceOwner()!==owner||active||importing||record.raw.length>transcriptLimit)return
+    const current=stored.current
+    const keep=receipts.filter(r=>r.id!==record.id&&r.id!==current.id)
+    if(current.text.trim())keep.unshift({id:current.id,day:current.day,raw:current.text,autoCount:current.autoCount,audio:current.audio,session:current})
+    remember(keep);setJobs(undefined);save(toSession(record))
+    setEdit(undefined);setError('');choosePerson('');filter('all');setShowAll(false);void load()
+    requestAnimationFrame(()=>document.getElementById('summary-'+record.id)?.scrollIntoView({block:'start'}))
+  }
+  function receive(record:MinuteRecord){
+    if(workspaceOwner()!==owner||!record.raw.trim())return
+    if(record.raw.length<=transcriptLimit&&!importing&&!active&&!stored.current.text.trim()&&!stored.current.fromRoom){
+      setJobs(undefined);save(toSession(record))
+      void load()
+    }else remember([record,...receipts.filter(r=>r.id!==record.id)])
+    requestAnimationFrame(()=>document.getElementById('summary-'+record.id)?.scrollIntoView({block:'start'}))
   }
   function stop(){
     const current=speech.current
@@ -94,6 +185,7 @@ function Desk({actor,sessionRev,onDraft}:Props){
     setActive(false);setPartial('')
   }
   function append(value:string){
+    if(workspaceOwner()!==owner)return false
     const text=stored.current.text
     const joined=text+(text&&!text.endsWith('\n')?'\n':'')+value
     if(joined.length>transcriptLimit){
@@ -105,18 +197,19 @@ function Desk({actor,sessionRev,onDraft}:Props){
     return true
   }
   async function load(target?:LiveJob){
+    if(workspaceOwner()!==owner)return
     const ticket=++revision.current
     try{
-      const res=await fetch('/v1/live',{
+      const res=await workspaceFetch('/v1/live',{
         method:target?'POST':'GET',cache:'no-store',
         headers:{'x-session-revision':String(sessionRev),...(target?{'content-type':'application/json'}:{})},
         body:target?JSON.stringify({op:'pause',id:target.id,rev:target.rev}):undefined,
       })
       if(!res.ok)throw Error()
       const result:LiveState=await res.json()
-      if(revision.current!==ticket)return
-      const prefix='会议跟进 '+stored.current.id+'/'
-      setJobs(result.jobs.filter(j=>j.notes.includes(prefix)))
+      if(revision.current!==ticket||workspaceOwner()!==owner)return
+      const marker=stored.current.id+'/'
+      setJobs(result.jobs.filter(j=>j.notes.includes('会议跟进 '+marker)||j.notes.includes('会议核查 '+marker)))
       setNetwork('')
     }catch{
       if(revision.current===ticket){
@@ -126,7 +219,7 @@ function Desk({actor,sessionRev,onDraft}:Props){
     }
   }
   useEffect(()=>{
-    memory=stored.current
+    memory.value=stored.current
     void load()
     const hide=()=>{if(document.hidden)stop()}
     document.addEventListener('visibilitychange',hide)
@@ -145,13 +238,13 @@ function Desk({actor,sessionRev,onDraft}:Props){
       if(file.size>120004)throw Error()
       const data=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()).replace(/\r\n?/g,'\n')
       if(!data.trim()||data.includes('\0'))throw Error()
-      if(stored.current.id===id&&memory?.id===id)append(data)
+      if(stored.current.id===id&&memory.value===stored.current&&picker.current)append(data)
     }catch{setError('请导入 UTF-8 编码的非空文本或字幕，最多 30,000 字符。')}
     finally{setImporting(false)}
   }
   function listen(){
     const Engine=speechEngine()
-    if(!Engine||speech.current)return
+    if(!Engine||speech.current||workspaceOwner()!==owner)return
     setVoice(false);setError('')
     try{
       const recorder=new Engine()
@@ -183,20 +276,136 @@ function Desk({actor,sessionRev,onDraft}:Props){
       setActive(true)
     }catch{stop();setError('无法启动麦克风听写，请使用会议文本或字幕。')}
   }
-  const items=useMemo(()=>identify(session.text,session.day),[session.text,session.day])
-  const visible=items.filter(i=>showAll||!session.dismissed.includes(token(i)))
+  const items=useMemo(()=>{
+    const lines=session.text.split('\n')
+    const unconfirmed=new Set(session.unconfirmed)
+    return [...identify(session.text,session.day),...session.manual].map(item=>{
+      // A transfer from the room carries its uncertainty with it, even if
+      // the local transcript recogniser would classify it more confidently.
+      if(item.kind!=='cancelled'&&item.quotes.some(q=>unconfirmed.has(lines[q.line-1]?.trim())))
+        return {...item,kind:'question' as const,owner:'',due:''}
+      return item
+    })
+  },[session.text,session.day,session.unconfirmed,session.manual])
+  const duties=useMemo(()=>matchMeetingDuties(items,session.id,session.day,jobs??[],session.autoCount),[items,session.id,session.day,session.autoCount,jobs])
+  const rows=items.map((item,i)=>reviewRow(item,session,duties[i]))
+  const available=rows.filter(row=>showAll||!row.hidden)
+  const peopleInMeeting=[...new Set(available.map(row=>ownerLabel(row.item)))]
+  const byOwner=peopleInMeeting.length>1&&peopleInMeeting.includes(person)?person:''
+  const candidates=available.filter(row=>!byOwner||ownerLabel(row.item)===byOwner)
+  const visible=candidates.filter(row=>category==='all'||row.category===category)
+  const selected=rows.filter(row=>row.selected)
+  const otherSelected=selected.length-visible.filter(row=>row.selected).length
+  const canOpen=!!jobs&&!!session.day&&!importing
+  // Forget selections and prior consent when the text, owner, or correction
+  // behind a specific item changed. Unrelated appended lines stay selected.
+  useEffect(()=>{
+    const quotes=new Set(items.map(token))
+    const prev=stored.current
+    const selected=prev.selected.filter(q=>quotes.has(q))
+    const dismissed=prev.dismissed.filter(q=>quotes.has(q))
+    const drafts=Object.fromEntries(Object.entries(prev.drafts).filter(([,v])=>quotes.has(token(v))))
+    const lines=new Set(prev.text.split('\n').map(line=>line.trim()))
+    const unconfirmed=prev.unconfirmed.filter(line=>lines.has(line))
+    if(selected.length!==prev.selected.length||dismissed.length!==prev.dismissed.length||unconfirmed.length!==prev.unconfirmed.length||Object.keys(drafts).length!==Object.keys(prev.drafts).length)
+      save({selected,dismissed,drafts,unconfirmed})
+  },[items])
+  function prepare(row:ReturnType<typeof reviewRow>){
+    if(!canOpen||!row.canPrepare||workspaceOwner()!==owner)return
+    stop();setEdit(row.same?row.old:{...row.item,id:crypto.randomUUID()})
+  }
+  function focusSource(){
+    transcript.current?.focus({preventScroll:true})
+    transcript.current?.closest('section')?.scrollIntoView({block:'start'})
+  }
+  function locate(line:number){
+    const lines=stored.current.text.split('\n')
+    if(!lines[line-1])return
+    const index=lines.slice(0,line-1).reduce((offset,text)=>offset+text.length+1,0)
+    focusSource()
+    transcript.current?.setSelectionRange(index,index+lines[line-1].length)
+  }
+  function review(note:RoomNote){
+    if(importing||workspaceOwner()!==owner)return
+    const text=(note.owner?note.owner+'：':'')+note.quote
+    const duplicate=stored.current.text.split('\n').some(line=>line.trim()===text.trim())
+    if(duplicate||append(text)){
+      const current=stored.current
+      // Room captions use Beijing time, but manual drafts use browser-local
+      // dates. A cross-date or cross-zone transfer must be checked afresh.
+      if((note.state!=='suggested'||dayAt(note.at)!==current.day||new Date(note.at).getTimezoneOffset()!==-480)&&!current.unconfirmed.includes(text.trim()))
+        save({unconfirmed:[...current.unconfirmed,text.trim()]})
+      choosePerson('');filter('all');setError('');focusSource()
+      const index=stored.current.text.indexOf(text)
+      requestAnimationFrame(()=>transcript.current?.setSelectionRange(index,index+text.length))
+    }else focusSource()
+  }
   function proceed(item:MeetingItem){
+    if(workspaceOwner()!==owner||!canOpen||!rows.some(r=>r.canPrepare&&r.key===token(item)))return
     stop()
-    save({drafts:{...session.drafts,[item.id]:item}})
+    save({drafts:{...session.drafts,[meetingAnchor(item)]:item},selected:session.selected.filter(t=>t!==token(item))})
     const draft=meetingDraft(item,session.id,session.day)
     onDraft(draft.goal,draft.notes,draft.reviewAt)
   }
+  function ongoing(point:MinuteItem){
+    if(!point.fragmentIds?.length)return
+    const match=rows.filter(r=>r.item.quotes.some(q=>q.id&&point.fragmentIds!.includes(q.id)))
+    if(match.length===1&&!match[0].revised)return match[0].running?.id
+  }
+  function followLine(point:MinuteItem){
+    const [line]=point.refs
+    if(!canOpen||workspaceOwner()!==owner)return locate(line)
+    const quotes=[...fragments(session.text)].filter(q=>point.fragmentIds?.length
+      ?!!q.id&&point.fragmentIds.includes(q.id):point.refs.includes(q.line))
+    if(!quotes.length)return locate(line)
+    const ids=new Set(quotes.map(q=>q.id))
+    const candidates=rows.filter(r=>r.item.quotes.some(q=>q.id&&ids.has(q.id)))
+    // Model references are line-level. A line may contain a commitment
+    // and an unrelated risk. Never silently pass both to the duty editor.
+    if(!point.fragmentIds?.length&&quotes.length>1&&
+      (candidates.length!==1||!quotes.every(q=>candidates[0].item.quotes.some(v=>v.id===q.id)))){
+      chooseQuote(quotes)
+      return
+    }
+    if(candidates.length===1&&candidates[0].canPrepare)return prepare(candidates[0])
+    if(candidates.length){
+      setError('这条原文有多个事项、已进入跟进或已撤回。请在会后核对区检查原记录。')
+      choosePerson('');filter('all');setShowAll(true)
+      return locate(line)
+    }
+    // An open question may have no explicit action. Take only the user's
+    // selected evidence. Never adopt a model-assigned owner or deadline.
+    const item:MeetingItem={id:crypto.randomUUID(),kind:'question',action:quotes.length===1?quotes[0].text:point.text,owner:'',due:'',deadline:'',condition:'',quotes}
+    const bound=matchMeetingDuties([...items,item],session.id,session.day,jobs??[],session.autoCount).at(-1)
+    if(bound?.ambiguous||bound?.running){
+      setError('可能已在跟进，请先核对已有职责。')
+      return locate(line)
+    }
+    save({manual:[...session.manual,item]})
+    stop();setEdit(item)
+  }
+  useEffect(()=>{
+    if(entry?.mode!=='minutes')return
+    if(entry.raw)receive({id:crypto.randomUUID(),day:localDate(),raw:entry.raw,autoCount:0,audio:false})
+    else requestAnimationFrame(focusSource)
+  },[entry])
   return <div className="meet-desk">
     <div className="page-header">
       <div className="meet-line"><h1>会议跟进</h1><span className="tag">{people[actor][0]}</span></div>
-      <button className="btn" onClick={()=>setReset(true)} disabled={importing}><Plus size={15}/>新会议</button>
+      <div className="actions-row">
+        {options?.archive&&<MinutesArchive sessionRev={sessionRev} onRemoved={id=>{
+          const deleted=new Set(memory.removed);deleted.add(id);memory.removed=deleted;setRemoved(deleted)
+        }}/>}
+        {(session.text||active)&&<button className="btn" onClick={()=>setReset(true)} disabled={importing}><Plus size={15}/>新建会后记录</button>}
+      </div>
     </div>
-    <MeetingRoom name={people[actor][0]} sessionRev={sessionRev} onDraft={onDraft} review={text=>{if(append(text))picker.current?.closest('section')?.scrollIntoView({block:'start'})}}/>
+    <MeetingRoom name={people[actor][0]} sessionRev={sessionRev} onDraft={(...args)=>{if(workspaceOwner()===owner)onDraft(...args)}}
+      review={review} focusSource={focusSource} importing={importing} entry={entry} onMinutes={receive}/>
+    {receipts.map(record=><MeetingMinutes key={record.id} record={record} options={options} sessionRev={sessionRev}
+      removed={removed} memory={record.session?.editor??record} expanded dismiss={()=>remember(receipts.filter(r=>r.id!==record.id))}
+      activate={record.raw.length<=transcriptLimit&&!importing&&!active?()=>activate(record):undefined}/>)}
+    {!!session.text.trim()&&<MeetingMinutes key={session.id} record={{id:session.id,day:session.day,raw:session.text,audio:session.audio,autoCount:session.autoCount}}
+      sessionRev={sessionRev} options={options} removed={removed} expanded={session.fromRoom} memory={session.editor} locate={locate} review={followLine} ongoing={ongoing}/>}
     <div className="meet-grid">
       <section className="panel meet-source">
         <div className="meet-line"><h2><Quote size={17}/>会议原文</h2>
@@ -207,63 +416,96 @@ function Desk({actor,sessionRev,onDraft}:Props){
           }}/>
           <button className="text-button" disabled={importing||active} onClick={()=>picker.current?.click()}><FileUp size={15}/>追加文本或字幕</button>
         </div>
-        <label className="meet-line">会议日期<input type="date" value={session.day} disabled={active} onChange={e=>save({day:e.target.value,drafts:{}})}/></label>
-        <textarea className="meet-transcript" aria-label="会议原文" spellCheck={false} autoComplete="off"
-          placeholder={'粘贴会议转写，或逐行记下发言。建议标注发言人。\n\n姓名：发言内容'}
+        <label className="meet-line meet-date">会议日期<input type="date" value={session.day} disabled={active} onChange={e=>save({day:e.target.value,drafts:{},selected:[]})}/></label>
+        <textarea ref={transcript} className="meet-transcript" aria-label="会议原文" spellCheck={false} autoComplete="off"
+          placeholder={'粘贴转写或按「姓名：原话」逐行输入。\n\n请保留承诺、截止时间和后续更正。'}
           value={session.text} disabled={importing}
           onChange={e=>{
+            const replace=replacing.current
+            replacing.current=false
             if(e.target.value.length>transcriptLimit)return setError('最多 30,000 字符，超长内容未写入。')
-            setError('');save({text:e.target.value})
+            const oldLines=replace?new Set(session.text.split('\n').map(line=>line.trim()).filter(Boolean)):undefined
+            if(oldLines&&!e.target.value.split('\n').some(line=>oldLines.has(line.trim()))){
+              setEdit(undefined);setError('');choosePerson('');filter('all')
+              // Preserve the meeting id to reconcile rewritten commitments
+              // with existing reminders. Reset the private draft.
+              save({text:e.target.value,editor:{}})
+            }else{setError('');save({text:e.target.value})}
           }}/>
         {partial&&<p className="meet-interim">听写中　{partial}</p>}
         <div className="meet-line">
           {active?<button className="btn meet-stop" onClick={stop}><Square size={14}/>停止听写</button>:
-            <button className="btn" onClick={()=>setVoice(true)} disabled={!speechEngine()||importing}><Mic size={15}/>麦克风听写</button>}
+            <button className="btn" onClick={()=>setVoice(true)} disabled={!speechEngine()||importing}><Mic size={15}/>浏览器听写（可能联网）</button>}
+          {available.length>0&&<button className="text-button meet-jump" onClick={()=>work.current?.scrollIntoView({block:'start'})}>核对 {available.length} 条事项<ArrowRight size={14}/></button>}
           <small>{session.text.length.toLocaleString()} / 30,000</small>
         </div>
         {active&&<small role="status">正在使用麦克风。切到后台或离开此页会停止，只保留已确认的句子。</small>}
-        {!speechEngine()&&<small>当前浏览器不支持语音识别。可输入文字或导入字幕。</small>}
+        {!speechEngine()&&<small>浏览器听写不可用。可用上方「现场听会」本机转写，或导入文字。</small>}
         {error&&<div role="alert" className="meet-warning">{error}</div>}
-        <small>支持 UTF-8 的 TXT、MD、SRT 和 VTT。按会议日期推算相对时间，请核实发言人和期限。</small>
-        <p className="meet-privacy"><LockKeyhole size={16}/>只导入你获准处理的内容。原文在当前标签页临时保留，刷新会清空。管家不会自动派单、发言或联系参会人。</p>
+        <small>可导入 UTF-8 格式的 TXT、MD、SRT、VTT。相对日期按所选会议日期推算。</small>
+        <p className="meet-privacy"><LockKeyhole size={16}/>原文仅存本标签页，刷新或更换身份会清空。浏览器听写可能联网，如需离线识别请使用上方听会入口。</p>
       </section>
-      <div className="meet-work">
-        <div className="meet-line">
-          <h2><ClipboardList size={18}/>待核事项　{visible.length}</h2>
+      <div className="meet-work" ref={work}>
+        <div className="meet-line meet-work-heading">
+          <h2><ClipboardList size={18}/>会后核对 {!!available.length&&<span className="meet-count">{available.length} 条</span>}</h2>
           <div className="actions-row">
-            {session.dismissed.length>0&&<button className="text-button" onClick={()=>setShowAll(!showAll)}>{showAll?'隐藏已搁置':'显示已搁置'}</button>}
-            <button className="text-button" onClick={()=>void load()}><RotateCcw size={14}/>核对进度</button>
+            {peopleInMeeting.length>1&&<select className="meet-person" aria-label="按责任人筛选" value={byOwner}
+              onChange={e=>{choosePerson(e.target.value);filter('all')}}>
+              <option value="">全部责任人</option>
+              {peopleInMeeting.map(name=><option key={name} value={name}>{name}</option>)}
+            </select>}
+            {session.dismissed.length>0&&<button className="text-button" onClick={()=>{setShowAll(!showAll);choosePerson('');filter('all')}}>{showAll?'隐藏已搁置':'显示已搁置'}</button>}
+            {(network||rows.length>0)&&<button className="text-button" onClick={()=>void load()}><RotateCcw size={14}/>核对进度</button>}
           </div>
         </div>
         {network&&<div role="alert" className="meet-warning">{network}</div>}
-        {!visible.length&&<div className="panel meet-zero">
-          <ClipboardList size={28}/><h3>{!session.text?'开会时就能跟进':'暂时没有待核事项'}</h3>
-          <p>管家从原话中找出谁答应了什么、何时交付、还在等什么。出现改期或取消时，保留前后发言供你核对。</p>
-          <small>仅按文本线索识别，可能漏掉隐含承诺。请补充明确的责任人和动作。</small>
+        {rows.some(row=>row.ambiguous)&&<div role="alert" className="meet-warning">
+          部分原话与运行中的职责无法一一对应。请恢复原话，或到<a className="text-button" href="#/live">主动调查</a>核对原职责后再跟进。
         </div>}
-        {visible.map(item=>{
-          const marker='会议跟进 '+session.id+'/'+item.id
-          const related=jobs?.filter(j=>j.notes.split('\n')[0]===marker)
-          const running=related?.find(j=>j.status!=='paused'&&j.status!=='revoked')
-          const old=session.drafts[item.id]
-          const same=old&&token(old)===token(item)
-          const hidden=session.dismissed.includes(token(item))
-          const revised=running&&(!running.notes.includes('会议日期　'+session.day)||
-            item.quotes.some(q=>!running.notes.includes('　'+(q.speaker||'未标注发言人')+'　'+q.text)))
-          const canPrepare=!hidden&&!running&&item.kind!=='cancelled'
-          return <article key={item.id} className="panel meet-card">
+        {candidates.length>0&&<div className="meet-filters" role="group" aria-label="筛选会议事项">
+          {(Object.keys(categories) as Category[]).map(type=>{
+            const n=type==='all'?candidates.length:candidates.filter(row=>row.category===type).length
+            return n||category===type?<button key={type} aria-pressed={category===type} onClick={()=>filter(type)}>{categories[type]} <span>{n}</span></button>:null
+          })}
+        </div>}
+        {selected.length>0&&<div className="meet-picks">
+          <div><strong>已选 {selected.length} 条</strong>
+            <small>{otherSelected?'含筛选外 '+otherSelected+' 条。':''}按原文顺序核对，每次只带入一条。</small></div>
+          <div className="actions-row">
+            <button className="text-button" onClick={()=>save({selected:[]})}>取消选择</button>
+            <button className="btn primary" disabled={!canOpen} onClick={()=>prepare(selected[0])}>核对已选<ArrowRight size={15}/></button>
+          </div>
+        </div>}
+        {!session.day&&<div role="alert" className="meet-warning">请填写会议日期，再核对相对时间。</div>}
+        {!visible.length&&<div className="panel meet-zero">
+          <ClipboardCheck size={28}/><h3>{!session.text?'输入原文，提取会后事项':candidates.length?'当前筛选下没有事项':'暂时没有待核事项'}</h3>
+          <p>{!session.text?'谁答应做什么、何时交付，以及还需确认的问题，都会按原话列在这里。':
+            candidates.length?'切回全部事项查看其他发言。':'请核实原文中的发言人、动作和时间。隐含承诺可能无法识别。'}</p>
+          {candidates.length?<button className="text-button" onClick={()=>filter('all')}>查看全部事项</button>:
+            <small>核对原话与期限 → 确认转为草稿 → 创建职责</small>}
+        </div>}
+        {visible.map(row=>{
+          const {item,related,running,same,hidden,revised,ambiguous,canPrepare}=row
+          return <article key={item.id} data-selected={row.selected} data-kind={row.category} className="panel meet-card">
             <div className="meet-line">
-              <span className={'tag '+(item.kind==='cancelled'?'meet-cancel':'')}>{labels[item.kind]}</span>
-              <small>{running?revised?'原职责仍在运行':'已建立职责':related?.length?'原职责已停止':same?'曾转为草稿，请核对是否已保存':'待人工核对'}</small>
+              <label className="meet-select">
+                {canPrepare&&<input type="checkbox" aria-label={'选择核对 '+item.action} checked={row.selected}
+                  onChange={e=>save({selected:e.target.checked?[...session.selected,row.key]:session.selected.filter(k=>k!==row.key)})}/>}
+                <span className={'tag '+(item.kind==='cancelled'?'meet-cancel':'')}>{labels[item.kind]}</span>
+              </label>
+              <small>{ambiguous?'原职责待核对':running?revised?'原职责仍在运行':'已建立职责':related.length?'原职责已停止':hidden?'已搁置':item.kind==='cancelled'?'仅供查阅':same?'曾转为草稿，请核对是否已保存':'待人工核对'}</small>
             </div>
             <h3>{item.action}</h3>
             <div className="meet-meta">
-              <span><UserRound size={15}/>{item.owner||'责任人待确认'}</span>
-              <span><Clock3 size={15}/>{item.kind==='cancelled'?'原时间已取消':item.due?.replace('T',' ')||item.deadline||'时间待确认'}</span>
+              <span><UserRound size={15}/>{ownerLabel(item)}</span>
+              <span><Clock3 size={15}/>{item.kind==='cancelled'?'原时间已取消':uncertain(item)?'时间待确认':item.due?.replace('T',' ')||item.deadline||'时间待确认'}</span>
             </div>
-            {item.condition&&<p><strong>条件与限制　</strong>{item.condition}</p>}
-            <Evidence item={item}/>
-            <div className="meet-insight"><strong>建议先做</strong>{nextCheck(item)}</div>
+            {item.condition&&<p className="meet-condition"><strong>条件与限制　</strong>{item.condition}</p>}
+            <details className="meet-evidence" open={item.quotes.length>1}>
+              <summary><Quote size={14}/>{item.quotes.length>1?'原话与后续更正':'查看原话'} · {item.quotes.length} 条<ChevronDown size={14}/></summary>
+              <Evidence item={item} locate={locate}/>
+            </details>
+            <div className="meet-insight"><strong>建议先做</strong>{nextCheck(uncertain(item)?{...item,owner:''}:item)}</div>
             {running&&<details className="meet-progress">
               <summary>{running.error?'上次复查遇到问题':running.status==='queued'||running.status==='running'?'管家正在复查':'查看最近复查结果'}</summary>
               <p>{running.error||running.runs[0]?.summary||'暂时没有已完成的复查。'}</p>
@@ -271,23 +513,29 @@ function Desk({actor,sessionRev,onDraft}:Props){
             </details>}
             {revised&&<p className="meet-warning">后续原文与已保存的职责不同。请先核对原职责，确认暂停后再按新约定跟进。</p>}
             <div className="meet-line">
-              <button className="text-button" onClick={()=>save({dismissed:hidden?session.dismissed.filter(v=>v!==token(item)):[...session.dismissed,token(item)]})}>{hidden?'恢复显示':'暂时搁置'}</button>
+              <button className="text-button" onClick={()=>save({dismissed:hidden?session.dismissed.filter(v=>v!==row.key):[...session.dismissed,row.key],selected:session.selected.filter(v=>v!==row.key)})}>{hidden?'恢复显示':'暂时搁置'}</button>
               {running&&<div className="actions-row">
                 <a className="text-button" href={'#/live?job='+encodeURIComponent(running.id)}>查看职责</a>
                 <button className="btn" onClick={()=>setPause(running)}><Pause size={14}/>暂停原职责</button>
               </div>}
-              {canPrepare&&<button className="btn primary" disabled={!jobs||!session.day||importing}
-                onClick={()=>{stop();setEdit(same?old:item)}}>核对并跟进<ArrowRight size={15}/></button>}
+              {canPrepare&&<button className={selected.length?'btn':'btn primary'} disabled={!canOpen}
+                onClick={()=>prepare(row)}>核对并跟进<ArrowRight size={15}/></button>}
             </div>
           </article>
         })}
       </div>
     </div>
+    {evidence&&<Overlay title="选择要跟进的原话" close={()=>chooseQuote(undefined)}>
+      <p>这条纪要引用了多句话。请选择其中一条，核对后再交给管家。</p>
+      <div className="mm-library">{evidence.map(q=><button key={q.id} className="mm-saved" onClick={()=>{
+        chooseQuote(undefined);followLine({kind:'open',text:q.text,refs:[q.line],fragmentIds:q.id?[q.id]:[]})
+      }}><Quote size={15}/><span>{q.text}<small>第 {q.line} 行　{q.speaker||'发言人待确认'}</small></span><ArrowRight size={15}/></button>)}</div>
+    </Overlay>}
     {edit&&<Editor item={edit} meeting={session} close={()=>setEdit(undefined)} proceed={proceed}/>}
     {pause&&<Confirm title="暂停原职责？" copy={'将停止后续复查，保留已有资料和历史。原职责为「'+pause.goal+'」。'} ok="确认暂停" close={()=>setPause(undefined)}
       onConfirm={()=>{setPause(undefined);void load(pause)}}/>}
-    {reset&&<Confirm title="开始新会议？" copy="当前转写和未处理事项将清空，已建立的职责仍在主动管家中继续跟进。" ok="清空并开始" close={()=>setReset(false)}
-      onConfirm={()=>{stop();save(empty(key));setReset(false);setError('');setShowAll(false);void load()}}/>}
+    {reset&&<Confirm title="清空会后核对区？" copy="仅清空原文、勾选和草稿记录。正在接收的字幕和已创建的职责继续运行，需分别结束或暂停。" ok="清空并开始" close={()=>setReset(false)}
+      onConfirm={()=>{stop();setJobs(undefined);save(empty(key));setReset(false);setError('');setShowAll(false);choosePerson('');filter('all');void load()}}/>}
     {voice&&<Overlay title="使用浏览器听写" close={()=>setVoice(false)}>
       <div className="meet-edit">
         <p>将使用本机麦克风进行中文听写。浏览器可能把音频发送给其语音识别服务商处理，无法保证离线。请先取得所有参会者的同意，并确认符合单位的资料规定。</p>

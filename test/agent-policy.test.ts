@@ -403,3 +403,14 @@ test('工作区策略 · 自动操作检查控件与焦点所在表单，人接�
     assert.equal(dispatched,1)
   })
 })
+
+test('工作区策略 · 会议邀请与带准入口令的链接不能通过地址栏、结果或跳转进入普通网页',()=>{
+  for(const u of [
+    'https://meeting.tencent.com/dm/example',
+    'http://meet.google.com/aaa-bbbb-ccc',
+    'https://example.com/redir?next=https%3A%2F%2Fmeet.google.com%2Faaa-bbbb-ccc',
+    'https://example.com/join?pwd=DEMO',
+    'https://example.com/redirect?%70wd=DEMO',
+  ])assert.throws(()=>publicAddress(u),/会议管家/,u)
+  assert.equal(publicAddress('https://docs.feishu.cn/docx/example'),'https://docs.feishu.cn/docx/example')
+})

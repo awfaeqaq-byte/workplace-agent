@@ -33,6 +33,9 @@ export type Run={
   skill?:string; columns?:string[]; dataVersion?:string; approval?:{target:string;tool:string;args:string;expires:string}
   verification?:{outcome:'recorded'|'absent';evidence:string;at:string}
   modelCalls?:number; hint?:string; authorities?:string[]
+  /** Computed at read time for the latest eligible trial only. */
+  repeatedVersions?:number
+  previousTrial?:{id:string;at:string}
 }
 export type Skill={
   id:string;rev:number;title:string;description:string;body:string;version:string

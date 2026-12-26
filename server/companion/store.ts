@@ -1,10 +1,10 @@
 import {randomUUID} from 'node:crypto'
 import type {Pool} from 'pg'
 import type {Thread,Turn} from '../../shared/chat.ts'
-import type {CompanionCommand,CompanionView} from '../../shared/companion.ts'
+import {isCompanionPending,maxReminderDelay,reminderExpiry,restoredExpiry,type CompanionCommand,type CompanionView} from '../../shared/companion.ts'
 import {fail,notify,scoped,setScope,type Client,type Context} from '../store.ts'
 import {historyForRemoval,eraseMemoryTurns} from '../chat/history.ts'
-import {blank,collect,day,derive,digest,forget,fromDecision,fromTurn,inQuiet,iso,link,normal,safeLine,tidy,type Accepted,type Notebook} from './derive.ts'
+import {blank,collect,day,derive,digest,forget,fromDecision,fromTurn,inQuiet,iso,link,normal,safeLine,suggestedReminder,tidy,type Accepted,type Notebook} from './derive.ts'
 
 const scope=(s:Context)=>'companion-'+s.actor
 const chat=(s:Context)=>'conversation-'+s.actor
@@ -61,8 +61,11 @@ async function persist(c:Client,s:Context,state:Snapshot){
 }
 
 function view({rev,book}:Snapshot,now:number,historyRev:number):CompanionView{
-  return {rev,historyRev,settings:book.settings,lastAt:book.lastAt,nextAt:book.nextAt,
-    items:book.entries.map(({fingerprint:_fingerprint,...item})=>item),
+  return {rev,historyRev,settings:book.settings,asOf:iso(now),lastAt:book.lastAt,nextAt:book.nextAt,
+    items:book.entries.map(({fingerprint:_fingerprint,...item})=>{
+      const suggestedAt=suggestedReminder(item,now)
+      return suggestedAt?{...item,suggestedAt}:item
+    }),
     timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,quiet:inQuiet(book.settings,new Date(now))}
 }
 
@@ -99,14 +102,33 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
     case 'add': {
       const hint=derive({source:'note',quote:cmd.text,ref:randomUUID(),at:iso(now)})
       if(!hint)fail(422,'请用一句本人意向描述偏好、待办或持续关注事项，省略转述、否定、网址和敏感字段。')
-      if(!collect(book,hint,now))fail(422,'这条建议在忽略期内，或收件箱已满。')
-      return
+      const card=collect(book,hint,now)
+      if(!card)fail(422,'这条建议在忽略期内，或收件箱已满。')
+      return card.id
     }
   }
   if(!('id' in cmd))fail(400)
   const item=book.entries.find(e=>e.id===cmd.id)
   if(!item)fail(409,'这条记录已过期、已删除或引用已不可用。')
   if(cmd.op==='forget')return forget(book,item,now)
+  if(cmd.op==='remind'){
+    if(item.status!=='pending')fail(422,'只能为待确认的建议安排提醒。')
+    const at=Date.parse(cmd.remindAt)
+    if(!Number.isFinite(at)||at<=now||at>now+maxReminderDelay)fail(422,'请在未来 30 天内选择提醒时间。')
+    const expiry=reminderExpiry(item,at)
+    if(Date.parse(cmd.expiresAt)!==expiry)fail(422,'保留期限与提醒不匹配，请重新核对。')
+    item.originalExpiresAt??=item.expiresAt
+    item.remindAt=iso(at)
+    item.expiresAt=iso(expiry)
+    return
+  }
+  if(cmd.op==='unschedule'){
+    if(item.status!=='pending'||!item.remindAt)fail(409,'这条提醒已取消，请查看最新内容。')
+    item.expiresAt=iso(restoredExpiry(item,now))
+    delete item.originalExpiresAt
+    delete item.remindAt
+    return
+  }
   if(cmd.op==='draft'){
     if(item.status==='observing'||item.kind==='preference')fail(422,'请先核实这项需求。')
     return
@@ -118,6 +140,7 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
     return
   }
   if(!('text' in cmd))fail(400)
+  if(cmd.op==='edit'&&item.remindAt)fail(422,'请先取消提醒，再修改这条建议。')
   if(!safeLine(cmd.text))fail(422,'只保存本人陈述，请去除转述、否定、网址和敏感信息。')
   const expires=Date.parse(cmd.expiresAt)
   const maxDays=cmd.op==='save'||item.status==='saved'?365:3
@@ -126,7 +149,11 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
   if(book.entries.some(e=>e.id!==item.id&&e.kind===item.kind&&normal(e.text)===normal(cmd.text)))fail(422,'已有同样的记录，请直接维护原条目。')
   item.text=cmd.text
   item.expiresAt=iso(expires)
-  if(cmd.op==='save')item.status='saved'
+  if(cmd.op==='save'){
+    item.status='saved'
+    delete item.originalExpiresAt
+    delete item.remindAt
+  }
 }
 
 export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:Thread,now=Date.now()){
@@ -140,9 +167,10 @@ export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:
     }
     const state=await snapshot(c,s,now,true,cmd?.op==='recent'||cmd?.op==='review'?cmd.op:undefined)
     if(cmd&&state.rev!==cmd.rev)fail(409,'收件箱刚刚有变化，请查看最新内容后再操作。')
-    if(cmd)change(state,cmd,now,recent)
+    const addedId=cmd?change(state,cmd,now,recent):undefined
     await persist(c,s,state)
     const result=view(state,now,history.rev)
+    if(addedId)result.addedId=addedId
     if(erase){
       const saved=new Map(state.book.entries.filter(e=>e.status==='saved').map(e=>['personal-'+e.id,e.text]))
       if(!history.thread)return {...result,removedTurns:0}
@@ -165,11 +193,10 @@ export async function rememberTurn(pool:Pool,s:Context,turn:Turn,now=Date.now())
   })
 }
 
-export async function badge(pool:Pool,s:Context){
+export async function badge(pool:Pool,s:Context,now=Date.now()){
   return scoped(pool,s,scope(s),async c=>{
-    const now=Date.now()
     const {book}=await snapshot(c,s,now)
-    return {count:inQuiet(book.settings,new Date(now))?0:book.entries.filter(e=>e.status==='pending').length}
+    return {count:inQuiet(book.settings,new Date(now))?0:book.entries.filter(e=>isCompanionPending(e,now)).length}
   })
 }
 

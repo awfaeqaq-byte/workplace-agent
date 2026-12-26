@@ -4,6 +4,7 @@ import {sensitive} from '../chat/content.ts'
 import {engineStatus,generate} from '../chat/engine.ts'
 import {Workspace,localMessage,plain} from './workspace.ts'
 import {home,readOnlyAddress} from './network.ts'
+import {pageIssue} from './local-web.ts'
 import {decide,type PlanInput} from './planner.ts'
 
 function targets(goal:string){
@@ -50,6 +51,8 @@ async function investigate(ws:Workspace,goal:string,urls:string[],check:()=>Prom
       const content=await ws.inspect(lease.signal)
       await check()
       lease.signal.throwIfAborted()
+      const issue=pageIssue(content)
+      if(issue)throw Error(issue)
       const url=content.match(/^网址 (.+)$/m)?.[1]
       if(!url||readOnlyAddress(url).origin!==origin)
         throw Error('页面已离开你指定的站点，本轮已停止。')

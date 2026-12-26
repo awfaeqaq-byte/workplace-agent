@@ -48,9 +48,14 @@ CREATE TABLE IF NOT EXISTS deliveries(
  ref text NOT NULL, payload jsonb NOT NULL, created_at timestamptz DEFAULT clock_timestamp(),
  PRIMARY KEY (tenant,scope,ref)
 );
+CREATE TABLE IF NOT EXISTS meeting_archive(
+ tenant text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, scope text NOT NULL,
+ id uuid NOT NULL, day text NOT NULL, title text NOT NULL, content text NOT NULL,
+ at timestamptz NOT NULL DEFAULT clock_timestamp(), PRIMARY KEY(tenant,scope,id)
+);
 DO $$DECLARE rel text;
 BEGIN
- FOREACH rel IN ARRAY ARRAY['flows','tasks','drafts','activity','evidence','deliveries'] LOOP
+ FOREACH rel IN ARRAY ARRAY['flows','tasks','drafts','activity','evidence','deliveries','meeting_archive'] LOOP
    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',rel);
    EXECUTE format('DROP POLICY IF EXISTS scoped_session ON %I',rel);
    EXECUTE format('CREATE POLICY scoped_session ON %I FOR ALL TO nexus_desk
@@ -59,4 +64,5 @@ BEGIN
    EXECUTE format('GRANT SELECT,INSERT,UPDATE ON %I TO nexus_desk',rel);
  END LOOP;
 END$$;
+GRANT DELETE ON meeting_archive TO nexus_desk;
 GRANT USAGE ON SEQUENCE activity_seq_seq TO nexus_desk;

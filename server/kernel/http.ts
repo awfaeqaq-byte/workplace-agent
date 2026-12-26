@@ -4,13 +4,14 @@ import {z} from 'zod'
 import {fail,type Context} from '../store.ts'
 import {registerStudioFiles} from './files.ts'
 import {parseStudio} from './requests.ts'
-import {catalog,requireService} from './catalog.ts'
+import {codexEnabled} from '../chat/codex.ts'
+import {catalog,codexEntry,requireService} from './catalog.ts'
 import {listRemote} from './mcp.ts'
 import {change,enqueue,enterprise,initStudio,owned,readStudio,scope} from './store.ts'
 import {manageWatch,startWatches} from './watches.ts'
 import {startStudio} from './runtime.ts'
 
-export async function registerStudio(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>){
+export async function registerStudio(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean){
   await initStudio(pool)
   registerStudioFiles(app,pool,auth)
   let worker:ReturnType<typeof startStudio>|undefined
@@ -42,12 +43,16 @@ export async function registerStudio(app:FastifyInstance,pool:Pool,auth:(req:Fas
   app.get('/v1/studio',async req=>{
     const s=await auth(req)
     const query=Object.keys(req.query as object).length?view.parse(req.query):undefined
-    return readStudio(pool,s,query)
+    const state=await readStudio(pool,s,query)
+    if(codexEnabled()&&(s.device||!paired(req)))state.models=state.models.filter(m=>m.id!==codexEntry.id)
+    return state
   })
   app.post('/v1/studio',async req=>{
     const s=await auth(req)
     if(req.headers['x-session-revision']!==String(s.rev))fail(409,'请先确认设备和登录身份。')
     const cmd=parseStudio(req.body)
+    if(cmd.op==='create'&&codexEnabled()&&cmd.input.model===codexEntry.id&&(s.device||!paired(req)))
+      fail(403,'请先从本机启动器连接 Codex。')
     const connection=cmd.op==='inspect'||cmd.op==='create'&&cmd.input.mode==='mcp'
     const lock=s.tenant+'|'+scope(s)
     if(connection){

@@ -239,7 +239,7 @@ async function headers(u){
 }
 async function checkDashboard(u){
   const v=await ask(u,'today')
-  ensure(v.counts.waiting===0&&v.counts.working===0&&v.metrics.live===1&&v.metrics.checks===2,'首页计数未收敛')
+  ensure(v.counts.waiting===0&&v.counts.working===0&&v.metrics.live===1&&v.metrics.checks===3,'首页计数未收敛')
   ensure(u.tasks.every(r=>v.history.some(h=>h.area==='studio'&&h.id===r.id)),'分析结果缺少首页入口')
   ensure(v.history.some(h=>h.area==='live'&&h.id===u.job.id),'职责缺少首页记录')
   ensure(v.history.some(h=>h.area==='handoff'&&h.id===u.preview.id),'答复缺少首页记录')
@@ -266,12 +266,25 @@ async function receive(u){
   ensure(replies.filter(r=>r.status===200).length===1,'重复回传没有单一胜者')
 }
 async function verifyDelivery(u){
-  const {tickets}=await ask(u,hand)
+  const {tickets}=await waitResult(u,hand,({tickets})=>{
+    const sent=tickets.find(t=>t.id===u.preview.id)
+    const incoming=tickets.find(t=>t.id===u.prev.preview.id)
+    ensure(incoming&&!incoming.review&&!incoming.job,'向答复人泄露了原岗复核状态')
+    ensure(['pending','checking','done'].includes(sent?.review?.state),'答复未进入原岗位复核')
+    return sent.review.state==='done'
+  },'答复全部提交至确认完成复核',performance.now())
   ensure(tickets.length===2&&tickets.every(t=>t.status==='answered'),'工单回传不完整')
   const answer=tickets.find(t=>t.id===u.preview.id)
   ensure(answer?.reply==='已核 '+answerLabel(u.next),'回传意见与指定岗位不符')
   const actual=(await ask(u,hand+'/replies?job='+u.job.id,undefined,200,'核对关联答复')).tickets
   ensure(actual.length===1&&actual[0].id===answer.id&&actual[0].reply===answer.reply,'原职责答复错投或重复')
+  ensure(actual[0].review.mode==='local'&&actual[0].review.at===answer.review.at,'原职责缺少本地复核凭据')
+  const {jobs:[latest]}=await ask(u,'live')
+  ensure(latest.id===u.job.id&&latest.rev===u.job.rev+1&&latest.book?.checks===3&&latest.runs.length===3,'一份答复须对应一次额外本岗复算')
+  ensure(latest.nextAt===u.job.nextAt&&latest.runs[0].trace[0].includes('岗位答复'),'复核吞掉了原复查时间或未记录来源')
+  ensure(!JSON.stringify(latest).includes(answerLabel(u.next)),'同事答复被写入了职责档案')
+  assert.deepEqual(latest.runs.slice(1),u.job.runs)
+  u.job=latest
   roundTrips++
 }
 async function isolation(u){
@@ -343,7 +356,7 @@ async function runBatch(n){
     },
     async()=>{
       const {jobs}=await ask(u,'live')
-      ensure(jobs.length===1&&jobs[0].rev===u.job.rev&&jobs[0].runs.length===2,'最终读取发现额外复查')
+      ensure(jobs.length===1&&jobs[0].rev===u.job.rev&&jobs[0].runs.length===3,'最终读取发现额外复查')
     },
   ],fn=>fn()))
   const elapsed=performance.now()-begin
@@ -372,13 +385,13 @@ function duration(label){
 }
 const rows=[key,'GET today','同键并行提交','完成后重投','POST live create','职责同键异文拒绝','并发更新职责','GET studio','GET live',
   '创建至首次调查完成','更新至复查完成','规则分析提交至读到结果','自写工具提交至读到结果',
-  '双击发送委托','双击答复','核对关联答复','同键异文拒绝','跨身份访问拒绝']
+  '双击发送委托','双击答复','答复全部提交至确认完成复核','核对关联答复','同键异文拒绝','跨身份访问拒绝']
 const report=[
   '# 多团队并发验收',
   '',
   error?'**未通过**　中断环节为「'+phase+'」。仅下方完整轮次可以用于比较，需查看终端错误并复跑。':
     '**通过**　'+rounds+' 轮均完成。每轮 '+teamCount+' 个独立团队、'+users.length+' 个岗位同时访问，合计 '+sample+
-    ' 个独立设备会话。核对了 '+(sample*2)+' 份分析结果、'+(sample*2)+' 轮调查和 '+roundTrips+' 次跨岗位问答，未发现结果错投、重复记录或卡在队列中的任务。',
+    ' 个独立设备会话。核对了 '+(sample*2)+' 份分析结果、'+(sample*3)+' 轮调查和 '+roundTrips+' 次跨岗位问答，未发现结果错投、重复记录或卡在队列中的任务。',
   '',
   '## 条件和样本',
   '',
@@ -408,7 +421,7 @@ const report=[
   '## 检查内容',
   '',
   '1. 同一分析操作号在同轮所有团队和岗位复用。每人同时提交三次，结果出来后再提一次，同一身份须命中同一编号，其他身份须各有独立编号。同键换目标一律被拒。首轮按车间合计返工费，次轮用自写程序求总额。每份三行数据都按独立公式验算。',
-  '2. 同一岗位两次更新以相同版本提交不同的良品率，必须仅一个成功。检查实际读数等于成功版本。最终只保留一项职责、两次调查、两份分析结果及相应首页入口。同一岗位同时三次创建相同职责，验证仅一次首次受理、两次返回原编号。相同操作号改换读数一律拒绝。不同企业与身份使用同一操作号仍取得独立记录。',
+  '2. 同一岗位两次更新以相同版本提交不同的良品率，必须仅一个成功。检查实际读数等于成功版本。最终保留一项职责、三次调查（首次、更新、答复后复算）、两份分析结果及相应首页入口。同一岗位同时三次创建相同职责，验证仅一次首次受理、两次返回原编号。相同操作号改换读数一律拒绝。不同企业与身份使用同一操作号仍取得独立记录。',
   '3. 每队四岗依次向下一岗发送核查，模拟双击发送和双击答复。从原职责核对答复的编号和岗位标记。逐份响应核对私有和可共享标记。另持同企业异岗、异企业同岗的真实合成编号请求重跑、取消及关联答复，须全部拒绝。误投标记 '+wrong+' 次。',
   '4. 仅允许本机文本和 rules 引擎。清除其他集成配置，禁用本机模型。对 Node 客户端连接限制回环地址，观测 HTTP 发起、模型进程和每条任务轨迹。观测到本机 HTTP '+localHTTP+' 次，非预期连接或调用 '+blocked+' 次，模型进程启动 '+modelStarts+' 次，分析模型调用 '+traceCalls+' 次，调查模型标记 '+modelMarks+' 次。各轮前后均检查聊天引擎处于不可用状态。',
   '',

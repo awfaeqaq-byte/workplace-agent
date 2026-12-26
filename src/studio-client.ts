@@ -1,5 +1,6 @@
 import type {WatchCommand} from '../shared/studio-watch.ts'
 import type {Actor} from '../shared/flows.ts'
+import {pendingDraft,workspaceFetch} from './workspace-intent.ts'
 import type {Intent,Mode,SkillExample,StudioCommand,StudioState,TaskStatus,ToolSpec} from '../shared/kernel.ts'
 
 export const statusLabel:Record<TaskStatus,string>={queued:'排队中',running:'处理中',approval:'待确认',cancelled:'已停止',done:'已完成',failed:'未完成',unknown:'待核实',reviewed:'已人工核实'}
@@ -10,15 +11,20 @@ export type Draft={
   script:string;samples:SkillExample[];lookup:boolean;urls:string;query:string
   service:string;remote?:ToolSpec;params:string
 }
-let message:{actor:Actor;rev:number;goal:string;at:number}|undefined
+const intent=pendingDraft<{actor:Actor;rev:number;goal:string;downtimeSample?:boolean}>()
 export function sendToStudio(goal:string,actor:Actor,rev:number){
-  message={goal,actor,rev,at:Date.now()}
+  intent.offer({goal,actor,rev})
+  location.hash='/studio'
+}
+export function openDowntimeSample(actor:Actor,rev:number){
+  intent.offer({actor,rev,goal:examples['按产线汇总停机时长'].goal!,downtimeSample:true})
   location.hash='/studio'
 }
 export const draft=(actor?:Actor,rev?:number):Draft=>{
-  const goal=message&&actor===message.actor&&rev===message.rev&&Date.now()-message.at<8000?message.goal:''
-  message=undefined
-  return {goal,model:'',mode:'agent',kind:'note',text:'',file:'',job:'',script:'',samples:[],skill:'',lookup:false,urls:'',query:'',service:'',params:''}
+  const message=intent.take()
+  const goal=message&&actor===message.actor&&rev===message.rev?message.goal:''
+  const initial:Draft={goal,model:'',mode:'agent',kind:'note',text:'',file:'',job:'',script:'',samples:[],skill:'',lookup:false,urls:'',query:'',service:'',params:''}
+  return goal&&message?.downtimeSample?{...initial,...structuredClone(examples['按产线汇总停机时长'])}:initial
 }
 export const examples:Record<string,Partial<Draft>>={
   '按产线汇总停机时长':{goal:'按产线汇总停机分钟',mode:'agent',model:'rules',text:'产线,停机分钟\nA,25\nB,11\nA,6\nC,8\nB,10',
@@ -60,7 +66,7 @@ export async function studioApi<T>(rev:number,signal:AbortSignal,body?:StudioCom
   const params=new URLSearchParams({view:'list'})
   if(view?.id)params.set('run',view.id)
   if(view?.tools)params.set('tools','1')
-  const result=await fetch(body&&['track','stopWatch','forgetWatch','readWatch'].includes(body.op)?'/v1/studio/watch' :view&&!body?'/v1/studio?'+params:'/v1/studio',{method:body?'POST':'GET',
+  const result=await workspaceFetch(body&&['track','stopWatch','forgetWatch','readWatch'].includes(body.op)?'/v1/studio/watch' :view&&!body?'/v1/studio?'+params:'/v1/studio',{method:body?'POST':'GET',
     headers:{'x-session-revision':String(rev),...(body?{'Content-Type':'application/json'}:{})},
     body:body?JSON.stringify(body):undefined,cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(body?37000:15000)])})
   const data=await result.json()

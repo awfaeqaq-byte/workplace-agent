@@ -1,18 +1,19 @@
-import {useState,type ReactNode} from 'react'
-import {ArrowUpRight,BookOpen,Check,CheckCheck,ChevronDown,Copy,Download,FileText,LoaderCircle,Mail,PenLine,Save} from 'lucide-react'
-import type {Turn,Artifact,Ref,Step} from '../shared/chat.ts'
+import {memo,useEffect,useRef,useState,type ReactNode} from 'react'
+import {CircleAlert,ArrowUpRight,BookOpen,Check,CheckCheck,ChevronDown,Copy,Download,FileText,LoaderCircle,Mail,PenLine,Save,CornerDownLeft} from 'lucide-react'
+import {sources,type Turn,type Artifact,type Ref,type Step} from '../shared/chat.ts'
 export type Live={text:string;steps:Step[];refs:Ref[];output:string;kind:Artifact;title:string;computer?:boolean}
 export const mark=(size:number)=><img className="nx-mark" src="/nexus.svg" alt="" width={size} height={size}/>
 function Notes({steps,refs,elapsed}:{steps:Step[];refs:Ref[];elapsed?:number}){
   const current=steps.at(-1)
   const working=elapsed===undefined
+  const paused=!working&&/需要核对网页|未能核对页面|网页操作未完成|网页访问受限|等待你补充信息|部分步骤未完成/.test(current?.title??'')
   if(!current&&!refs.length)return null
   return <div className="nx-notes">
     {current&&<details className="nx-steps" open={working&&steps.length>1}>
-      <summary>{working?<LoaderCircle size={15} className="spin"/>:<CheckCheck size={15}/>}
-        {working?current.title:`已完成 ${steps.length} 步 · ${(elapsed/1000).toFixed(1)} 秒`}<ChevronDown size={13}/>
+      <summary>{working?<LoaderCircle size={15} className="spin"/>:paused?<CircleAlert size={15}/>:<CheckCheck size={15}/>}
+        {working||paused?current.title:`已完成 ${steps.length} 步 · ${(elapsed/1000).toFixed(1)} 秒`}<ChevronDown size={13}/>
       </summary>
-      <ol>{steps.map((s,i)=><li key={i}>{working&&i===steps.length-1?<LoaderCircle size={14} className="spin"/>:<Check size={14}/>}<div>{s.title}<small>{s.detail}</small></div></li>)}</ol>
+      <ol>{steps.map((s,i)=><li key={i}>{working&&i===steps.length-1?<LoaderCircle size={14} className="spin"/>:paused&&i===steps.length-1?<CircleAlert size={14}/>:<Check size={14}/>}<div>{s.title}<small>{s.detail}</small></div></li>)}</ol>
     </details>}
     {!!refs.length&&<details className="nx-evidence">
       <summary><BookOpen size={14}/>{refs.length} 条依据<ChevronDown size={13}/></summary>
@@ -21,29 +22,46 @@ function Notes({steps,refs,elapsed}:{steps:Step[];refs:Ref[];elapsed?:number}){
   </div>
 }
 
-function rich(s:string){
+function highlight(text:string,needle?:string){
+  if(!needle)return text
+  const lower=text.toLowerCase()
+  const term=needle.toLowerCase()
+  let at=0,index=lower.indexOf(term)
+  if(index<0)return text
+  const result:ReactNode[]=[]
+  while(index>=0){
+    result.push(text.slice(at,index),<mark key={index}>{text.slice(index,index+term.length)}</mark>)
+    at=index+term.length
+    index=lower.indexOf(term,at)
+  }
+  return [...result,text.slice(at)]
+}
+function rich(s:string,needle?:string){
   return s.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g).map((frag,i)=>{
-    if(frag.startsWith('**')&&frag.endsWith('**')&&frag.length>4)return <strong key={i}>{frag.slice(2,-2)}</strong>
-    if(frag.startsWith('`')&&frag.endsWith('`')&&frag.length>2)return <code key={i}>{frag.slice(1,-1)}</code>
-    return frag
+    if(frag.startsWith('**')&&frag.endsWith('**')&&frag.length>4)return <strong key={i}>{highlight(frag.slice(2,-2),needle)}</strong>
+    if(frag.startsWith('`')&&frag.endsWith('`')&&frag.length>2)return <code key={i}>{highlight(frag.slice(1,-1),needle)}</code>
+    return highlight(frag,needle)
   })
 }
-function Prose({text,writing}:{text:string;writing:boolean}){
+function Prose({text,writing,needle}:{text:string;writing:boolean;needle?:string}){
   return <div className={'nx-prose'+(writing?' nx-typing':'')}>{text.split('\n').map((line,i)=>{
+    if(!line)return <div key={i} className="nx-space" aria-hidden="true"/>
     const header=line.match(/^#{1,5}\s+(.+)/)
     const bullet=line.match(/^\s*[-*]\s+(.+)/)
-    let content:ReactNode=rich(line)
-    if(header)content=<b>{rich(header[1])}</b>
-    else if(bullet)content=<span className="nx-bullet">{rich(bullet[1])}</span>
-    return <span key={i}>{i>0&&<br/>}{content}</span>
+    const content=header?<b>{rich(header[1],needle)}</b>:bullet?
+      <span className="nx-bullet">{rich(bullet[1],needle)}</span>:rich(line,needle)
+    return <div key={i}>{content}</div>
   })}</div>
 }
 function Tools({text,title}:{text:string;title:string}){
   const [copied,setCopied]=useState('')
+  const timer=useRef<number>(undefined)
+  useEffect(()=>()=>clearTimeout(timer.current),[])
   const copy=async()=>{
     try{await navigator.clipboard.writeText(text);setCopied('已复制')}
     catch{setCopied('请选中文字复制')}
-    setTimeout(()=>setCopied(''),2200)
+    clearTimeout(timer.current)
+    timer.current=window.setTimeout(()=>setCopied(''),2200)
   }
   const download=()=>{
     const url=URL.createObjectURL(new Blob(['\ufeff',text],{type:'text/plain;charset=utf-8'}))
@@ -53,38 +71,52 @@ function Tools({text,title}:{text:string;title:string}){
     setTimeout(()=>URL.revokeObjectURL(url),2200)
   }
   return <div className="nx-tools">
-    <button title="复制这段文字" onClick={copy}>{copied?<Check size={14}/>:<Copy size={14}/>}{copied||'复制'}</button>
+    <button title="复制这段文字" onClick={copy} aria-live="polite">{copied==='已复制'?<Check size={14}/>:<Copy size={14}/>}{copied||'复制'}</button>
     <button title="下载为文本文件" onClick={download}><Download size={14}/>下载</button>
   </div>
 }
-export function ChatTurn({turn,canSave,disabled,save,onEdit,latest}:{turn:Turn|Live;canSave:boolean;disabled:boolean;save:(t:Turn,content:string)=>void;onEdit?:(s:string)=>void;latest?:boolean}){
+const stamp=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
+type Props={
+  turn:Turn|Live;canSave:boolean;disabled:boolean;save:(t:Turn,content:string)=>void
+  onEdit?:(key:string,value?:string)=>void;edited?:string;latest?:boolean;needle?:string
+  reuse?:(prompt:string)=>void
+}
+export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,edited,latest,needle,reuse}:Props){
   const done='key' in turn?turn:undefined
   const computer='key' in turn?!!turn.workspace:turn.computer
   const [editing,setEditing]=useState(false)
-  const [edit,setEdit]=useState<string>()
   const original=done?.saved?.content??turn.output
-  const text=done&&!done.saved&&edit!==undefined?edit:original
+  const text=done&&!done.saved&&edited!==undefined?edited:original
   const isDoc=turn.kind!=='answer'
   const personal=canSave&&!!done&&!done.saved&&!!done.proposal
   const title=turn.title
-  return <article className="nx-turn">
-    <div className="nx-human">{turn.text}</div>
+  const at=done?Date.parse(done.created):NaN
+  return <article className="nx-turn" data-current-hit={needle?true:undefined}>
+    <div className="nx-question">
+      {done&&reuse&&<button type="button" onClick={()=>reuse(turn.text)} disabled={disabled} className="nx-reuse" title="将这条提问填入输入框" aria-label="重新编辑这条提问"><CornerDownLeft size={15}/></button>}
+      <div className="nx-human">{highlight(turn.text,needle)}</div>
+    </div>
     <div className="nx-bot">
       {mark(23)}
       <div className="nx-reply">
-        <div className="nx-byline"><strong>{computer?'电脑任务':'Nexus 管家'}</strong><Notes steps={turn.steps} refs={turn.refs} elapsed={done?.elapsed}/></div>
+        <div className="nx-byline">
+          <strong>{computer?'电脑任务':'Nexus 管家'}</strong>
+          {done&&!computer&&done.desk!=='general'&&<a href={'#/'+done.desk} title="打开对应工作台">{sources[done.desk]}<ArrowUpRight size={13}/></a>}
+          {done&&Number.isFinite(at)&&<time dateTime={done.created}>{stamp.format(at)}</time>}
+        </div>
+        <Notes steps={turn.steps} refs={turn.refs} elapsed={done?.elapsed}/>
         {!turn.output&&!done&&turn.steps.length<=1&&<div className="nx-pending" role="status">{turn.steps.at(-1)?.detail||'正在接收你的任务'}<i/><i/><i/></div>}
         {turn.steps.some(s=>s.title==='等待演示员推进时钟')&&<a className="nx-saved" href="#/sales">查看跟进进度<ArrowUpRight size={14}/></a>}
         {(!!turn.output||done)&&<div className={isDoc?'nx-document':'nx-answer'}>
           {isDoc&&<header>{turn.kind==='mail'?<Mail size={17}/>:<FileText size={17}/>}<b>{title}</b>
-            {done?.saved?<span>已存私稿 · 未发送</span>:done&&<span>{edit!==undefined&&text!==original?'已编辑 · ':''}{turn.kind==='mail'?(personal?'待确认':'已有更新稿'):latest?'可继续修改':'历史版本'}</span>}</header>}
+            {done?.saved?<span>已存私稿 · 未发送</span>:done&&<span>{edited!==undefined&&text!==original?'已编辑 · ':''}{turn.kind==='mail'?(personal?'待确认':'已有更新稿'):latest?'可继续修改':'历史版本'}</span>}</header>}
           {editing&&done&&!done.saved?<textarea className="nx-edit" autoFocus value={text} maxLength={4000}
             aria-label="编辑文稿" rows={Math.min(17,Math.max(6,text.split('\n').length+2))}
-            disabled={disabled} onChange={e=>{setEdit(e.target.value);onEdit?.(e.target.value)}}/>:<Prose text={text} writing={!done}/>}
+            disabled={disabled} onChange={e=>onEdit?.(done.key,e.target.value)}/>:<Prose text={text} writing={!done} needle={needle}/>}
           {done&&<div className="nx-bottom">
             {editing&&!done.saved?<div className="nx-tools">
-              <button disabled={disabled} onClick={()=>{setEdit(undefined);setEditing(false);onEdit?.(original)}}>还原</button>
-              <button onClick={()=>setEditing(false)} disabled={!text.trim()}><Check size={14}/>完成编辑</button>
+              <button disabled={disabled} onClick={()=>{setEditing(false);onEdit?.(done.key)}}>还原</button>
+              <button onClick={()=>setEditing(false)} disabled={disabled||!text.trim()}><Check size={14}/>完成编辑</button>
             </div>:<>
               <Tools text={text} title={title}/>
               {isDoc&&!done.saved&&(latest||personal)&&<button className="nx-edit-button" onClick={()=>setEditing(true)} disabled={disabled}><PenLine size={14}/>编辑</button>}
@@ -93,8 +125,8 @@ export function ChatTurn({turn,canSave,disabled,save,onEdit,latest}:{turn:Turn|L
             {done.saved&&<a className="nx-saved" href="#/sales">查看客户跟进 · v{done.saved.version}<ArrowUpRight size={14}/></a>}
           </div>}
         </div>}
-        {edit!==undefined&&text!==original&&!done?.saved&&<small className="nx-edit-tip">{latest?'继续改稿会沿用你的编辑。':''}手动修改仅在本页保留，{personal?'确认后才保存到客户跟进。':'离开前请复制或下载。'}</small>}
+        {edited!==undefined&&text!==original&&!done?.saved&&<small className="nx-edit-tip">{latest?'继续改稿会沿用你的编辑。':''}手动修改仅在本页保留，{personal?'确认后才保存到客户跟进。':'离开前请复制或下载。'}</small>}
       </div>
     </div>
   </article>
-}
+})

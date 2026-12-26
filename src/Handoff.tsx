@@ -1,7 +1,9 @@
+import {workspaceFetch} from './workspace-intent.ts'
 import {useEffect,useRef,useState} from 'react'
-import {ArrowRight,ArrowLeftRight,Inbox,LockKeyhole,RefreshCw,Send,ShieldCheck} from 'lucide-react'
+import {ArrowRight,ArrowLeftRight,Clock3,FileSearch,Inbox,LockKeyhole,RefreshCw,Send,ShieldCheck} from 'lucide-react'
 import {people,type Actor} from '../shared/flows.ts'
 import {appendQuestion,correspondents,handoffLabels,handoffQuestions,type HandoffCommand,type HandoffState,type Ticket} from '../shared/handoff.ts'
+import {HandoffReview} from './HandoffReview.tsx'
 import './live.css'
 import './handoff.css'
 
@@ -11,29 +13,43 @@ const role=(a:Actor,team:boolean)=>team?people[a][1]:people[a].join(' · ')
 const empty=():HandoffState=>({jobs:[],tickets:[],recipients:[],team:true})
 const time=(s:string)=>new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
 const preselected=()=>new URLSearchParams(location.hash.split('?')[1]).get('job')||''
+const linkedTicket=()=>new URLSearchParams(location.hash.split('?')[1]).get('ticket')||''
 
-function Item({item:t,actor,jobs,send,busy,onDraft,team,available}:{
-  item:Ticket;actor:Actor;jobs:HandoffState['jobs'];send:SendCommand;busy:boolean;onDraft:Props['onDraft'];team:boolean;available:boolean
+function Item({item:t,actor,jobs,send,busy,onDraft,team,available,selected,reply,setReply}:{
+  item:Ticket;actor:Actor;jobs:HandoffState['jobs'];send:SendCommand;busy:boolean;onDraft:Props['onDraft'];team:boolean;available:boolean;selected:boolean
+  reply:string;setReply:(value:string)=>void
 }){
-  const [reply,setReply]=useState('')
+  const target=useRef<HTMLElement>(null)
+  useEffect(()=>{
+    if(!selected)return
+    target.current?.focus({preventScroll:true})
+    target.current?.scrollIntoView({block:'nearest'})
+  },[selected])
   const [personal,setPersonal]=useState('')
   const [preview,setPreview]=useState(false)
   const inbound=actor===t.recipient
+  const source=!inbound&&t.job?jobs.find(j=>j.id===t.job):undefined
   const stamp={id:t.id,rev:t.rev}
   const apply=(op:'accept'|'release'|'decline'|'withdraw'|'retract')=>void send({...stamp,op})
   const draft=async()=>{
     const result=await send({...stamp,op:'draft',personalJob:personal||undefined})
     if(result?.draft)onDraft?.(result.draft.goal,result.draft.notes)
   }
-  return <article className="ho-item">
+  return <article className="ho-item" tabIndex={-1} ref={target} aria-current={selected||undefined}>
     <div className="live-line">
       <strong>{inbound?'来自':'发往'} {role(inbound?t.sender:t.recipient,team)}</strong>
       <span className={'ho-tag '+t.status}>{handoffLabels[t.status]}</span>
     </div>
+    {source&&<div className="ho-source"><FileSearch size={15} aria-hidden="true"/><span>{source.goal}</span></div>}
     <p className="ho-question">{t.question||'你已撤回本次委托，对方无法继续查阅。'}</p>
     {t.excerpt&&<blockquote><b>获准摘录</b>{t.excerpt}</blockquote>}
     {t.reply&&<blockquote className="ho-answer"><b>核查意见</b>{t.reply}</blockquote>}
-    <small>#{t.id.slice(0,8)}　{time(t.updated)} 更新　{time(t.expires)} 到期</small>
+    {!inbound&&t.reply&&<HandoffReview review={t.review}/>}
+    <small className="ho-meta">
+      <span>#{t.id.slice(0,8)}</span>
+      <time dateTime={t.updated}>{time(t.updated)} 更新</time>
+      <time dateTime={t.expires}><Clock3 size={13} aria-hidden="true"/>{time(t.expires)} 到期</time>
+    </small>
     {!available&&['accepted','pending'].includes(t.status)&&<p className="live-fine">
       {inbound?'发起岗位暂无有效设备，恢复后可回传答复。':'接收岗位暂无有效设备。可撤回委托，或等待对方在到期前恢复授权。'}
     </p>}
@@ -85,7 +101,13 @@ function Board({actor,sessionRev,onDraft}:Props){
   const [excerpt,setExcerpt]=useState('')
   const [hours,setHours]=useState(24)
   const [preview,setPreview]=useState<Ticket>()
+  // One in-memory text slot per accepted ticket revision. A failed read must
+  // hide the ticket, but a brief disconnect need not destroy an unsent reply.
+  // Neither the disclosure preview nor a private source selection is restored.
+  const [replies,setReplies]=useState<Record<string,string>>({})
   const [folder,setFolder]=useState<'in'|'out'>('in')
+  const [target,setTarget]=useState(linkedTicket)
+  const [highlight,setHighlight]=useState('')
   const active=useRef(false)
   const generation=useRef(0)
   const jobs=state.jobs
@@ -93,25 +115,31 @@ function Board({actor,sessionRev,onDraft}:Props){
   const suggestions=selected&&recipient&&state.recipients.includes(recipient)?handoffQuestions(selected.topics??[],recipient):[]
   const tickets=state.tickets.filter(t=>Date.parse(t.expires)>Date.now())
   const visible=tickets.filter(t=>folder==='in'?t.recipient===actor:t.sender===actor)
+  const incoming=tickets.filter(t=>t.recipient===actor).length
   async function load(cmd?:HandoffCommand){
     if(active.current)return
     if(cmd){active.current=true;setBusy(true);setError('')}
     const n=++generation.current
     try{
-      const res=await fetch('/v1/live/handoffs',{method:cmd?'POST':'GET',cache:'no-store',
+      const res=await workspaceFetch('/v1/live/handoffs',{method:cmd?'POST':'GET',cache:'no-store',
         headers:{'x-session-revision':String(sessionRev),...(cmd?{'content-type':'application/json'}:{})},
         body:cmd?JSON.stringify(cmd):undefined,signal:AbortSignal.timeout(12000)})
       const data=await res.json()
       if(generation.current!==n)return
       if(!res.ok){
+        if([401,403,404,409].includes(res.status))setReplies({})
         if(!cmd||[401,403,404,409].includes(res.status)){setState(empty());setPreview(undefined)}
         setError(data.message||'已无权查看或记录已过期，请刷新。')
         return
       }
       const result=data as HandoffState
+      const valid=new Set(result.tickets.filter(t=>t.status==='accepted'&&t.recipient===actor&&
+        Date.parse(t.expires)>Date.now()).map(t=>t.id+'-'+t.rev))
+      setReplies(prev=>Object.keys(prev).every(k=>valid.has(k))?prev:
+        Object.fromEntries(Object.entries(prev).filter(([key])=>valid.has(key))))
       setState({jobs:result.jobs,tickets:result.tickets,recipients:result.recipients,team:result.team})
       if(result.preview)setPreview(result.preview)
-      if(cmd?.op==='send'){setFolder('out');setPreview(undefined);setQuestion('');setExcerpt('');setRecipient('')}
+      if(cmd?.op==='send'){setFolder('out');setHighlight(cmd.id);setTarget('');setPreview(undefined);setQuestion('');setExcerpt('');setRecipient('')}
       if(!cmd)setError(old=>old.startsWith('暂时')?'':old)
       return result
     }catch{
@@ -123,13 +151,28 @@ function Board({actor,sessionRev,onDraft}:Props){
   }
   useEffect(()=>{
     const refresh=()=>{if(!document.hidden)void load()}
-    const changing=()=>{setJob(preselected());setPreview(undefined);setExcerpt('');setQuestion('')}
+    const changing=()=>{
+      setTarget(linkedTicket())
+      setHighlight('')
+      if(linkedTicket())return
+      setJob(preselected());setPreview(undefined);setExcerpt('');setQuestion('')
+    }
     void load()
     const timer=setInterval(refresh,4000)
     document.addEventListener('visibilitychange',refresh)
     window.addEventListener('hashchange',changing)
     return ()=>{generation.current++;clearInterval(timer);document.removeEventListener('visibilitychange',refresh);window.removeEventListener('hashchange',changing)}
   },[])
+  // Resolve the hash against the existing authorized list only. Do not look
+  // up a ticket by ID, or steal focus again every time polling completes.
+  useEffect(()=>{
+    if(!target)return
+    const t=state.tickets.find(x=>x.id===target&&Date.parse(x.expires)>Date.now())
+    if(!t)return
+    setFolder(t.recipient===actor?'in':'out')
+    setHighlight(t.id)
+    setTarget('')
+  },[target,state.tickets,actor])
   useEffect(()=>{
     if(recipient&&!state.recipients.includes(recipient)){
       setRecipient('')
@@ -149,7 +192,7 @@ function Board({actor,sessionRev,onDraft}:Props){
       <div className="ho-tools"><span className="live-fine">{role(actor,state.team)}</span><button className="btn" disabled={busy} onClick={()=>{setError('');void load()}}><RefreshCw size={14}/>刷新</button></div>
     </div>
     {error&&<div role="alert" className="ho-error">{error}</div>}
-    <div className="ho-columns">
+    <div className={'ho-columns'+(preselected()&&!highlight?' ho-writing':'')}>
       <section className="panel live-form">
         <h2><Send size={18}/>发起核查</h2>
         {!jobs.length?<div className="ho-empty"><p>先建立一项可跟进的职责，再请其他岗位协助核查。</p><a className="text-button" href="#/live">前往主动调查 <ArrowRight size={15}/></a></div>:
@@ -201,16 +244,17 @@ function Board({actor,sessionRev,onDraft}:Props){
             预览对方可见内容 <ArrowRight size={15}/>
           </button>
         </fieldset>}
-        <div className="ho-policy"><ShieldCheck size={18}/><span>核查不移交业务责任。原职责撤权或删除后，接收方无法再从工单读取问题和摘录。</span></div>
+        <div className="ho-policy"><ShieldCheck size={18}/><span>答复后，本岗管家核对原职责资料。对方看不到本岗复核结果。原职责撤权或删除后，工单随即关闭。</span></div>
       </section>
       <section className="panel ho-inbox">
         <div className="ho-tools ho-tabs">
-          <button aria-pressed={folder==='in'} onClick={()=>setFolder('in')}><Inbox size={17}/>收到的核查</button>
-          <button aria-pressed={folder==='out'} onClick={()=>setFolder('out')}><Send size={16}/>我发起的</button>
+          <button aria-pressed={folder==='in'} onClick={()=>{setFolder('in');setTarget('');setHighlight('')}}><Inbox size={17}/>收到的核查<span aria-hidden="true">{incoming}</span></button>
+          <button aria-pressed={folder==='out'} onClick={()=>{setFolder('out');setTarget('');setHighlight('')}}><Send size={16}/>我发起的<span aria-hidden="true">{tickets.length-incoming}</span></button>
         </div>
         {!visible.length?<div className="ho-empty"><Inbox size={28}/><strong>{folder==='in'?'暂无待查阅的工单':'暂无有效委托'}</strong>
           <p>{folder==='in'?'其他岗位邀请你核查时，问题会显示在这里。':'发出后可以在这里跟踪受理状态，查看核查意见。'}</p></div>:
-          visible.map(t=><Item key={t.id+'-'+t.rev} item={t} actor={actor} jobs={jobs} send={load} busy={busy}
+          visible.map(t=><Item key={t.id+'-'+t.rev} item={t} actor={actor} jobs={jobs} send={load} busy={busy} selected={highlight===t.id}
+            reply={replies[t.id+'-'+t.rev]??''} setReply={value=>setReplies(prev=>({...prev,[t.id+'-'+t.rev]:value}))}
             team={state.team} available={state.recipients.includes(t.recipient===actor?t.sender:t.recipient)} onDraft={onDraft}/>)}
       </section>
     </div>

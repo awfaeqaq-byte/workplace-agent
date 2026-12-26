@@ -125,9 +125,11 @@ try{
   assert.equal(await page.locator('.meet-card').count(),2)
   assert.equal(await sales.getByRole('button',{name:'核对并跟进'}).count(),1)
   assert.equal(await legal.locator('a').getAttribute('href'),'#/live?job='+createdId)
-  await button('麦克风听写').click()
+  await button('浏览器听写（可能联网）').click()
+  await page.getByText(/浏览器可能把音频发送给其语音识别服务商处理/).waitFor()
   assert.equal(await page.evaluate(()=>window.meetingMicStarts),0)
   await button('已获许可并同意，开始听写').click()
+  assert.equal(await page.evaluate(()=>window.meetingMicStarts),1)
   await page.evaluate(()=>{
     const result={resultIndex:0,results:[{0:{transcript:'许宁：更正一下，明天下午两点前给。'},isFinal:true}]}
     window.fakeSpeech.onresult(result)

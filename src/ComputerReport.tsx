@@ -1,3 +1,4 @@
+import {workspaceFetch} from './workspace-intent.ts'
 import {useRef,useState} from 'react'
 import type {ReportRef,SavedFile} from '../shared/computer.ts'
 import {redact} from '../shared/bridge.ts'
@@ -36,7 +37,7 @@ export function ComputerReport({sessionRev,limit,current,selected,use:fill}:Prop
     const seq=serial.current
     setSource(file);setLoading(true)
     try{
-      const res=await fetch('/v1/bridge/reports',{method:file?'POST':'GET',cache:'no-store',
+      const res=await workspaceFetch('/v1/bridge/reports',{method:file?'POST':'GET',cache:'no-store',
         headers:{'x-session-revision':String(sessionRev),...(file?{'Content-Type':'application/json'}:{})},
         body:file?JSON.stringify({name:file.name,version:file.version}):undefined,signal:AbortSignal.timeout(8000)})
       const data=await res.json()

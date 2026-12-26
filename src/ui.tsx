@@ -64,7 +64,7 @@ const mapping=[
 ]
 export function Guide({close}:{close:()=>void}){
   const [details,setDetails]=useState(false)
-  return <Overlay title="演示指南" sub="NEXUS / 0.14" close={close} wide>
+  return <Overlay title="演示指南" sub="NEXUS / 0.15" close={close} wide>
     <div className="mini-tabs">
       <button className={!details?'on':''} onClick={()=>setDetails(false)}><CircleHelp size={16}/>快速上手</button>
       <button className={details?'on':''} onClick={()=>setDetails(true)}><BookOpenCheck size={16}/>架构对照</button>
@@ -72,15 +72,18 @@ export function Guide({close}:{close:()=>void}){
     {details?<div className="mapping">{mapping.map(([id,t,name,d,link])=>
       <a key={id} href={'#/'+link} onClick={close}><code>{id}</code><div><b>{t}</b><span>{name}</span><p>{d}</p></div></a>
     )}</div>:<div className="guide-body">
-      <p className="hint">所有业务材料均为虚构。销售主线使用本地数据库与两个后台进程。各场景有独立的模拟时间。</p>
+      <p className="hint">先用合成资料试用。工作台会真实保存你提交的职责和结果，场景演练使用独立的模拟时间。</p>
       {[
+        ['live','发现产线异常','选「试试不设阈值的产线调查」，核对资料再开始。比较换新 6 个月和 12 个月的成本。'],
+        ['studio','比较两批数据','试用「按产线汇总停机时长」，返回委托后换一批数字，再次执行，展开前后对比。'],
+        ['meeting-desk','跟进会议承诺','选「直接核对原文」，查看责任人和更正记录。核实后再决定是否创建职责。'],
         ['sales','跨天跟进客户','点击「自动演示」，等到周二九点。核对两种触发原因、三份材料和一份私有草稿。'],
         ['sales','只改一个条件','切换同名客户、品名冲突或只读委托。打开调查记录，查看哪一步停止。'],
         ['oa','核对部门权限','先推进到财务核查，再收紧披露范围，切换林岚查看实际返回的内容。'],
         ['bid','检查代交与回执','分别核准内容与单次代交，模拟请求超时，用原编号核对回执。'],
         ['evaluation','核验模型答复','可导入答卷，查看逐题依据和错误。内置标准答卷只用于校验评分器。']
       ].map(([url,t,d],i)=><a key={i} href={'#/'+url} onClick={close}><span>{i+1}</span><div><b>{t}</b><p>{d}</p></div></a>)}
-      <div className="note">仅在本机体验。客户系统、OA、会议、平台回执和外查均为模拟，不会联系客户或提交真实业务。</div>
+      <div className="note">场景演练使用模拟客户与回执。工作台中的公开查证、已连接模型和企业工具可能会向外发送资料，确认前请检查访问范围。</div>
     </div>}
   </Overlay>
 }

@@ -1,4 +1,4 @@
-Nexus 企业管家  0.15.0-rc.1
+Nexus 企业管家  0.15.0-rc.2
 
 从源码开始
 请在工程目录用 Node.js 24.4+ 执行 npm ci，再执行 npm run workbench。
