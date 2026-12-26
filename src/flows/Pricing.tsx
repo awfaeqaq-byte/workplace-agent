@@ -82,6 +82,7 @@ function Verified(props:FlowProps<Active>) {
   const margin = res.margin ?? 0
   const original = d.original ?? 0
   const ratio = Math.min(100,Math.max(0,margin/Math.max(1,original)*100))
+  const marginChange = -delta/original*100
   return <>
     <section className="bx-money">
       <div className="bx-row bx-spread"><b>{res.lane}线 · {d.hypothetical ? '假设毛利' : '预计毛利'}</b>
@@ -89,7 +90,7 @@ function Verified(props:FlowProps<Active>) {
       <div className="bx-money-number"><span>¥</span>{format(margin)}</div>
       <div className="bx-rail" aria-hidden="true"><i style={{width:ratio+'%'}}/><i style={{width:100-ratio+'%'}}/></div>
       <div className="bx-row bx-spread"><span>原估毛利 ¥{format(original)}</span>
-        <span>毛利变动 {signed(-delta/original*100)}%</span></div>
+        <span>{delta===0?'毛利额不变':(delta>0?'毛利额下降约 ':'毛利额增加约 ')+format(Math.abs(marginChange))+'%'}</span></div>
       <div className="bx-row bx-spread bx-rule">
         <span>{format(d.liters!)} 升 × {((d.deltaFen ?? 0)/100).toFixed(2)} 元 / 升</span><b>成本 {signed(delta)} 元</b>
       </div>
@@ -168,6 +169,7 @@ export default function Pricing(props:FlowProps<PricingView>) {
         <span className="bx-pill muted">客户发送未执行</span>
       </div>
       <div className="bx-caption">原任务操作会被拒绝（409）；原结果不再投递。</div>
+      <div className="bx-caption">规则、状态机和本机持久化已实现；业务数据、时钟与撤权触发为模拟。</div>
       <button className="btn primary" disabled={busy} onClick={()=>void send({op:'sample',mode:'base'})}><RotateCcw/>新建演练</button>
     </div> : <>
       <div className="bx-row bx-spread bx-sim">
