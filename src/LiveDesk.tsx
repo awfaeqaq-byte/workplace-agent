@@ -23,7 +23,8 @@ function Review({state,busy,offline,submit,initial}:WorkspaceTask&{initial?:stri
     window.addEventListener('hashchange',update)
     return ()=>window.removeEventListener('hashchange',update)
   },[])
-  const allowed=!offline&&!busy&&state?.state==='idle'&&!state.running&&state.owner==='agent'
+  const fileOnly=state?.state==='idle'&&'fileOnly' in state&&state.fileOnly===true
+  const allowed=!offline&&!busy&&!fileOnly&&state?.state==='idle'&&!state.running&&state.owner==='agent'
   const steps=state?.steps??[]
   const current=steps.slice(Math.max(0,steps.findLastIndex(s=>s.title==='开始只读调查')))
   const latest=current.findLast(s=>['网页摘要','原文摘录','已读取网页','任务未完成','请补充信息','已停止本轮任务'].includes(s.title))
@@ -43,6 +44,7 @@ function Review({state,busy,offline,submit,initial}:WorkspaceTask&{initial?:stri
   }
   const info=offline?'正在连接工作区…':state?.state==='closed'?'工作区已销毁，可重新启动':
     state?.state==='error'?'请先重启工作区':state?.owner==='human'?'交还管家后可继续':
+    fileOnly?'浏览器暂不可用':
     state?.running?'正在核阅网页…':!state||state.state==='starting'?'等待工作区就绪':'开始核阅'
   return <div className="live-stack">
     <form className="panel live-form" onSubmit={run} noValidate>
@@ -62,7 +64,8 @@ function Review({state,busy,offline,submit,initial}:WorkspaceTask&{initial?:stri
           <textarea id="desk-goal" rows={3} value={goal} maxLength={1100} required
             onChange={e=>{setGoal(e.target.value);setError('')}}/>
         </div>
-        <p className="hint">点击开始后，管家会在临时浏览器打开网页并提取正文。可随时接管或停止。</p>
+        <p className="hint">{fileOnly?'文件和终端仍可用。请先核对现场，再关闭临时桌面并重新启动工作区。':
+          '点击开始后，管家会在临时浏览器打开网页并提取正文。可随时接管或停止。'}</p>
         {error&&<div className="live-error" role="alert"><AlertCircle size={16}/>{error}</div>}
         <button type="submit" className="btn primary" disabled={!allowed}>
           {state?.running||busy?<LoaderCircle className="spin" size={16}/>:<BookOpenCheck size={16}/>}{info}

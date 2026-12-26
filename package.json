@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node server/main.ts",
     "codex": "node scripts/codex-chat.mjs",
+    "codex:preview": "node scripts/codex-chat.mjs --preview",
     "meetings": "node scripts/codex-chat.mjs --meetings",
     "meetings:install": "node scripts/meeting-setup.mjs install",
     "meetings:check": "node scripts/meeting-setup.mjs check",

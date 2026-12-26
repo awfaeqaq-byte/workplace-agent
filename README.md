@@ -32,6 +32,12 @@ npm run workbench
 
 **试跑不需要模型、企业密钥或注册云服务。** 如需彻底关闭本地模型，在上述启动命令前设置 `NEXUS_DISABLE_LOCAL_MODEL=1` 和 `NEXUS_LIVE_MODEL=0`。普通聊天和自由生成程序需要额外的引擎。若无可用模型，可从主页直接进入工作区、主动调查或执行中心，操作规则计算、复算、会议和协作。
 
+### 在另一份工作区试用更新
+
+原窗口还有任务在跑时，可用 `npm run codex:preview` 打开新版。页面会标明「独立预览」。默认端口是 4332，数据保存在 `.local/codex-preview-4332-profile`。预览不会复制 4322 的会话、文件和企业连接。两边可使用同一台电脑上的 Codex CLI，分别配对，模型请求都会使用该账号额度。使用预览会议入口可运行 `npm run codex:preview -- --meetings`。仅打开页面不会入会或开麦。
+
+运行 `npm run codex:preview -- --status` 检查版本、数据库和两个后台进程。原 Codex 入口对应 `npm run codex -- --status`。旧进程没有构建记录或源码已变化时会明确提示，原进程继续运行。请在确保当前任务和会话可以中断后，按 Ctrl+C 关闭相应启动窗口，再重开同一入口。
+
 ### 用本机登录的 Codex 试用
 
 在已登录 Codex CLI 的 Mac 上运行 `npm run codex`。启动器会在 4322 端口启动独立工作区，自动为浏览器配对并打开对话页。数据保存在 `.local/codex-profile`。保留启动终端，按 Ctrl+C 停止。换浏览器或重启后重新运行这条命令即可。普通工作台和团队模式不共用这次授权。

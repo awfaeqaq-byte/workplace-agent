@@ -4,12 +4,12 @@ import {
 } from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import type {ChatView,Engine,Source,Turn} from '../shared/chat.ts'
-import type {WorkspaceState} from '../shared/workspace.ts'
+import type {ComputerState} from '../shared/computer.ts'
 import {webTask,type WebTask} from '../shared/web-intent.ts'
 import {Overlay,Confirm} from './ui.tsx'
 import {mark,type Live} from './ChatTurn.tsx'
 import {ChatHistory} from './ChatHistory.tsx'
-import {ChatComposer} from './ChatComposer.tsx'
+import {ChatComposer,pairingPrompt} from './ChatComposer.tsx'
 import {call,ChatIssue,converse,isEngine,readChat} from './chat-client.ts'
 import {draftIssue,keepDraft,readDraft,watchInput,type ChatMode} from './chat-draft.ts'
 import {workspaceOwner} from './workspace-intent.ts'
@@ -41,7 +41,7 @@ const headings={
 function EngineStatus({engine,sending,browsing}:{engine:Engine;sending:boolean;browsing:boolean}){
   const codex=engine.provider==='codex'
   const status=codex?{
-    cold:'按需连接',starting:'正在连接',error:'暂不可用',missing:'未配置',
+    cold:'按需连接',starting:'正在连接',error:'暂不可用',missing:pairingPrompt(engine.detail)?'此浏览器未配对':'请检查安装与登录',
     ready:sending?'正在回答':'联网就绪',generating:'正在处理',
   }[engine.state]:{
     cold:'按需加载',starting:'启动中',error:'暂不可用',missing:'未配置',
@@ -112,8 +112,8 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const [mounted,setMounted]=useState(computerLink)
   const [pane,setPane]=useState(()=>computerLink()&&wide())
   // No id is required on first use. Once an id expires we need an explicit restart.
-  const [workspace,setWorkspace]=useState<WorkspaceState|null>()
-  const persistent=workspace?.isolation?.includes('持久文件')
+  const [workspace,setWorkspace]=useState<ComputerState|null>()
+  const persistent=workspace?.persistent||workspace?.isolation?.includes('持久文件')
   const browserOnly=!workspace?.isolation||workspace.isolation.startsWith('本机临时浏览器')
   const desk=useRef<WorkspaceHandle>(null)
   const active=useRef<AbortController|null>(null)
@@ -147,12 +147,19 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   // validates the exact conversation, workspace, page and result receipt.
   const readAgain=!!plan?.current&&!plan.summarize&&!plan.result&&!plan.scroll&&!plan.file&&last?.model==='本机浏览器'
   const web=computer||plan?.intent||plan?.compare||last?.workspace&&(last.refs.length||readAgain)?plan:null
+  // The separate reviewer accepts one address, never a truncated command.
+  // Keep it available if a rejected send already opened computer mode.
+  const reviewAddress=!disabled&&mode==='chat'&&!meeting&&(computer||source==='auto')&&
+    (engine.state==='missing'||!computer&&engine.provider!=='codex')&&!draftIssue(mode,text)?
+      simpleReviewAddress(text):undefined
+  const browserNeeded=!!web||!!reviewAddress||computer&&!!workspace?.fileOnly&&!!webTask(text.trim(),last)?.intent
   const blocked=plan?.compare&&!last?.workspace?'请先从同一批搜索结果中打开并读取两条网页。':
-    (computer||!!web)&&(workspace===null?'工作区不可用，请先重新启动。':
-    workspace?.state==='closed'?'工作区已销毁，请先重新启动。':
-    workspace?.state==='error'?'工作区不可用，请查看工作区状态。':
+    (computer||browserNeeded)&&(workspace===null?'未连接工作区，请在面板点「启动工作区」。':
+    workspace?.state==='closed'?'工作区已关闭，请在面板点「启动工作区」。':
+    workspace?.state==='error'?'工作区连接中断，请先核对现场，再关闭并重新启动。':
     workspace?.owner==='human'?workspace.mine?'你已接管。交还管家后，可继续执行任务。':'其他窗口正在接管，交还管家后可继续。':
-    workspace?.running&&!live?'当前任务仍在进行。':'')
+    workspace?.running&&!live?'当前任务仍在进行。':
+    browserNeeded&&workspace?.fileOnly?'浏览器暂不可用。文件和终端仍可用。请先核对现场，再关闭临时桌面并重新启动。':'')
   const focus=useCallback(()=>{
     requestAnimationFrame(()=>{if(!document.activeElement?.closest('.ws,dialog,[role=dialog]'))input.current?.focus({preventScroll:true})})
   },[])
@@ -166,7 +173,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   }
   function revealWorkspace(){
     if(!computer)toggleComputer(true)
-    if(web)desk.current?.showWeb()
+    if(browserNeeded)desk.current?.showWeb()
     setPane(true)
   }
   useEffect(()=>{
@@ -263,7 +270,13 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     // Offer a revision-checked read, never a blind replay.
     const expired=e instanceof ChatIssue&&e.expired
     const check=e instanceof ChatIssue?e.uncertain:disconnected(e)
-    setNotice({message:errMsg(e),check,recover:previous})
+    if(previous&&expired&&engine.provider==='codex'&&pairingPrompt(e.message)){
+      // A direct 403 did not start this task. The credential has to be
+      // renewed by the launcher. Never repeat the send on reconnection.
+      setEngine(current=>({...current,state:'missing',detail:e.message}))
+      setNotice(draft.current.text&&draft.current.text!==previous?
+        {message:'本次请求未执行。',recover:previous}:undefined)
+    }else setNotice({message:errMsg(e),check,recover:previous})
     if(expired)reload()
   }
   async function send(q:string){
@@ -404,7 +417,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     </div>
     {!empty&&<ChatHistory turns={view.turns} pending={pending} edits={edits} edit={edit} save={save}
       find={find} closeFind={()=>{setFind(false);findButton.current?.focus()}}
-      webState={workspace} webReady={!team&&engine.provider==='codex'&&engine.state!=='missing'&&mode==='chat'&&(computer||source==='auto')}
+      webState={workspace} webReady={!team&&!workspace?.fileOnly&&engine.provider==='codex'&&engine.state!=='missing'&&mode==='chat'&&(computer||source==='auto')}
       computer={computer} browserOnly={browserOnly} chatting={mode==='chat'}
       fill={fill} useComputer={()=>toggleComputer(true)} disabled={disabled}/>}
     <div className={empty?'nx-welcome':'nx-dock'}><div className="nx-center">
@@ -421,13 +434,16 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
         {!pane&&<button type="button" onClick={revealWorkspace}>查看工作区</button>}
       </div>}
       <ChatComposer text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
-        browserOnly={browserOnly} disabled={disabled} sending={!!live} engine={engine} last={last} blocked={blocked} input={input}
+        browserOnly={browserOnly} fileOnly={workspace?.fileOnly} disabled={disabled} sending={!!live} engine={engine} last={last} blocked={blocked} input={input}
         update={next=>{setText(next);if(!next.trim())setMinutes(undefined);if(notice?.undo)clearUndo()}} setSource={setSource}
         setMode={next=>{setMode(next);focus()}} setMinutes={setMinutes} toggleComputer={toggleComputer}
         retrying={retrying} retry={()=>{setRetrying(true);setRetry(n=>n+1)}} stop={()=>void stop()} submit={submit} fill={fill}
-        reviewWeb={()=>leaveWithDraft({mode:'review',goal:text,stamp})}/>
+        reviewAddress={blocked?undefined:reviewAddress} reviewWeb={()=>leaveWithDraft({mode:'review',goal:text,stamp})}/>
     </div></div>
     {meeting||hasMeetingAccess(text)?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">本次在会议管家处理，不会传给聊天模型或搜索引擎。</span></p>:
+      reviewAddress&&!blocked?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">仅带入网址。点「开始核阅」后，目标网站才会收到访问请求。</span></p>:
+      browserNeeded&&blocked&&!live?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">恢复工作区后请自行确认，管家不会自动重试。</span></p>:
+      web&&engine.state==='missing'&&!live?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">检查连接不会发送消息或访问网站。</span></p>:
       engine.provider==='codex'?<CodexScope computer={computer} mode={mode} source={source} workspace={workspaceLabel} web={web}
         localReceipt={!live&&!pending&&!text.trim()&&mode==='chat'&&(computer||source==='auto')&&!!last?.workspace&&last.model==='本机浏览器'&&last.steps.some(s=>!!s.web)}/>:<p className="nx-foot"><ShieldCheck size={14}/>{computer?
       <span>{workspaceLabel} · 只读访问公网。外部网站会收到访问的网址或搜索词。{persistent?'文件仅在当前身份的工作区保留。':browserOnly?'请勿输入敏感信息。':'收起保留现场，销毁会清除文件。'}</span>:

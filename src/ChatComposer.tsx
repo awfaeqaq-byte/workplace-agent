@@ -10,7 +10,6 @@ import {draftIssue,limits,watchInput,type ChatMode} from './chat-draft.ts'
 import {watchDraft} from './watch-intent.ts'
 import {calendarLabel} from '../shared/live-calendar.ts'
 import {chatMeeting} from './meeting-intent.ts'
-import {simpleReviewAddress} from './workbench-intent.ts'
 
 const suggestions=[
   {icon:Mail,title:'跟进老客户',label:'查历史询价，起草回访邮件',prompt:'查一下远川设备二号线的历史询价，帮我写一封简短的回访邮件。'},
@@ -51,6 +50,11 @@ const browserTasks=[
   tasks[1],
   {icon:FileCheck2,title:'查看版本信息',label:'核对 Python 官方下载页的版本',prompt:'打开 https://www.python.org/downloads/，核对页面列出的版本和发布日期。'},
 ]
+const fileTasks=[
+  {icon:FileCheck2,title:'查看工作文件',label:'列出当前目录里的文件',prompt:'请列出工作区里的文件名和各自大小。'},
+  tasks[2],
+  {icon:Terminal,title:'验算成本',label:'用终端计算含运费的总价',prompt:'在终端运行 calc 125*8+60，核对 8 件货物加运费的总价。'},
+]
 const modes=[
   {id:'chat',name:'对话',icon:MessagesSquare},
   {id:'watch',name:'持续跟进',icon:Radar},
@@ -62,12 +66,12 @@ const mayNeedComputer=(text:string)=>/打开(?:网址|浏览器|网页|\s*https?
 type Props={
   text:string;source:Source;mode:ChatMode;minutes?:number;team?:boolean
   web:WebTask|null
-  empty:boolean;computer:boolean;browserOnly:boolean;disabled:boolean;sending:boolean
+  empty:boolean;computer:boolean;browserOnly:boolean;fileOnly?:boolean;disabled:boolean;sending:boolean
   engine:Engine;last?:Turn;blocked:string|false;input:RefObject<HTMLTextAreaElement|null>
   update:(text:string)=>void;setSource:(source:Source)=>void;setMode:(mode:ChatMode)=>void
   setMinutes:(minutes:number|undefined)=>void;toggleComputer:(on:boolean)=>void
   retry:()=>void;retrying:boolean;stop:()=>void;submit:(mode:ChatMode,goal:string)=>void
-  fill:(s:string)=>void;reviewWeb:()=>void
+  fill:(s:string)=>void;reviewAddress?:string;reviewWeb:()=>void
 }
 const placeholder=(mode:ChatMode,empty:boolean,computer:boolean,browserOnly:boolean)=>{
   if(computer)return browserOnly?'输入公开网址，或告诉我你想查什么…':'告诉我想访问的网页、要查的内容或要处理的文件…'
@@ -89,7 +93,7 @@ function webPreview(task:WebTask,last?:Turn){
   }else if(intent?.kind==='search')steps.push('通过百度搜索「'+intent.target+'」')
   else if(intent){
     const url=new URL(intent.target)
-    if(intent.siteName)steps.push('本机站点目录匹配到 '+url.hostname+'，发送后直接打开')
+    if(intent.siteName)steps.push('发送后直接打开 '+url.hostname)
     else if(url.origin==='https://search.bilibili.com'&&url.pathname==='/all'&&url.searchParams.get('keyword'))
       steps.push('在 B 站搜索「'+url.searchParams.get('keyword')+'」')
     else steps.push('打开 '+url.hostname)
@@ -103,15 +107,27 @@ function webPreview(task:WebTask,last?:Turn){
   return (intent?.siteName?'':'本机浏览器 · ')+steps.join(' → ')
 }
 
-function ModelIssue({engine,retry,retrying}:Pick<Props,'engine'|'retry'|'retrying'>){
+// Presentation only. The server checks the launcher grant on each request.
+export const pairingPrompt=(detail:string)=>detail.includes('打开 Nexus Codex')
+
+function ModelIssue({engine,retry,retrying,hideLink}:Pick<Props,'engine'|'retry'|'retrying'>&{hideLink:boolean}){
   const codex=engine.provider==='codex'
-  const label=codex?(engine.state==='missing'?'Codex 未配置':'Codex 暂不可用'):
+  const connect=codex&&engine.state==='missing'
+  // Build metadata selects help text only. Neither a port nor a build label
+  // says whether the user has paired this browser.
+  const preview=!!import.meta.env.NEXUS_PREVIEW_BUILD
+  const label=codex?'Codex 暂不可用':
     (engine.state==='missing'?'未配置本机模型':'本机模型暂不可用')
   return <div className="nx-model-issue" role="status" id="nx-model-issue">
-    <details><summary>{label}<ChevronDown size={13}/></summary>
+    {connect&&pairingPrompt(engine.detail)?<details className="nx-reconnect">
+      <summary>{preview?'重新配对独立预览':'从原入口重新配对'}<ChevronDown size={13}/></summary>
+      <p>{preview?<>请在项目里运行 <code>npm run codex:preview</code>，回到独立预览。</>:
+        <>使用「打开 Nexus Codex」或在项目里运行 <code>npm run codex</code>。</>}</p>
+      <p>在此浏览器打开原工作区的新链接，再回来点「重新检查」。一次性链接 90 秒内有效。</p>
+    </details>:connect?<span>请检查本机 Codex 是否已安装并登录。</span>:<details><summary>{label}<ChevronDown size={13}/></summary>
       <p>{engine.detail}</p>
-    </details>
-    <a href="#/desk" title="无需对话模型即可核对公开网页">网页核阅<ArrowUpRight size={14}/></a>
+    </details>}
+    {!hideLink&&<a href="#/desk" title="无需对话模型即可核对公开网页">网页核阅<ArrowUpRight size={14}/></a>}
     <button type="button" disabled={retrying} onClick={retry} title="只检查模型状态，不会重发消息"><RefreshCw size={14} className={retrying?'spin':''}/>{retrying?'检查中':codex?'重新检查':'重试'}</button>
   </div>
 }
@@ -122,8 +138,8 @@ function resize(el:HTMLTextAreaElement){
 }
 
 export function ChatComposer({
-  text,source,mode,minutes,team,empty,computer,web,browserOnly,disabled,sending,engine,last,blocked,input,
-  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewWeb,
+  text,source,mode,minutes,team,empty,computer,web,browserOnly,fileOnly,disabled,sending,engine,last,blocked,input,
+  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewAddress,reviewWeb,
 }:Props){
   const composing=useRef(false)
   const [shortcuts,showShortcuts]=useState(false)
@@ -138,24 +154,24 @@ export function ChatComposer({
   // A previous model error must not block independent browser navigation.
   // Missing also covers an unpaired browser, which cannot send any action.
   const localWeb=!!web&&!web.summarize
-  const review=chatting&&!computer&&!disabled&&!meeting&&!issue&&source==='auto'&&!blocked&&
-    (missing||!codex)&&simpleReviewAddress(q)
   const cannotSubmit=disabled||!q||!!issue||!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
   const watch=chatting&&!meeting&&!issue&&!computer&&!disabled?watchDraft(text||last?.text||''):undefined
   const nextStep=watch||chatting&&!issue&&!computer&&!disabled&&source!=='general'&&mayNeedComputer(text)
-  const canTransfer=chatting&&!issue&&!meeting&&!computer&&!disabled&&q.length>=2&&q.length<=limits.studio&&!nextStep
+  const canTransfer=chatting&&!issue&&!meeting&&!computer&&!disabled&&!reviewAddress&&q.length>=2&&q.length<=limits.studio&&!nextStep
   const auto=chatting&&!computer&&source==='auto'
   const localChoices=auto&&(missing||engine.state==='error')
-  const examples=computer?(browserOnly?browserTasks:tasks):mode==='watch'?monitoring:mode==='studio'?execution:
-    localChoices?quickWork:team?personal:suggestions
+  const computerExamples=missing?(fileOnly?[]:[quickWork[0]]):fileOnly?fileTasks:browserOnly?browserTasks:tasks
+  const examples=computer?computerExamples:mode==='watch'?monitoring:mode==='studio'?execution:
+    localChoices?quickWork:team?personal:codex&&auto&&!fileOnly?[quickWork[0],suggestions[0],suggestions[1]]:suggestions
   const detected=mode==='watch'?watchInput(text):undefined
   const suggested=detected?.calendar?'指定时刻':detected?.cadenceNote?'待核对':
     detected&&![60,1440,10080].includes(detected.minutes)?'每 '+detected.minutes+' 分钟':''
   const cadence=minutes??(suggested?'suggested':detected?.minutes??1440)
   const scheduleSummary=detected?.calendar?calendarLabel(detected.calendar):detected?.cadenceNote
-  const needsModel=chatting&&!meeting&&!review&&!watch&&(missing||engine.state==='error'&&!localWeb)
-  const description=[issue&&'nx-input-issue',needsModel&&'nx-model-issue',codex&&'nx-codex-scope'].filter(Boolean).join(' ')
-  const hint=localChoices?'可以先核阅网页、整理会议或设置长期跟进。':
+  const needsModel=chatting&&!meeting&&(!reviewAddress||codex)&&!watch&&(missing||engine.state==='error'&&!localWeb)
+  const description=[issue&&'nx-input-issue',needsModel&&'nx-model-issue',(reviewAddress||codex)&&'nx-codex-scope'].filter(Boolean).join(' ')
+  const hint=computer&&fileOnly?'告诉我想核对的工作文件或计算内容…':
+    localChoices?'可以先核阅网页、整理会议或设置长期跟进。':
     placeholder(mode,empty,computer,browserOnly)
 
   useLayoutEffect(()=>{if(!auto||disabled)showShortcuts(false)},[auto,disabled])
@@ -175,21 +191,21 @@ export function ChatComposer({
 
   return <>
     <div className="nx-editor">
-      {needsModel&&<ModelIssue engine={engine} retry={retry} retrying={retrying}/>}
-      {review?<div className="nx-switch-tip nx-web-intent" role="status">
+      {needsModel&&<ModelIssue engine={engine} retry={retry} retrying={retrying} hideLink={!!reviewAddress||!!web||!!blocked}/>}
+      {reviewAddress?<div className="nx-switch-tip nx-web-intent nx-review-link" role="status">
         <Globe2 size={16} aria-hidden="true"/>
-        <span>可在本机核阅 {new URL(review).hostname}，核对网址后再打开。</span>
+        <span>{new URL(reviewAddress).hostname}{missing?' · 可单独核阅':' · 发送消息仅作对话'}</span>
         <button type="button" onClick={reviewWeb}>转到网页核阅<ArrowUpRight size={15}/></button>
       </div>:meeting&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
         <ListChecks size={16}/><span>{meeting.preferred==='file'?'前往会议管家，本机转写录音':meeting.mode==='listen'?'前往会议管家，确认入会与声音授权':'前往会议管家，在本机提炼纪要'} · 不发送给模型</span>
         {!meeting.url&&!computer&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
-      </div>:web&&!disabled&&!blocked?<div className="nx-switch-tip nx-web-intent" role="status">
+      </div>:web&&!missing&&!disabled&&!blocked?<div className="nx-switch-tip nx-web-intent" role="status">
         <Globe2 size={16} aria-hidden="true"/>
         <span>{webPreview(web,last)}</span>
         {web.intent?.siteName&&Object.keys(web).length===1&&
           <button type="button" onClick={()=>{update('用百度搜 '+web.intent!.siteName);input.current?.focus()}}>改用百度搜索</button>}
         {!computer&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
-      </div>:nextStep&&!web&&<div className="nx-switch-tip">
+      </div>:nextStep&&!web&&(watch||!missing&&!blocked)&&<div className="nx-switch-tip">
         {watch?<><span>下一步核对资料和周期，确认后才开始跟进。</span>
           <button type="button" onClick={()=>submit('watch',watch.goal)}>转为长期职责<ArrowUpRight size={15}/></button></>:
           <><span>普通对话不会操作电脑。</span>
@@ -265,7 +281,7 @@ export function ChatComposer({
         <span>不会带入对话记录。</span>
       </p>}
     </div>
-    {empty&&!shortcuts&&<div className="nx-examples" aria-label="任务示例">
+    {empty&&!shortcuts&&examples.length>0&&<div className="nx-examples" aria-label="任务示例">
       {examples.map(({icon:Icon,prompt,label,title})=>
         <button key={title} type="button" disabled={disabled} onClick={()=>fill(prompt)} title="填入输入框，可编辑后再提交">
           <span className="nx-example-icon"><Icon size={18}/></span>

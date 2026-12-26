@@ -194,10 +194,17 @@
 .nx-alert[role=status],.nx-switch-tip{background:var(--nx-pale);color:var(--text)}
 .nx-alert span,.nx-model-issue details,.nx-switch-tip span{flex:1;min-width:96px}
 .nx-alert button,.nx-model-issue button,.nx-model-issue a,.nx-switch-tip button{min-height:30px;white-space:nowrap;font-weight:570}
+.nx-model-issue>span{flex:1 1 170px}
+.nx-model-issue .nx-reconnect{flex-basis:128px}
+.nx-model-issue .nx-reconnect[open]{flex-basis:100%}
+.nx-reconnect code{font-size:.95em}
 .nx-model-issue summary{min-height:28px;font-weight:560}
 .nx-model-issue p{margin:4px 0;line-height:1.6}
 .nx-switch-tip button{color:var(--nx-primary)}
 .nx-web-intent span{overflow-wrap:anywhere}
+.nx-web-intent>svg{flex:none}
+.nx-chat .nx-review-link button{border:1px solid #bddacf;background:var(--paper);padding-inline:10px;border-radius:8px}
+.nx-chat .nx-review-link button:hover{background:#f7fffa;text-decoration:none}
 .nx-preview{max-height:38vh;overflow:auto;border:1px solid var(--rule);background:#f7faf8;border-radius:12px;line-height:1.9;padding:15px 18px;white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0 20px}
 @keyframes nx-breathe{0%,100%{opacity:.42}50%{opacity:1}}
 
@@ -226,6 +233,9 @@
   .nx-examples small{font-size:12px}
 }
 @container(max-width:680px){
+  .nx-web-intent{flex-wrap:wrap}
+  .nx-web-intent>span{flex:1 1 calc(100% - 36px)}
+  .nx-web-intent>button:first-of-type{margin-left:25px}
   .nx-toolbar{gap:8px}
   .nx-chat .nx-toolbar .nx-cloud{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 8px;line-height:1.45}
   .nx-cloud>i{grid-row:1 / 3}
@@ -298,6 +308,7 @@
   .nx-hello h1{font-size:19px}
   .nx-hello img{width:28px;height:28px}
   .nx-engine b{display:none}
+  .nx-engine.missing:not(.nx-cloud) b{display:block}
   .nx-modes{gap:1px}
   .nx-modes button{font-size:12px;padding-inline:6px;gap:4px}
   .nx-mode,.nx-chat-source,.nx-context{font-size:12px;gap:4px}

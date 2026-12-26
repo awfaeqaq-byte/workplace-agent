@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { Suspense, lazy, useEffect, useLayoutEffect, useState, useRef, useCallback, type ComponentType } from 'react'
 import { PanelLeftClose, PanelLeftOpen, Search, ChevronDown, House, Workflow, Users, PlugZap, Inbox, ArrowLeftRight, BookOpenText, Boxes, BriefcaseBusiness, Building2, ChevronRight, ClipboardCheck, Cpu, FileCheck2, LineChart, Menu, MessagesSquare, PanelsTopLeft, Radar, RotateCcw, Settings2, ShieldCheck, Truck, Video, X, type LucideIcon } from 'lucide-react'
 import type {TeamIdentity} from '../shared/team.ts'
+const previewBuild=import.meta.env.NEXUS_PREVIEW_BUILD as string|undefined
 const Today=lazy(async()=>({default:(await import('./Today.tsx')).Today}))
 const Studio=lazy(async()=>({default:(await import('./Studio.tsx')).Studio}))
 const Team=lazy(async()=>({default:(await import('./Team.tsx')).Team}))
@@ -378,7 +379,7 @@ function App(){
   const real=Object.hasOwn(personal,page)
   const {title,desk}=real?personal[page]:chatting?assistant:pages[page]
   const chatHref=session?.team||canChat(session?.actor)?assistant.href:undefined
-  useEffect(()=>{document.title=title+' · Nexus 企业 AI 管家'},[title])
+  useEffect(()=>{document.title=title+' · Nexus 企业 AI 管家'+(previewBuild?' · 独立预览':'')},[title])
   const active=packet?.name===page && packet.owner===sessionKey(session)?packet:null
   useEffect(()=>{
     if(page==='sales' && (active?.data?.waitingWorker||active?.data?.playing)){
@@ -428,7 +429,7 @@ function App(){
         <div className="top-tools">
           {session&&<button className="icon mobile small-find" onClick={find} aria-label="搜索功能与近期事项"><Search size={19}/></button>}
           <span className={'health'+(online&&session?.workers?'':' off')} title="服务状态"><i/>{!online?'连接中':session?.workers?'后台在线':'后台启动中'}</span>
-          {real||chatting?<span className="demo-tag">{session?.team?'团队服务':chatting?'管家工作区':'本机运行'}</span>:<button className="demo-tag" title="打开演示指南" onClick={()=>setGuide(true)}>本地演示</button>}
+          {real||chatting?<span className="demo-tag" title={previewBuild?'预览版本 '+previewBuild+' · 与原工作区的数据分开':undefined}>{session?.team?'团队服务':previewBuild?'独立预览':chatting?'管家工作区':'本机运行'}</span>:<button className="demo-tag" title="打开演示指南" onClick={()=>setGuide(true)}>本地演示</button>}
           {session?.team?<a className="demo-tag" href="#/team">{people[actor][1]}</a>:<Identity actor={actor} change={change}/>}
         </div>
       </header>

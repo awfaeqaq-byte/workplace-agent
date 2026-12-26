@@ -29,6 +29,7 @@ const tasks=[
     'codex-research-audit','codex-research-crm-browser','codex-research-policy-pages','codex-research-bid','companion-browser','companion-duty-browser','team-browser',
     'live-work-source-browser','studio-start','live-calendar-browser','meeting-followup-browser',
     'studio-references','studio-followup','live-discovery-quotes-browser','meeting-minutes-corrections',
+    ...(process.platform==='win32'?[]:['codex-preview','chat-web-entry']),
     'meeting-room-browser','meeting-triage-browser','meeting-minutes-browser','meeting-minutes-migration','meeting-minutes-followup','meeting-recovery-browser','meeting-guests-browser','meeting-leave-browser','team-handoff-browser','live-policy-browser',
     'computer-form','computer-report','computer-workspace','bridge-web','service-http','service-check'
   ].map(id=>[id,['test/'+id+'.mjs']])

@@ -64,7 +64,11 @@ try{
   })
   await new Promise<void>(ok=>guard.close(()=>ok()))
   await app.listen({host:'127.0.0.1',port})
-  await writeFile(runfile,JSON.stringify({pid:process.pid,port,secret,instance,owner}),{mode:0o600})
+  const buildId=process.env.NEXUS_BUILD_ID
+  // A local launcher can tell which sources its running process was built from.
+  // This marker is informational only and is never a session or shutdown key.
+  const build=buildId&&/^[a-f0-9]{64}$/.test(buildId)?buildId:undefined
+  await writeFile(runfile,JSON.stringify({pid:process.pid,port,secret,instance,owner,build}),{mode:0o600})
   console.log(`Nexus 企业 AI 管家  ·  http://127.0.0.1:${port}  ·  主动调查与演示工作台`)
 }catch(e){
   console.error(e)
