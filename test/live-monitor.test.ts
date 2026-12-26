@@ -109,3 +109,17 @@ test('规则 · 序列化后的离线规则复算 JSON、文本和 CSV，单位�
   assert.match(runRules('单价：92美元',program).warnings.join(''),/单位/)
   assert.deepEqual(runRules('停运。',program).matched,['停运'])
 })
+
+test('分组 · 机台、设备号与产线别名不能把不同设备用作历史读数',()=>{
+  for(const key of ['机台','机台编号','机台号','设备号','设备名称','设备型号','机器编号','机器','设备ID','machine_id','Machine ID','deviceId','生产线']){
+    const input=key+',良品率,停机分钟\n刀座5,99%,3\n刀座6,99%,2\n刀座7,99%,4\n钢管9,92%,65'
+    const {data}=check(input,'检查产线')
+    assert.equal(data.groupBy,key)
+    assert.equal(data.metrics.length,8)
+    assert.ok(data.metrics.every(m=>m.n===0&&!m.previous))
+  }
+  const result=measure('生产线,机台,良品率\n一,甲,99%\n二,甲,95%\n一,甲,98%')
+  assert.equal(result.groupBy,'生产线 / 机台')
+  assert.deepEqual(result.metrics.map(m=>m.n),[1,0])
+  assert.ok(!measure('设备数量,停机分钟\n3台,10\n4台,12').groupBy)
+})

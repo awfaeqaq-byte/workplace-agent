@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {measure,runRules} from '../../shared/monitor.mjs'
+import {comparablePrice} from './discovery-quotes.ts'
 import type {LiveJob,LiveRun,AlertCycle} from '../../shared/live.ts'
 
 type Calc=ReturnType<typeof runRules>
@@ -59,7 +60,7 @@ export function linkEvidence(report:LiveRun,run:Calc){
     for(const m of run.metrics){
       if(!m.unit||!m.label.endsWith(' · '+m.field)||used.has(m.label))continue
       const ext=outside.metrics.find(v=>v.groupBy===m.groupBy&&v.label===m.label&&v.field===m.field&&v.unit===m.unit)
-      if(!ext)continue
+      if(!ext||!comparablePrice(report,i+1,m,ext.value))continue
       used.add(m.label)
       const diff=display(ext.value-m.value)
       const delta=diff===0?'与内部值相同':'比内部值'+(diff<0?'低 ':'高 ')+Math.abs(diff)+(m.unit==='%'?' 个百分点':m.unit)

@@ -29,6 +29,14 @@
 .nx-find-values b,.nx-find-math b {color:#00685b;font-size:16px;font-weight:680}
 .nx-find-values [data-state=adverse] b {color:#ab451c}
 .nx-find-cost {padding:12px 14px;background:#f1f7f5;border-radius:10px;display:grid;gap:6px}
+.nx-find-quotes {display:grid;gap:6px;margin:2px 0;font-size:13px;color:#405b55}
+.nx-find-quotes [data-state] {display:grid;gap:4px;padding:9px 10px;border-radius:8px;background:#fff}
+.nx-find-quotes [data-state]>div {display:flex;align-items:center;gap:5px 8px;flex-wrap:wrap}
+.nx-find-quotes [data-state] strong {font-size:14px;color:#263f3a;font-variant-numeric:tabular-nums}
+.nx-find-quotes [data-state] span {font-size:12px;color:#516b65;margin-left:auto}
+.nx-find-quotes [data-state] b {font-size:12px;color:#884211;background:#fff1de;padding:1px 6px;border-radius:5px}
+.nx-find-quotes [data-state=used] b,.nx-find-quotes [data-state=alternative] b {color:#03665a;background:#e1f3ec}
+.nx-find-quotes details [data-state] {margin-top:6px}
 .nx-find-math {column-gap:18px}
 .nx-find-math span {display:grid;color:#46625b;font-size:12px}
 .nx-find .nx-find-missing {font-size:13px;color:#8a4519}

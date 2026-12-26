@@ -8,6 +8,14 @@ export type DiscoverySignal={
   basis:'rows'|'runs'; trend?:boolean
 }
 
+// These are record ordinals within a source, not CSV line numbers. Store the
+// decision, never arbitrary remarks or supplier contact details.
+export type QuoteCheck={
+  source:number; record?:number; value?:number; currency?:'元'|'美元'
+  state:'used'|'alternative'|'excluded'|'unresolved'
+  detail:string
+}
+
 export type Economics={
   group:string; currency:'元'|'美元'
   mode:'partial'|'optimistic'|'estimate'
@@ -15,6 +23,7 @@ export type Economics={
   netInvestment?:number; monthlySavings?:number; paybackMonths?:number
   annualDifference?:number; breakEvenPrice?:number
   rejectedQuotes?:string[]; quoteIssue?:string
+  quoteChecks?:QuoteCheck[]
 }
 
 export type Discovery={

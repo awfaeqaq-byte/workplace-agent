@@ -1,5 +1,5 @@
 import {ChevronDown, ScanLine} from 'lucide-react'
-import type {Discovery} from '../shared/discovery.ts'
+import type {Discovery,QuoteCheck} from '../shared/discovery.ts'
 import {CrmPanel} from './ResearchCrm.tsx'
 import {DiscoveryScenario} from './DiscoveryScenario.tsx'
 import {asEstimate} from './discovery-scenario.ts'
@@ -7,6 +7,24 @@ import './discovery.css'
 
 const number=(v:number)=>v.toLocaleString('zh-CN',{maximumFractionDigits:2})
 const tag={urgent:'优先核查',review:'建议复核',quiet:'继续观察'}
+const quoteLabel={used:'试算依据',alternative:'仅作对照',unresolved:'待核对',excluded:'未采用'}
+
+function QuoteEvidence({checks}:{checks:QuoteCheck[]}){
+  const item=(q:QuoteCheck,i:number)=><div key={i} data-state={q.state}>
+    <div>
+      <b>{quoteLabel[q.state]}</b>
+      {q.value!=null&&<strong>{number(q.value)}{q.currency}</strong>}
+      <span>资料 [{q.source}]{q.record?' · 第 '+q.record+' 条':''}</span>
+    </div>
+    <p>{q.detail}</p>
+  </div>
+  return <section className="nx-find-quotes" aria-label="报价核对">
+    {checks.slice(0,2).map(item)}
+    {checks.length>2&&<details><summary>另有 {checks.length-2} 项核对记录 <ChevronDown size={14}/></summary>
+      {checks.slice(2).map(item)}
+    </details>}
+  </section>
+}
 
 export function DiscoveryPanel({data,hideSummary=false}:{data:Discovery;hideSummary?:boolean}){
   const econ=data.economics
@@ -25,7 +43,8 @@ export function DiscoveryPanel({data,hideSummary=false}:{data:Discovery;hideSumm
       </div>)}
     </div>}
     {econ&&<div className="nx-find-cost">
-      <strong>{econ.group&&econ.group+' · '}换新试算{source&&' · 原报告'}</strong>
+      <strong>{econ.group&&econ.group+' · '}换新试算{econ.quoteIssue?' · 暂停计算':source&&' · 原报告'}</strong>
+      {!!econ.quoteChecks?.length&&<QuoteEvidence checks={econ.quoteChecks}/>}
       {!!(econ.netInvestment!=null||econ.monthlySavings!=null)&&<div className="nx-find-math">
         {econ.netInvestment!=null&&<span>净投入 <b>{amount(econ.netInvestment)}</b></span>}
         {econ.monthlySavings!=null&&<span>月净节省 <b>{amount(econ.monthlySavings)}</b></span>}

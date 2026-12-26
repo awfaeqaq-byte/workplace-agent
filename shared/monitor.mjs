@@ -70,8 +70,13 @@ function compose(cols,rows,warnings){
   return formulas
 }
 
-export function measure(input) {
-  const none={fields:[],metrics:[],groupBy:'',warnings:[],rows:0,kind:'text'}
+// Preserve the original row for metadata (for example quote expiry). Keep the
+// group definition identical to the offline calculator. Do not copy raw cells
+// into measure() results, saved programs or warnings.
+const groupName=/^(?:(?:设备|机器|机台|机械臂|机组|资产|产线|生产线)(?:编号|号|ID|编码|名称|型号)?|型号|产品|品名|仓库|仓库编号|车间|班组|客户|名称|地区|名称编号|部门|类别|项目|分组|(?:machine|device|equipment|asset|line)(?:[ _-]?(?:id|name|no|number|code|model))?|group|name|region|category|product|warehouse)$/i
+export function readTable(input) {
+  const none={cols:[],rows:[],groupCols:[],groupBy:'',warnings:[],structured:false}
+  let structured=true
   let raw=input.trim().replace(/^\uFEFF/,'')
   if(!raw)return none
   if(raw.length>30000)throw Error('一次最多读取三万字符。')
@@ -81,7 +86,8 @@ export function measure(input) {
       let data=JSON.parse(raw)
       if(!Array.isArray(data)&&data&&typeof data==='object')data=Object.values(data).find(Array.isArray)??[data]
       if(Array.isArray(data)&&data.every(x=>x&&typeof x==='object'&&!Array.isArray(x))){
-        cols=[...new Set(data.flatMap(x=>Object.keys(x)))].slice(0,60)
+        cols=[...new Set(data.flatMap(x=>Object.keys(x)))]
+        if(cols.length>60)return {...none,warnings:['表头需唯一且非空，最多 60 列。已停止计算。']}
         rows=data.map(x=>cols.map(c=>Object.hasOwn(x,c)?String(x[c]??'').trim():''))
       }
     }catch{/* An excerpt from a JSON feed can be truncated. Treat it as text. */}
@@ -122,14 +128,20 @@ export function measure(input) {
     // identifiers such as A01: 12 usable for actual measurements.
     const readings=pairs.filter(([match])=>!/(?:^|[^a-z\d]|\d{4}-\d\d-\d\dT)(?:[01]?\d|2[0-3])\s*[:：]\s*[0-5]\d\s*$/i.test(match))
     if(!readings.length)return none
+    structured=false
     cols=readings.map(x=>x[1].trim());rows=[readings.map(x=>x[2].trim())]
   }
   if(cols.length>60||cols.some(x=>!x||x.length>60)||new Set(cols).size!==cols.length)
     return {...none,warnings:['表头需唯一且非空，最多 60 列。已停止计算。']}
-  const warnings=[],metrics=[],fields=[]
-  const formulas=compose(cols,rows,warnings)
-  const groupCols=cols.flatMap((c,i)=>/^(设备|产线|型号|产品|品名|仓库|仓库编号|车间|班组|设备编号|产线编号|客户|名称|地区|名称编号|部门|类别|项目|分组|machine|device|group|name|region|category|product|warehouse|line)$/i.test(c)?[i]:[])
+  const groupCols=cols.flatMap((c,i)=>groupName.test(c)?[i]:[])
   const groupBy=groupCols.map(i=>cols[i]).join(' / ')
+  return {cols,rows,groupCols,groupBy,warnings:[],structured}
+}
+export function measure(input) {
+  const {cols,rows,groupCols,groupBy,warnings}=readTable(input)
+  if(!rows.length)return {fields:[],metrics:[],groupBy,warnings,rows:0,kind:'text'}
+  const metrics=[],fields=[]
+  const formulas=compose(cols,rows,warnings)
   const groups=new Map()
   for(const r of rows){
     const keys=groupCols.map(i=>r[i])

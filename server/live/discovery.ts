@@ -1,7 +1,6 @@
 import {createHash} from 'node:crypto'
 import {measure} from '../../shared/monitor.mjs'
-import {checkSpecs} from './research-spec.ts'
-import {validity} from './research-review.ts'
+import {equipmentPrice,nonCurrentPrice,reviewPrices} from './discovery-quotes.ts'
 import type {LiveJob,LiveRun,LiveEvidence} from '../../shared/live.ts'
 import type {Discovery,DiscoverySignal as Signal,Economics} from '../../shared/discovery.ts'
 
@@ -143,14 +142,14 @@ function charge(field:string):Charge|undefined{
   const label=field.split(included,1)[0]
   if(hourly.test(label)||/每分钟|[/／]分钟/.test(label))return
   const replacement=/新机|新设备|新机械臂|新购|换新后|更换后|替换后/.test(label)
+  if(nonCurrentPrice(field))return
+  if(equipmentPrice(label))return 'price'
   if(/账面|折旧/.test(label))return
   if(/旧机残值|旧设备剩余价值|回收价|残值|转售价|处置收入/.test(label)&&!replacement)return 'resale'
   if(/切换|实施|安装|调试|改造|搬迁|换机/.test(label)&&!/月|年/.test(label)){
     if(/损失|停产|停机/.test(label))return 'switch'
     if(/费|成本|投入/.test(label))return 'setup'
   }
-  if(/报价|价格|采购价|购置价|购置费|采购成本|新机价|新设备价/.test(label)&&
-    (replacement||/设备|机械臂|购置/.test(label))&&!/原价|旧机|历史/.test(label))return 'price'
   if(!/月|年/.test(label)||/节省|减少|可避免|减免/.test(label))return
   if(/停机损失|停产损失|停工损失|宕机损失/.test(label))return replacement?'newLoss':'loss'
   if(/维保|保养|维修|维护/.test(label)&&/费|成本|支出/.test(label))return replacement?'newCare':'care'
@@ -200,41 +199,16 @@ function includedCosts(costs:Map<Charge,Amount>,warnings:string[]){
   }
 }
 
-const quoted=/报价|购置价|采购价|新机价|设备价格|quotation|quoted price/i
-const withdrawn=/撤销|撤回|作废|更正|纠正|勘误|失效|无效|取消|已过期|不再有效|废止|withdrawn|cancelled|expired|retracted/i
-function withdrawal(docs:LiveEvidence[],quote:Amount,group:string){
-  const source=docs[quote.source-1]
-  for(const [i,d] of docs.entries()){
-    if(!d.url||d.title.includes('检索摘要'))continue
-    const own=d===source
-    const related=own||d.parent===source.url||source.parent===d.url||
-      !!source.url&&d.url.split('/')[2]===source.url.split('/')[2]
-    for(const raw of [d.title,...d.excerpt.split(/[\n。！？；!?]+/)]){
-      const text=raw.replace(/(?:尚未|没有|无需|未|不曾|不予|并非|不)(?:撤销|撤回|作废|更正|失效|取消|过期)/g,'')
-      if(!withdrawn.test(text)||/是否|可能|如需|若有|如何/.test(text))continue
-      const mentionsPrice=quoted.test(text)
-      if(!mentionsPrice&&!(own&&quoted.test(d.title)))continue
-      const sameGroup=group&&group.split(' / ').every(n=>text.includes(n))
-      const amounts=[...text.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(万元|美元|元)/g)]
-      const samePrice=amounts.some(([,number,unit])=>
-        (unit==='美元'?'美元':'元')===quote.currency&&Number(number.replaceAll(',',''))*(unit==='万元'?10000:1)===quote.value)
-      if(amounts.length&&!samePrice&&!/更正|勘误|纠正|改为/.test(text))continue
-      const generic=/^(?:(?:通知|公告)[：: ]*)?(?:此前|原先|所有|全部|原|该|本|此|旧|设备|新机|更正|撤销|取消|作废|关于)*(?:报价|购置价|采购价|设备价格)/.test(text.trim())
-      if(own&&raw===d.title||sameGroup||!group&&samePrice||related&&generic)
-        return '['+(i+1)+'] 含报价更正、撤销或失效信息。请先核实最新有效报价，暂停采用原价。'
-    }
-  }
-}
-
-function economics(group:string,rows:Reading[],docs:LiveEvidence[],equipment:boolean,prior?:Economics,research?:LiveRun['research']):Economics|undefined{
+function economics(group:string,rows:Reading[],report:LiveRun,equipment:boolean,prior?:Economics):Economics|undefined{
   const costs=new Map<Charge,Amount>()
   const warnings:string[]=[]
   const duplicate=new Set<Charge>()
+  let costConflict=false
   for(const m of rows){
     const role=charge(m.field)
-    if(!role)continue
+    if(!role||role==='price')continue
     const v=amount(m,1)
-    if(!v){warnings.push(m.field+' 的币种、周期或金额待确认。');continue}
+    if(!v){costConflict=true;warnings.push(m.field+' 的币种、周期或金额待确认。');continue}
     if(costs.has(role))duplicate.add(role)
     costs.set(role,v)
   }
@@ -256,64 +230,17 @@ function economics(group:string,rows:Reading[],docs:LiveEvidence[],equipment:boo
     if(hours*rate.value>Number.MAX_SAFE_INTEGER)continue
     costs.set(role,{...rate,value:hours*rate.value,label:rate.label+' × [1] '+duration.field+'折合 '+fmt(hours)+' 小时'})
   }
-  // Only a matching labelled group can supply a missing outside quote. Never
-  // join on a bare price, a search summary or a similar-looking product name.
-  let alternative:Amount|undefined
-  const groupBy=rows[0]?.groupBy
-  const rejected=new Set(prior?.rejectedQuotes??[])
-  let quoteIssue:string|undefined
-  const applicable=(v:Amount)=>{
-    const id=hash([groupBy,group,docs[v.source-1].url,v.currency,v.value])
-    const objection=withdrawal(docs,v,group)
-    if(objection)rejected.add(id)
-    if(!rejected.has(id))return true
-    quoteIssue=objection||'此前报价已更正或撤销，原价重新出现不能证明其有效。请补充新报价。'
-    return false
-  }
-  const inside=costs.get('price')
-  if(inside&&!applicable(inside))costs.delete('price')
-  if(group&&groupBy&&!duplicate.has('price')&&(equipment||costs.has('resale')||costs.has('price'))){
-    const quotes:Amount[]=[]
-    for(const [i,d] of docs.entries()){
-      if(!i||!d.url||d.title.includes('检索摘要'))continue
-      // An exploratory hit must pass the separate scope, date, counterevidence
-      // and ambiguity checks. Never let the generic table parser bypass them.
-      if(research?.sources.some(s=>s.source===i+1))continue
-      const matches=read(d.excerpt).filter(m=>m.groupBy===groupBy&&m.group===group)
-      for(const m of matches){
-        if(charge(m.field)!=='price')continue
-        const issue=checkSpecs(rows,matches,docs[0].excerpt)
-        if(issue){warnings.push('['+(i+1)+'] '+issue);continue}
-        const time=/有效期|有效至|截止|报价日|报价时间|发布日期|更新于/.test(d.excerpt)
-        if(time&&!validity(d.excerpt,d.at)){
-          warnings.push('['+(i+1)+'] 报价日期已过或时间范围不明确，暂不采用。')
-          continue
-        }
-        const v=amount(m,i+1)
-        if(v&&applicable(v)){
-          if(!time)warnings.push('['+(i+1)+'] 指定表格未标明有效期，仅按输入数据试算，使用前请核价。')
-          quotes.push(v)
-        }
-      }
-    }
-    const validated=research?.pricing
-    if(validated&&validated.group===group&&validated.groupBy===groupBy&&docs[validated.source-1]?.url){
-      const {source,value,currency}=validated
-      const quote={source,value,currency,field:'公开新机报价',label:'['+source+'] '+validated.model+' 公开新机报价 '+money(value,currency)}
-      if(applicable(quote)){
-        quotes.push(quote)
-        warnings.push('公开单价仅作条件试算，采购前须核实型号配置、税费和安装范围。')
-      }
-    }
-    if(quotes.length===1){
-      if(!costs.has('price'))costs.set('price',quotes[0])
-      else alternative=quotes[0]
-    }
-    else if(quotes.length)warnings.push('公开报价不唯一，未代选报价。')
-  }
+  const currencies=new Set([...costs.values()].map(v=>v.currency))
+  const withExternal=equipment||costs.has('resale')||rows.some(m=>charge(m.field)==='price')
+  const prices=reviewPrices(group,rows,report,prior,withExternal,amount,currencies.size===1?[...currencies][0]:undefined)
+  let {alternative}=prices
+  const {price:chosen,quoteIssue,rejected,quoteChecks}=prices
+  if(chosen)costs.set('price',chosen)
+  warnings.push(...prices.warnings)
   if(!equipment&&!costs.has('price')&&!costs.has('resale')&&!quoteIssue)return
   const currency=costs.get('price')?.currency??costs.values().next().value?.currency??'元'
   for(const [k,v] of costs)if(v.currency!==currency){
+    costConflict=true
     warnings.push(v.label+' 使用不同币种，未推算汇率。')
     costs.delete(k)
   }
@@ -322,6 +249,7 @@ function economics(group:string,rows:Reading[],docs:LiveEvidence[],equipment:boo
   const workings=[...costs.values()].map(v=>v.label)
   const result:Economics={group,currency,mode:'partial',missing,workings:[...workings,...warnings],
     conclusion:'要比较维持现状和换新，还需补齐同一设备、同一业务量下的费用。'}
+  if(quoteChecks.length)result.quoteChecks=quoteChecks
   if(rejected.size)result.rejectedQuotes=[...rejected].slice(-12)
   if(quoteIssue){
     result.workings.unshift(quoteIssue)
@@ -332,6 +260,7 @@ function economics(group:string,rows:Reading[],docs:LiveEvidence[],equipment:boo
     alternative=undefined
   }
   if(overlap)return {...result,conclusion:overlap}
+  if(costConflict||duplicate.size)return {...result,conclusion:'费用单位、金额或计费周期有冲突，请先按同一口径核对。'}
   const val=(key:Charge)=>costs.get(key)?.value
   const price=val('price'),resale=val('resale'),setup=val('setup'),switchLoss=val('switch')
   const loss=val('loss'),care=val('care'),newLoss=val('newLoss'),newCare=val('newCare')
@@ -406,7 +335,7 @@ export function discover(job:LiveJob,report:LiveRun):Discovery|undefined{
   const signals:Signal[]=[]
   const readings=new Set(current.map(identity))
   for(const m of current){
-    if(/日期|序号|编号|流水号|时间戳|批号|批次|序列号|^index$|^year$/i.test(m.field))continue
+    if(nonCurrentPrice(m.field)||/日期|序号|编号|流水号|时间戳|批号|批次|序列号|^index$|^year$/i.test(m.field))continue
     const previousSignal=old.find(s=>identity(s)===identity(m))
     if(previousSignal&&previous?.evidence[0]?.digest===doc.digest){
       signals.push(previousSignal)
@@ -416,7 +345,7 @@ export function discover(job:LiveJob,report:LiveRun):Discovery|undefined{
     if(signal)signals.push(signal)
   }
   for(const s of old){
-    if(!readings.has(identity(s))&&s.state!=='recovered')signals.push({...s,state:'missing'})
+    if(!nonCurrentPrice(s.field)&&!readings.has(identity(s))&&s.state!=='recovered')signals.push({...s,state:'missing'})
   }
   const severity={adverse:5,missing:4,unusual:3,recovered:2,opportunity:1}
   signals.sort((a,b)=>severity[b.state]-severity[a.state]||a.field.localeCompare(b.field))
@@ -433,37 +362,46 @@ export function discover(job:LiveJob,report:LiveRun):Discovery|undefined{
   }
   // Count distinct dimensions in one group. Two spellings of one quality
   // measure or observations from unrelated machines do not corroborate.
-  groups.sort((a,b)=>risks(b).size-risks(a).size)
+  const flagged=new Set(signals.map(s=>s.group))
+  groups.sort((a,b)=>risks(b).size-risks(a).size||Number(flagged.has(b))-Number(flagged.has(a))||a.localeCompare(b,'zh-CN'))
   const group=groups[0]??''
+  const rows=current.filter(m=>m.group===group)
+  const equipment=/设备|机械臂|产线|生产线|换新|停机|维保/.test(job.goal+' '+rows.map(m=>m.field).join(' '))
+  const priceDrop=(s:Signal)=>s.dimension==='采购价'&&s.state==='opportunity'
+  const economy=economics(group,rows,report,equipment&&(
+    signals.some(s=>s.group===group&&(s.state==='adverse'||priceDrop(s)))||/换新|设备购置|设备更新/.test(job.goal)),
+    prior.find(r=>r.discovery?.economics?.rejectedQuotes?.length)?.discovery?.economics)
+  // Keep operational anomalies, but do not promote a discarded input price
+  // as an opportunity or use it to corroborate a production problem.
+  if(economy?.quoteChecks?.length&&!economy.quoteChecks.some(c=>c.source===1&&c.state==='used')){
+    for(let i=signals.length-1;i>=0;i--)if(signals[i].group===group&&equipmentPrice(signals[i].field))signals.splice(i,1)
+  }
   const focus=signals.filter(s=>s.group===group)
   const rest=signals.filter(s=>s.group!==group)
   const adverse=focus.filter(s=>s.state==='adverse')
   const opportunities=focus.filter(s=>s.state==='opportunity')
   const missing=focus.filter(s=>s.state==='missing')
   const recovered=focus.filter(s=>s.state==='recovered')
-  const hasPrice=opportunities.some(s=>s.dimension==='采购价')
+  const hasPrice=opportunities.some(priceDrop)
   const dimensions=risks(group)
-  const rows=current.filter(m=>m.group===group)
-  const equipment=/设备|机械臂|产线|生产线|换新|停机|维保/.test(job.goal+' '+rows.map(m=>m.field).join(' '))
-  const economy=economics(group,rows,report.evidence,
-    equipment&&(adverse.length>0||hasPrice||/换新|设备购置|设备更新/.test(job.goal)),
-    prior.find(r=>r.discovery?.economics?.rejectedQuotes?.length)?.discovery?.economics,report.research)
   const urgent=dimensions.size>=2
+  const requested=!!economy&&/换新|设备购置|设备更新|设备替换/.test(job.goal)&&!!economy.quoteChecks?.length
   const affected=adverse.map(s=>s.field).slice(0,3).join('、')
   const subject=group?group+' · ':''
   const summary=subject+(
+    urgent?affected+' 同时向不利方向变化，优先核查。'+(economy?.quoteIssue||(hasPrice?'新机报价也在下降，可复核换新成本。':'')):
     economy?.quoteIssue?economy.quoteIssue:
-    urgent?affected+' 同时向不利方向变化，优先核查。'+(hasPrice?'新机报价也在下降，可复核换新成本。':''):
     adverse.length?affected+' 偏离历史水平，建议核实。':
     missing.length?'上次关注的指标缺少可比读数，暂不能确认恢复。':
     recovered.length?recovered.map(s=>s.field).slice(0,3).join('、')+' 回到先前参考范围或更好水平，建议复测。':
     hasPrice?'采购报价低于近期水平，可核实替换条件。':
     focus.some(s=>s.state==='unusual')?'有数据偏离历史水平，尚不能判断业务影响。':
     economy?.mode==='estimate'?economy.conclusion:
+    requested?'换新成本尚未核全，暂无法判断是否值得换新。':
     opportunities.length?'有指标向有利方向变化，继续观察。':
     [...series.values()].some(v=>v.length>=3)?'暂未发现明显偏离，继续观察。':'可比较的历史记录不足，先积累样本。'
   )
-  const priority=urgent?'urgent':adverse.length||missing.length||recovered.length||hasPrice||focus.some(s=>s.state==='unusual')||economy?.quoteIssue||economy?.mode==='estimate'?'review':'quiet'
+  const priority=urgent?'urgent':adverse.length||missing.length||recovered.length||hasPrice||focus.some(s=>s.state==='unusual')||economy?.quoteIssue||economy?.mode==='estimate'||requested?'review':'quiet'
   const evidence=[...focus,...rest].slice(0,8).map(explain)
   if(!signals.length)evidence.push('[1] 本轮读取 '+current.length+' 项数值。同一对象、同一单位至少要有 3 条先前读数，才判断偏离。')
   const counter:string[]=[],next:string[]=[]
@@ -484,13 +422,16 @@ export function discover(job:LiveJob,report:LiveRun):Discovery|undefined{
   if(economy){
     if(economy.quoteIssue)evidence.unshift(economy.quoteIssue)
     counter.push('请核实报价有效期、同规格交付范围和旧机可兑现残值。若瓶颈在其他工序，换机未必降低损失。')
-    next.push(economy.missing.length?'先补充'+economy.missing.slice(0,3).join('、')+'。':'向采购核价，并比较维修与延后更换的成本，交负责人决定。')
+    if(economy.quoteIssue)next.push(economy.quoteChecks?.some(c=>c.state==='unresolved')?
+      '对照原始报价单，确认供应商、配置和税费。保留一份适用报价后重新调查。':
+      '请采购确认新机单价、币种与有效期，更新原表后重新调查。')
+    else next.push(economy.missing.length?'先补充'+economy.missing.slice(0,3).join('、')+'。':'向采购核价，并比较维修与延后更换的成本，交负责人决定。')
   }
   if(!next.length)next.push('按时间顺序追加同口径读数，下一次检查再比较。')
   if(!counter.length)counter.push('先核实采集顺序、样本量与统计周期。历史偏离只能提示复查。')
   const search=priority!=='quiet'&&(adverse.length||hasPrice)?publicTopic(focus,equipment):undefined
   // Keys ignore collection time, row order across groups and minor drift.
   const key=hash([scope(doc),job.goal,priority,signals.map(s=>identity(s)+'|'+s.state+'|'+s.direction).sort(),
-    economy?.mode,Math.sign(economy?.annualDifference??0),economy?.quoteIssue?economy.rejectedQuotes:null])
+    economy?.mode,Math.sign(economy?.annualDifference??0),economy?.quoteIssue?[economy.quoteIssue,economy.rejectedQuotes]:null])
   return {summary,key,priority,search,evidence,counter,next,signals,economics:economy}
 }
