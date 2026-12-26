@@ -163,7 +163,7 @@ function elementDetail(node:Element){
 
 function visibleText(){
   const root=document.body
-  if(!root)return {body:'',excerpt:'',headings:[] as Heading[]}
+  if(!root)return {body:'',excerpt:'',reading:'',headings:[] as Heading[]}
   const selector=location.hostname==='www.baidu.com'&&location.pathname==='/s'?
     '#content_left h3, .result h3, .result-op h3':
     location.hostname==='www.sogou.com'&&location.pathname==='/web'?'.results h3, .result h3, h3.vr-title':
@@ -175,6 +175,7 @@ function visibleText(){
     '#v_desc, .video-desc-container, .basic-desc-info, .desc-info, .video-desc':
     'article, main, [role=main]'
   const primary:string[]=[]
+  let firstText=-1
   const headings:Heading[]=[]
   const anchors=selector?Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]')).slice(0,3000):[]
   const seen=new Set<Element>()
@@ -206,10 +207,16 @@ function visibleText(){
       }
     }
     parts.push(value)
-    if(!selector&&p.closest(content)&&!p.closest('nav,aside,footer,[role=navigation],[role=complementary]'))primary.push(value)
+    if(!selector&&p.closest(content)&&!p.closest('nav,aside,footer,[role=navigation],[role=complementary]')){
+      // A long heading and a carousel of links can fill a whole main element.
+      // Start comparison quotes only at the first visible piece of prose.
+      if(firstText<0&&!p.closest('h1,h2,h3,h4,h5,h6,[role=heading],a[href],button,[role=button],[role=link]')&&
+        /[\p{L}\p{N}]/u.test(value))firstText=primary.length
+      primary.push(value)
+    }
     length+=value.length
   }
-  return {body:parts.join('\n'),headings,excerpt:primary.join('\n')}
+  return {body:parts.join('\n'),headings,excerpt:primary.join('\n'),reading:firstText<0?'':primary.slice(firstText).join('\n')}
 }
 function signature(d:Detail){
   return JSON.stringify([d.tag,d.type,d.role,d.name,d.href,d.action,d.method,d.file,d.sensitive,d.download])
@@ -248,12 +255,21 @@ export class DeskBrowser{
   // including reloads of a background tab at exactly the same URL.
   private documents=new WeakMap<Page,symbol>()
   get documentKey(){return this.page&&this.documents.get(this.page)}
+  // Check live tab identity without activating a tab or querying its DOM.
+  // A sanitized or truncated address alone cannot certify a stored excerpt.
+  hasDocument(key:symbol,url:string){
+    const tab=this.context.pages().find(page=>this.documents.get(page)===key)
+    if(!tab||tab.isClosed()||publicUrl(tab.url())!==url)return false
+    return tab.url().split('#')[0]===url
+  }
   private epoch=0
   // A fresh observation expires numbered handles, but does not itself
   // invalidate a previous turn's view. Reload, tab switch and input do.
   private scene=0
   private excerpt=''
+  private reading=''
   get pageExcerpt(){return this.excerpt}
+  get comparisonExcerpt(){return this.reading}
   private results:{title:string;href:string;ref?:string}[]=[]
   get pageVersion(){return this.scene}
   get searchResults(){return this.results.map(r=>({...r}))}
@@ -300,6 +316,7 @@ export class DeskBrowser{
     if(changed)this.scene++
     this.results=[]
     this.excerpt=''
+    this.reading=''
     this.epoch++
     for(const r of this.refs.values())void r.node.dispose().catch(()=>{})
     this.refs.clear()
@@ -473,7 +490,7 @@ export class DeskBrowser{
       const targets:Target[]=[]
       let accepted=false
       try{
-        const [vp,tree,extra,{body,headings,excerpt}]=await readWithin(Promise.all([
+        const [vp,tree,extra,{body,headings,excerpt,reading}]=await readWithin(Promise.all([
           this.viewport(),p.ariaSnapshotJSON({mode:'ai',boxes:true,timeout:4500}),
           p.evaluate(probeClickableItems).catch(()=>({items:[]})),
           p.evaluate(visibleText)
@@ -504,6 +521,10 @@ export class DeskBrowser{
         }
         if(!sameCapturedTab(before,this.stamp()))continue
         this.excerpt=excerpt.length>=20?label(excerpt,1900):''
+        // Use an exact prefix. clipAtWord adds an ellipsis at its own limit,
+        // which would no longer be a verbatim substring on longer pages.
+        const quote=reading.length>=20?label(reading,1900).slice(0,360).toWellFormed():''
+        this.reading=this.excerpt.includes(quote)?quote:''
         this.results=headings.map(h=>({title:label(h.title,120),href:h.href}))
         for(const r of targets){
           const ref=String(++this.sequence)

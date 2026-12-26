@@ -2,6 +2,7 @@ import {containsSecretLike,linkCarriesCredential} from '../server/upstream/orca/
 import {fileName} from './workspace.ts'
 import {hasMeetingAccess} from './meeting-links.ts'
 import {indirect} from './companion.ts'
+import {compareDraft,comparisonRequest,comparisonFollowup,type CompareRequest} from './web-comparison.ts'
 import type {Turn,WebEvidence} from './chat.ts'
 import type {WorkspaceState} from './workspace.ts'
 
@@ -38,19 +39,20 @@ export function webChoices(turn:Turn,desk:WorkspaceState|null|undefined,ready:bo
     return stop('当前画面需要重新核对，原有序号已停用。',read)
   if(review.state==='incomplete')return stop('请先核对当前画面，不会重复上次操作。',read)
   if(!turn.refs.length)return stop('本轮没有网页依据，请先重新读取。',read)
+  const compare=review.canCompare&&!review.comparison?[compareDraft]:[]
   if(review.scope==='results'){
     const choices=[1,2,3].filter(n=>review.available?.includes(n)).map(n=>'打开第 '+n+' 条')
-    return choices.length?stop('未读取各条正文。',choices):stop('暂未找到可核对的结果链接。',read)
+    return choices.length?stop(review.comparison?'':'本页只列出当前可见的标题。',[...compare,...choices]):stop('暂未找到可核对的结果链接。',read)
   }
   if(review.scope==='unread')return stop('暂时没有读到可用文字。',read)
-  const drafts:string[]=[]
+  const drafts:string[]=[...compare]
   if(review.canReturn&&review.selected){
     drafts.push('返回搜索结果')
     if(review.next===review.selected+1&&review.next<=3)drafts.push('看下一条')
   }
   // Avoid “当前页面” here. A draft may sit in the composer across a change
   // of ownership, and a summary must still require the receipt at send time.
-  if(review.state!=='choose')drafts.push(review.scope==='videoPage'?'往下翻一页':'总结网页内容')
+  if(review.state!=='choose'&&!review.comparison)drafts.push(review.scope==='videoPage'?'往下翻一页':'总结网页内容')
   return stop('',drafts)
 }
 
@@ -125,6 +127,7 @@ export function webIntent(text:string):WebIntent|null{
 // A complete, ordered request. Each clause is consumed once. In particular,
 // never turn "search X, then do an unsupported thing" into an outbound query.
 export type WebTask={
+  compare?:CompareRequest
   intent?:WebIntent
   refine?:string
   result?:number
@@ -172,9 +175,13 @@ const readClause=/^(?:重新)?(?:读取|读一下|阅读|读|看看|看下|查�
 const summaryClause=/^(?:总结|概括|归纳)(?:一下)?(?:这个|该|当前|此)?(?:页面|网页|页|视频|文章|搜索结果)?(?:的)?(?:可见)?(?:内容|要点|正文)?$/
 const saveClause=/^(?:(?:把|将)(标题和正文|网页内容|标题|正文|内容|结果|摘要))?(?:保存为|另存为|写入|存为)\s*[:：]?\s*([\p{L}\p{N}_][\p{L}\p{N}_. ()-]{0,94}\.(?:txt|md))$/iu
 
-export function webTask(text:string):WebTask|null{
+export function webTask(text:string,previous?:Turn):WebTask|null{
   if(!text.isWellFormed()||text.length>2048||unsafe.test(text)||containsSecretLike(text)||privateWebInput(text))return null
   const line=text.trim().replace(/[。！!]$/,'').trim().replace(polite,'')
+  const compare=comparisonRequest(line)
+  if(compare)return {compare}
+  const last=previous?.workspace&&previous.model==='本机浏览器'?previous.steps.at(-1)?.web:undefined
+  if((last?.comparison||last?.comparisonQuestion)&&comparisonFollowup(line))return {compare:'unsupported'}
   if(another.test(line))return {chooseAnother:true}
   const normalized=line.replace(continuation,'').replace(/(?:阅读完|读完|看完)((?:(?:当前|这个|此|该)?(?:页面|网页|文章|视频))?)(?:以后|之后|后)(?=(?:请)?(?:帮我)?(?:总结|概括|归纳))/g,'读取$1，然后')
   const parts=clauses(normalized)

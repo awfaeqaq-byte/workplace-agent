@@ -141,13 +141,14 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   // The visible preview and the request must use the same decision.
   const meeting=mode==='chat'&&!live?chatMeeting(text.trim(),source,computer):null
   const plan=!meeting&&!hasMeetingAccess(text)&&!team&&engine.provider==='codex'&&mode==='chat'&&(computer||source==='auto')?
-    webTask((live?.text??text).trim()):null
+    webTask((live?.text??text).trim(),last):null
   // A bare follow-up like “总结一下” belongs to the preceding conversation.
   // It can select the desk only after a browser turn. The server separately
   // validates the exact conversation, workspace, page and result receipt.
   const readAgain=!!plan?.current&&!plan.summarize&&!plan.result&&!plan.scroll&&!plan.file&&last?.model==='本机浏览器'
-  const web=computer||plan?.intent||last?.workspace&&(last.refs.length||readAgain)?plan:null
-  const blocked=(computer||!!web)&&(workspace===null?'工作区不可用，请先重新启动。':
+  const web=computer||plan?.intent||plan?.compare||last?.workspace&&(last.refs.length||readAgain)?plan:null
+  const blocked=plan?.compare&&!last?.workspace?'请先从同一批搜索结果中打开并读取两条网页。':
+    (computer||!!web)&&(workspace===null?'工作区不可用，请先重新启动。':
     workspace?.state==='closed'?'工作区已销毁，请先重新启动。':
     workspace?.state==='error'?'工作区不可用，请查看工作区状态。':
     workspace?.owner==='human'?workspace.mine?'你已接管。交还管家后，可继续执行任务。':'其他窗口正在接管，交还管家后可继续。':

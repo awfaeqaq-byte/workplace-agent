@@ -1,3 +1,5 @@
+import type {ComparisonPair} from './web-comparison.ts'
+
 export const sources={
   auto:'自动选择资料',general:'仅对话',sales:'客户跟进',meeting:'交期评审',pricing:'运价核算',
   market:'经营分析',oa:'账期协作',supply:'库存核验',bid:'投标跟踪',policy:'政策复核',discovery:'商机发现',
@@ -11,6 +13,7 @@ export type WebEvidence={
   scope:'unread'|'results'|'page'|'video'|'videoPage'
   state:'verified'|'choose'|'verification'|'changed'|'incomplete'
   available?:number[];selected?:number;canReturn?:true;next?:number
+  canCompare?:true;comparison?:ComparisonPair;comparisonQuestion?:true
   marker?:string;epoch?:number
 }
 export type Step={title:string;detail:string;web?:WebEvidence}

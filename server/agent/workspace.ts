@@ -106,7 +106,9 @@ export class Workspace {
   get visible(){return this.lastView}
   get pageVersion(){return this.browser?.pageVersion}
   get documentKey(){return this.browser?.documentKey}
+  hasDocument(key:symbol,url:string){return this.browser?.hasDocument(key,url)??false}
   get pageExcerpt(){return this.browser?.pageExcerpt}
+  get comparisonExcerpt(){return this.browser?.comparisonExcerpt}
   get searchResults(){return this.browser?.searchResults??[]}
   get idle(){return Date.now()-this.lastActivity}
   touch(){this.lastActivity=Date.now()}

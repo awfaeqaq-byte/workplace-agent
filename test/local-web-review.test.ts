@@ -67,3 +67,18 @@ test('网页草稿 · 推荐的相对命令都可以本机识别，仅在核对�
     if(plan.summarize)assert.equal(plan.current,undefined)
   }
 })
+
+test('网页草稿 · 对照后的两页续问只询问范围，明确当前页与普通问题仍按原路径处理',()=>{
+  const pair=turn({...evidence,scope:'page',canCompare:true,comparison:[
+    {rank:1,kind:'article',readAt:100},{rank:3,kind:'video',readAt:120}]})
+  const question=turn({...evidence,state:'choose',comparisonQuestion:true})
+  for(const text of ['总结一下','总结网页内容','总结这两条','把这两条保存为 结果.txt','分析一下这两个页面','哪个更好']){
+    assert.deepEqual(webTask(text,pair),{compare:'unsupported'},text)
+    assert.deepEqual(webTask(text,question),{compare:'unsupported'},text)
+  }
+  assert.deepEqual(webTask('总结当前页面',pair),{current:true,summarize:true})
+  assert.equal(webTask('总结这两个方案',pair),null)
+  assert.equal(webTask('总结这两条',turn()),null)
+  assert.equal(webTask('总结这两条',{...pair,workspace:undefined}),null)
+  assert.equal(webTask('总结这两条',{...pair,model:'other'}),null)
+})

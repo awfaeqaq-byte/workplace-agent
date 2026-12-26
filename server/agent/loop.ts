@@ -267,7 +267,7 @@ export async function respondComputer(pool:Pool,session:Context,thread:ThreadDat
   const step=(s:Step)=>{steps.push(s);emit({type:'step',step:s})}
   const verify=()=>checkPins(pool,session,thread.pins)
   const engine=engineStatus()
-  const navigation=engine.provider==='codex'&&!session.device?webTask(task):null
+  const navigation=engine.provider==='codex'&&!session.device?webTask(task,thread.turns.at(-1)):null
   const key=randomUUID()
   const local=!!navigation&&!navigation.summarize
   const previous=thread.turns.filter(t=>t.workspace===desk.id&&(!engine.provider||t.model===engine.model)).map(t=>({text:t.text,output:t.output}))

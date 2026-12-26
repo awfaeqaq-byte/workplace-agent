@@ -5,6 +5,7 @@ import {sensitive} from '../chat/content.ts'
 import {Workspace,localMessage,plain} from './workspace.ts'
 import {home,publicAddress} from './network.ts'
 import {searchEngine} from './start-page.ts'
+import {describePair,readPair,rememberRead,type ReadingList} from './web-comparison.ts'
 
 export const verificationNotice='站点要求人工验证，已暂停。请在浏览器中核对页面，或指定其他公开来源。'
 export const unavailableNotice='目标页面暂时不可访问，未能核对网页内容。'
@@ -113,12 +114,12 @@ export async function navigateLocal(desk:Workspace,intent:WebIntent,signal:Abort
 }
 
 type ThreadStamp={id:string;previous?:string;turn:string}
-type SearchList={
-  source:symbol;url:string;selected?:number
+type SearchList=ReadingList&{
   results:{title:string;href:string}[];available:number[]
 }
 type Receipt={
   thread:string;turn:string;epoch:number;pageVersion:number;url:string;list?:SearchList
+  compared?:boolean
 }
 const visibleResults=(desk:Workspace)=>desk.searchResults.slice(0,3).map(({title,href})=>({title,href}))
 function availableResults(desk:Workspace){
@@ -181,6 +182,7 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
   // document, result order, URL and account checks before any navigation.
   const evidence=(state:WebEvidence['state']):WebEvidence=>{
     const web:WebEvidence={state,scope}
+    if(task.compare&&state!=='verified')web.comparisonQuestion=true
     if(!list||!['verified','choose'].includes(state))return web
     if(scope==='results'&&list.source===desk.documentKey)web.available=availableResults(desk)
     else if(list.selected&&list.source!==desk.documentKey){
@@ -188,10 +190,11 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
       if(list.available.includes(list.selected+1))web.next=list.selected+1
     }
     if(list.selected)web.selected=list.selected
+    if(list.reads?.length===2&&Array.isArray(readPair(list,desk)))web.canCompare=true
     return web
   }
-  const remember=(url:string)=>{
-    if(scene!==undefined)receipts.set(desk,{thread:thread.id,turn:thread.turn,epoch:lease.epoch,pageVersion:scene,url,list})
+  const remember=(url:string,compared=false)=>{
+    if(scene!==undefined)receipts.set(desk,{thread:thread.id,turn:thread.turn,epoch:lease.epoch,pageVersion:scene,url,list,compared})
   }
   const review=async()=>{
     lease.signal.throwIfAborted()
@@ -223,6 +226,28 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
       const current=pageData(snapshot)
       if(!task.current&&(!prior||current?.url!==prior.url))return pause(stale)
       if(valid&&current?.url===prior.url)list=prior.list
+      // A bare “summarize” following a comparison cannot silently send the
+      // pair, or substitute the active tab for the two requested sources.
+      const ambiguousSummary=prior?.compared&&task.summarize&&!task.current&&!task.result&&
+        !task.returnResults&&!task.nextResult&&!task.scroll&&!task.refine
+      if(task.compare||ambiguousSummary){
+        if(!current||!list)return pause('请先从同一批搜索结果里打开两条，读到网页正文或视频简介后再对比。')
+        const onList=desk.documentKey===list.source
+        if(onList&&!matchesList(list,desk,current.url))return pause(stale)
+        const pair=readPair(list,desk)
+        if(pair==='changed')return pause('原列表或已读页面已关闭、变更或过期。请重新搜索并读取两条，再进行对比。','changed')
+        scope=onList?'results':pageScope(desk,current.url)
+        remember(current.url,true)
+        if(task.compare!=='recent'||pair==='missing'){
+          refs=[{id:'当前页',title:current.title,quote:current.url}]
+          return pause(task.compare!=='recent'?'本机对照不会发送两页资料、生成摘要或保存文件。可单独说「对比刚才看的两条」。只总结眼前一页时，请明确说「总结当前页面」。':
+            '还没有读到同一批搜索中两个不同页面的正文或视频简介。请先打开并读取另一条，搜索标题不计入对照。','choose')
+        }
+        const output=describePair(pair)
+        desk.note('已并排核对两条已读内容','仅使用本机已读片段，没有重新导航或调用模型。',
+          {...evidence('verified'),comparison:output.comparison})
+        return {text:output.text,refs:output.refs,question:false}
+      }
       if(task.refine){
         const site=current&&localSearchSite(current.url)
         if(!site)return pause('当前站点不支持直接续搜。请明确说「在 B 站搜…」或「用百度搜…」。')
@@ -295,8 +320,9 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
     }
     if(task.view==='results'&&!search)return pause('当前页面没有可核对的搜索结果。请先指定站点和搜索词。')
     if(search&&desk.documentKey){
-      const selected=matchesList(list,desk,page.url)?list?.selected:undefined
-      list={source:desk.documentKey,url:page.url,results:visibleResults(desk),selected,available:availableResults(desk)}
+      const carried=matchesList(list,desk,page.url)?list:undefined
+      list={source:desk.documentKey,url:page.url,results:visibleResults(desk),selected:carried?.selected,
+        available:availableResults(desk),reads:carried?.reads}
       scope='results'
       if(task.returnResults&&!result)answer='已核对刚才的搜索列表。\n'+answer
     }
@@ -379,6 +405,8 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
       await review()
       answer+='\n\n'+written
     }
+    if(list?.selected&&!listing&&task.view!=='title'&&!searchAt(page.url)&&(scope==='video'||scope==='page'))
+      rememberRead(list,desk,page,scope==='video'?'video':'article')
     remember(page.url)
     desk.note('已核对网页内容',page.title,evidence('verified'))
     return {text:answer,refs,question:false}

@@ -87,8 +87,10 @@ async function setup(t:TestContext,delay=0,includeForms=false,sameTab=false){
   const desk={
     get version(){return version},
     get documentKey(){return driver.documentKey},
+    hasDocument:(key:symbol,url:string)=>driver.hasDocument(key,url),
     get pageVersion(){return driver.pageVersion},
     get pageExcerpt(){return driver.pageExcerpt},
+    get comparisonExcerpt(){return driver.comparisonExcerpt},
     get searchResults(){return driver.searchResults},
     acquire:async(signal:AbortSignal)=>({epoch:version,signal:AbortSignal.any([signal,lease.signal])}),
     act:async(a:Action,epoch:number,signal:AbortSignal)=>{
@@ -114,6 +116,96 @@ async function setup(t:TestContext,delay=0,includeForms=false,sameTab=false){
   const handoff=()=>{version++;lease.abort();lease=new AbortController()}
   return {run,context,driver,desk,requests,calls,notes,steps,stop,handoff,showGate:()=>{gate=true}}
 }
+test('已读对照 · 同一批最近两个不同详情页并排，保留原列表，不联网、不调用模型、不写文件',async t=>{
+  const {run,steps,calls,requests,context}=await setup(t)
+  const current=()=>steps.at(-1)?.web
+  await run('在 B 站搜机械臂')
+  const titlesOnly=await run('对比刚才看的两条')
+  assert.equal(titlesOnly.question,true)
+  assert.equal(current()?.canCompare,undefined)
+  await run('打开第一条')
+  assert.equal(current()?.canCompare,undefined)
+  const onlyOne=await run('对比刚才看的两条')
+  assert.equal(onlyOne.question,true)
+  assert.equal(current()?.canCompare,undefined)
+  await run('打开第三条')
+  assert.equal(current()?.canCompare,true)
+  const before={requests:requests.slice(),calls:calls.slice(),tabs:context.pages().length}
+  let sent=false
+  const summarize=async()=>{sent=true;return '不能外发'}
+  const pair=await run('对比刚才看的两条','thread',summarize)
+  assert.equal(pair.question,false,pair.text)
+  assert.deepEqual(pair.refs.map(r=>r.title),['文章 /p0','文章 /p2'])
+  assert.deepEqual(current()?.comparison?.map(r=>r.rank),[1,3])
+  assert.ok(current()?.comparison?.every(r=>r.kind==='article'&&r.readAt>0))
+  assert.ok(pair.refs.every(r=>r.quote.includes('检查轴承')&&!r.quote.includes('站点导航栏')))
+  assert.match(pair.text,/example\.org\/p0/)
+  assert.match(pair.text,/example\.org\/p2/)
+  assert.equal((await run('总结一下','thread',summarize)).question,true)
+  assert.equal((await run('对比刚才看的两条，保存为 核验.txt','thread',summarize)).question,true)
+  assert.equal(sent,false)
+  assert.deepEqual({requests,calls,tabs:context.pages().length},before)
+  assert.equal((await run('返回搜索结果')).question,false)
+  assert.equal(current()?.canCompare,true)
+  assert.equal((await run('把刚才看的两条并排对比一下')).question,false)
+  await run('打开第二条')
+  assert.equal((await run('对比刚才看的两条')).question,false)
+  assert.deepEqual(current()?.comparison?.map(r=>r.rank),[3,2])
+  assert.equal(requests.filter(u=>u.includes('search.bilibili.com')).length,1)
+})
+test('已读对照 · 标题、单独打开的网址和新一轮搜索不能凑成两篇正文',async t=>{
+  const {run,steps}=await setup(t)
+  await run('在 B 站搜机械臂，打开第一条，读取标题')
+  await run('打开第二条')
+  assert.equal((await run('对比刚才看的两条')).question,true)
+  assert.equal(steps.at(-1)?.web?.comparison,undefined)
+  await run('在 B 站搜保养，打开第一条')
+  assert.equal((await run('对比刚才看的两条')).question,true)
+  await run('打开 https://example.org/p2')
+  const stopped=await run('对比刚才看的两条')
+  assert.equal(stopped.question,true)
+  assert.equal(stopped.refs.length,0)
+})
+test('已读对照 · 只有长标题和推荐链接的详情页也不计入正文',async t=>{
+  const {run,context,steps}=await setup(t)
+  await context.route('https://example.org/p1',route=>route.fulfill({contentType:'text/html;charset=utf-8',
+    body:'<title>产品手册</title><main><h1>本页面只有标题和三个未打开的推荐链接，不包含任何实际的设备说明。</h1>'+
+      '<a href="https://example.org/p2">推荐文章标题可以很长，但不能当作已经读到的正文。</a></main>'}))
+  await run('在 B 站搜机械臂，打开第一条')
+  await run('打开第二条')
+  assert.equal(steps.at(-1)?.web?.canCompare,undefined)
+  const answer=await run('对比刚才看的两条')
+  assert.equal(answer.question,true)
+  assert.doesNotMatch(answer.text,/推荐文章标题/)
+})
+test('已读对照 · 长正文保留已读原文前缀，不能因截断新增的省略号遗失整条',async t=>{
+  const {run,context}=await setup(t)
+  const text='复核控制器读数后，核对轴承温度并填写巡检周期。'.repeat(42)
+  await context.route('https://example.org/p1',route=>route.fulfill({contentType:'text/html;charset=utf-8',
+    body:'<title>长手册</title><article><h1>巡检方案</h1><p>'+text+'</p></article>'}))
+  await run('在 B 站搜机械臂，打开第一条')
+  await run('打开第二条')
+  const answer=await run('对比刚才看的两条')
+  assert.equal(answer.question,false,answer.text)
+  assert.equal(answer.refs[1].quote.split('\n')[1],text.slice(0,360))
+})
+for(const change of ['first-closed','first-reloaded','list-reloaded','takeover','thread'] as const)
+test('已读对照 · 旧依据不跨越页面或身份变化 '+change,async t=>{
+  const {run,context,calls,requests,handoff,steps}=await setup(t)
+  await run('在 B 站搜机械臂，打开第一条')
+  await run('打开第二条')
+  if(change==='first-closed')await context.pages()[1].close()
+  if(change==='first-reloaded')await context.pages()[1].reload()
+  if(change==='list-reloaded')await context.pages()[0].reload()
+  if(change==='takeover')handoff()
+  const before=[calls.length,requests.length]
+  const answer=await run('对比刚才看的两条',change==='thread'?'another':'thread')
+  assert.equal(answer.question,true)
+  assert.deepEqual(answer.refs,[])
+  assert.doesNotMatch(answer.text,/轴承|example\.org/)
+  assert.equal(steps.at(-1)?.web?.comparison,undefined)
+  assert.deepEqual([calls.length,requests.length],before)
+})
 test('网页回执 · 只保留实际核对的范围和有公开链接的序号，换页后先复核',async t=>{
   const {run,steps,handoff,calls}=await setup(t)
   const current=()=>steps.at(-1)?.web

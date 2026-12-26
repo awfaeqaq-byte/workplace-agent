@@ -78,11 +78,12 @@ const placeholder=(mode:ChatMode,empty:boolean,computer:boolean,browserOnly:bool
 function webPreview(task:WebTask,last?:Turn){
   const {intent,result,view,scroll,summarize,file}=task
   const steps:string[]=[]
-  if(task.chooseAnother)steps.push('先确认要换哪一条，不自动打开')
+  if(task.compare)steps.push(task.compare==='recent'?'并排核对最近两条已读内容，不访问新网页':'仅支持本机对照，附加操作不会执行')
+  else if(task.chooseAnother)steps.push('先确认要换哪一条，不自动打开')
   else if(task.returnResults)steps.push('回到刚才的搜索列表，不重新搜索')
   else if(task.nextResult)steps.push('核对刚才的列表，打开上次所选结果的下一条')
   else if(task.refine){
-    const site=localSearchSite(last?.refs.at(-1)?.quote.split('\n')[0]??'')
+    const site=last?.steps.at(-1)?.web?.comparison?undefined:localSearchSite(last?.refs.at(-1)?.quote.split('\n')[0]??'')
     steps.push(site?'在'+site+'继续搜索「'+task.refine+'」':'先核对上次访问的站点，再站内搜索「'+task.refine+'」')
   }else if(intent?.kind==='search')steps.push('通过百度搜索「'+intent.target+'」')
   else if(intent){

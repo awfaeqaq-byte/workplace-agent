@@ -2,6 +2,7 @@ import {memo,useEffect,useRef,useState,type ReactNode} from 'react'
 import {CircleAlert,ArrowUpRight,BookOpen,Check,CheckCheck,ChevronDown,Copy,Download,FileText,LoaderCircle,Mail,PenLine,Save,CornerDownLeft,Globe,ShieldAlert} from 'lucide-react'
 import {sources,type Turn,type Artifact,type Ref,type Step} from '../shared/chat.ts'
 import {webReview,webTask,type webChoices} from '../shared/web-intent.ts'
+import {WebComparison} from './WebComparison.tsx'
 import './chat-web-review.css'
 export type Live={text:string;steps:Step[];refs:Ref[];output:string;kind:Artifact;title:string;computer?:boolean}
 export const mark=(size:number)=><img className="nx-mark" src="/nexus.svg" alt="" width={size} height={size}/>
@@ -33,8 +34,9 @@ function WebReview({review,choices,reuse,disabled}:{
   const paused=state!=='verified'&&state!=='choose'
   const blocked=state==='verification'
   const label=scope?{results:'搜索标题',page:'网页可见文字',video:'视频简介',videoPage:'视频页文字',unread:'未核对正文'}[scope]:'旧网页记录'
-  const primary=blocked?'网站验证，已暂停':label
-  const limits=blocked?(scope==='results'?'仅核对了搜索标题。':'未核对目标页正文。'):
+  const compared=review!=='legacy'&&review.comparison
+  const primary=compared?'本机对照':blocked?'网站验证，已暂停':label
+  const limits=compared?'未调用模型。':blocked?(scope==='results'?'仅核对了搜索标题。':'未核对目标页正文。'):
     scope==='video'?'仅依据可见简介，未播放或转写视频。':scope==='videoPage'?'未读到简介，也未分析视频内容。':''
   const Icon=blocked?ShieldAlert:paused?CircleAlert:Globe
   return <section className="nx-web-review" data-paused={paused||undefined} data-history={!choices||undefined}
@@ -113,6 +115,7 @@ type Props={
 export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,edited,latest,needle,reuse,choices}:Props){
   const done='key' in turn?turn:undefined
   const review=done&&webReview(done)
+  const comparison=review&&review!=='legacy'&&review.comparison
   const plan=done?.workspace&&webTask(done.text)
   // An old number or relative command must never become a fresh selection.
   const canReuse=!review&&!plan||plan&&plan.intent&&!plan.result&&!plan.file&&
@@ -146,7 +149,9 @@ export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,
             {done?.saved?<span>已存私稿 · 未发送</span>:done&&<span>{edited!==undefined&&text!==original?'已编辑 · ':''}{turn.kind==='mail'?(personal?'待确认':'已有更新稿'):latest?'可继续修改':'历史版本'}</span>}</header>}
           {editing&&done&&!done.saved?<textarea className="nx-edit" autoFocus value={text} maxLength={4000}
             aria-label="编辑文稿" rows={Math.min(17,Math.max(6,text.split('\n').length+2))}
-            disabled={disabled} onChange={e=>onEdit?.(done.key,e.target.value)}/>:<Prose text={text} writing={!done} needle={needle}/>}
+            disabled={disabled} onChange={e=>onEdit?.(done.key,e.target.value)}/>:
+            comparison&&turn.refs.length===2&&!needle?<WebComparison pair={comparison} refs={turn.refs}/>:
+              <Prose text={text} writing={!done} needle={needle}/>}
           {review&&<WebReview review={review} choices={choices} disabled={disabled} reuse={reuse}/>}
           {done&&<div className="nx-bottom">
             {editing&&!done.saved?<div className="nx-tools">
