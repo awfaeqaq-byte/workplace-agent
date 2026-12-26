@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
-import {Parser, parseFeed} from 'htmlparser2'
+import {parseFeed} from 'htmlparser2'
+import {html} from './source-html.ts'
 import type {LiveInput, LiveEvidence} from '../../shared/live.ts'
 import {readOnlyAddress, withPublicAddress, resolvePublicAddresses, fetchOnce, home} from '../agent/network.ts'
 import {sensitive} from '../chat/content.ts'
@@ -74,40 +75,6 @@ export async function readPage(t:Target,signal:AbortSignal,net:Network,matches:M
   throw Error('站点跳转过多。')
 }
 
-const ignore=new Set('script style noscript iframe svg canvas template form nav footer audio video'.split(' '))
-const breaks=new Set('div p br article section h1 h2 h3 h4 h5 h6 li hr tr blockquote pre'.split(' '))
-function html(raw:string):Page{
-  const links:Link[]=[]
-  const text:string[]=[]
-  let skip=0,inTitle=false,title='',anchor:Link|undefined,meta=''
-  new Parser({
-    onopentag(name,a){
-      if(skip||ignore.has(name)||a.hidden!==undefined||a['aria-hidden']==='true'||/display\s*:\s*none/i.test(a.style||'')){
-        skip++
-        return
-      }
-      if(name==='title')inTitle=true
-      if(name==='meta'&&a.name?.toLowerCase()==='description')meta=a.content||''
-      if(name==='a'&&a.href&&links.length<180)anchor={href:a.href,label:''}
-      if(breaks.has(name))text.push('\n')
-      if(name==='td'||name==='th')text.push('\t')
-    },
-    ontext(s){
-      if(skip)return
-      if(inTitle)title+=s
-      else text.push(s)
-      if(anchor)anchor.label+=s
-    },
-    onclosetag(name){
-      if(skip){skip--;return}
-      if(name==='title')inTitle=false
-      if(name==='a'&&anchor){links.push(anchor);anchor=undefined}
-      if(breaks.has(name))text.push('\n')
-    }
-  }).end(raw)
-  return {title,body:text.join('').trim()||meta,links}
-}
-
 function extract(raw:string,mime:string,search?:Match):Page{
   if(search||/(?:rss|atom|rdf)\+xml/.test(mime)||/^(?:<\?xml[^>]*>\s*)?<(?:rss|feed|rdf:RDF)\b/i.test(raw)){
     const data=parseFeed(raw,{xmlMode:true})
@@ -130,7 +97,7 @@ function extract(raw:string,mime:string,search?:Match):Page{
     const clean=JSON.stringify(content,(k,v)=>/^(?:api[_-]?key|password|access[_-]?token|auth(?:orization)?|secret)$/i.test(k)?undefined:v)
     return {title:typeof content?.title==='string'?content.title:'',body:clean.length<=maxExcerpt?clean:JSON.stringify(JSON.parse(clean),null,2),links:[]}
   }
-  if(mime==='text/html'||mime==='application/xhtml+xml'||(!mime&&raw.startsWith('<')))return html(raw)
+  if(mime==='text/html'||mime==='application/xhtml+xml'||(!mime&&raw.startsWith('<')))return html(raw,true)
   if(!mime||['text/plain','text/csv','text/markdown','text/xml','application/xml'].includes(mime)){
     return {title:'',body:mime.endsWith('/xml')?html(raw).body:raw,links:[]}
   }
