@@ -5,7 +5,7 @@ import {type Draft,engineFor,makeIntent,studioApi} from './studio-client.ts'
 import {StudioFiles} from './StudioFiles.tsx'
 import {RecordPreview} from './RecordPreview.tsx'
 import {Overlay} from './ui.tsx'
-import {useDraftFiles} from './DraftFiles.tsx'
+import {draftFileTypes,useDraftFiles} from './DraftFiles.tsx'
 
 type Props={reload:()=>Promise<void>;state:StudioState;rev:number;d:Draft;set:(d:Draft)=>void;busy:boolean;start:(i:Intent)=>void;warn:(s:string)=>void;tryShortfall:()=>void}
 const help:Record<Mode,string>={
@@ -106,13 +106,13 @@ export function StudioForm(props:Props){
           <div className="st-tabs" aria-label="资料来源">{(['note','file','job'] as const).map((k,i)=>
             <button key={k} type="button" aria-pressed={d.kind===k} onClick={()=>set({...d,kind:k})}>{['本次输入','工作区文件','调查结果'][i]}</button>)}</div>
           {d.kind==='note'&&<>
-            <input hidden type="file" ref={file} accept=".csv,.tsv,.txt,.log,.md,.json" onChange={e=>{
+            <input hidden type="file" ref={file} accept={draftFileTypes} onChange={e=>{
               void imports.select(e.target.files?.[0]);e.target.value=''
             }}/>
             <button type="button" className="st-link" disabled={busy} onClick={()=>file.current?.click()}><FileUp size={15}/>{imports.reading?'读取中…':'选文件'}</button></>}
         </div>
-        {d.kind==='note'?<textarea className="st-data" aria-label="本次资料" value={d.text} required={needsText} rows={5} maxLength={100000}
-          onChange={e=>set({...d,text:e.target.value})} placeholder={'粘贴原始记录、CSV 或 JSON，也可以导入本机文件。'+(supportsWeb&&d.lookup?'仅查公开资料时可留空。':'')}/>:
+        {d.kind==='note'?<textarea className="st-data" aria-label="本次资料" value={d.text} required={needsText} rows={5} maxLength={100000} {...imports.drop}
+          onChange={e=>set({...d,text:e.target.value})} placeholder={'粘贴文字或拖入 Excel (.xlsx)、CSV、JSON 等文件。'+(supportsWeb&&d.lookup?'仅查公开资料时可留空。':'')}/>:
           d.kind==='file'?state.files.length?<label>文件版本<select required value={d.file} onChange={e=>set({...d,file:e.target.value})}><option value="">从我的电脑中选择</option>
             {state.files.map(f=><option key={f.version} value={f.version}>{f.name} · {Math.ceil(f.size/1024)} KB</option>)}</select></label>:
             <p>暂无文件。<a href="#/assistant?computer=1">打开管家电脑 <ArrowRight size={13}/></a></p>:

@@ -6,6 +6,7 @@
 
 | 关注点 | 正式回归 | 关键断言 |
 |---|---|---|
+| Excel 本次导入 | [离线解码与选表](../test/workbook-browser.mjs)、[拖放与重算](../test/sheet-drafts.mjs)、[原稿保护](../test/draft-files.mjs) | 只取所选可见表。超限及含公式时停止，不截断。核对真实上传范围，导入和换表不创建任务 |
 | 单次试查 | [接口范围](../test/live-inspection.test.ts)、[试查与草稿](../test/live-inspection-browser.mjs) | 五台合成设备可逐台复核与导出。改写草稿后重算，本次不调用模型、不联网、不登记持续任务，受限身份拒绝访问 |
 | 从分析继续跟进 | [依据回查](../test/studio-references.mjs)、[资料与授权](../test/studio-followup.mjs) | 仅传递原始输入或版本提示，用户重新确认计划。同名文件替换、身份变化或过期时不沿用旧权限 |
 | 约定时间 | [日历计划](../test/live-calendar.test.ts)、[时区选择](../test/live-calendar-browser.mjs)、[实钟唤醒](../test/live-calendar-wakeup.mjs) | 提前核对不推迟约定。日历按保存时区计算。实钟专项另跑 `node test/live-calendar-wakeup.mjs` |

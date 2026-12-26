@@ -1,0 +1,7 @@
+.live-form .live-data[data-file-drop="ready"],
+.st-new .st-data[data-file-drop="ready"] {
+  outline: 2px dashed #08775d;
+  outline-offset: 2px;
+  background: #e7f6ef;
+  border-color: transparent;
+}

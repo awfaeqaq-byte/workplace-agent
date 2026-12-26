@@ -16,7 +16,7 @@ import {deviceZone,LiveCalendar,periodDraft,type PeriodDraft} from './LiveCalend
 import {useOpeningDraft} from './use-opening-draft.ts'
 import {checkedFromLink} from './review-link.ts'
 import {productionSample} from './workspace-samples.ts'
-import {useDraftFiles} from './DraftFiles.tsx'
+import {draftFileTypes,useDraftFiles} from './DraftFiles.tsx'
 import {InspectionButton} from './Inspection.tsx'
 import {LivePlan} from './LivePlan.tsx'
 import {SourceChoices,WorkSourceCard,WorkSourceConsent,WorkSourcePicker,WorkVersion,useWorkSource,type SourceMode} from './LiveWorkSource.tsx'
@@ -289,7 +289,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
         <div className="live-line">
           <label className="live-label" htmlFor={workspace?'lv-work-file':feed?undefined:'lv-notes'}>{bid?'公告档案明细':policy?'本部门制度':crm?'CRM 询盘明细':'内部资料'}</label>
           {!watching&&<div className="live-upload">
-            <input type="file" aria-label="选择资料文件" accept=".txt,.md,.csv,.tsv,.json,.log" ref={picker} onChange={e=>{
+            <input type="file" aria-label="选择资料文件" accept={draftFileTypes} ref={picker} onChange={e=>{
               const chosen=e.target.files?.[0]
               e.target.value=''
               if(chosen)void imports.select(chosen)
@@ -298,11 +298,11 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
           </div>}
         </div>
         <SourceChoices mode={mode} pick={source} locked={!!job?.bindingLost}/>
-        <textarea id="lv-notes" className="live-data" rows={notes.includes('\n')?5:3} disabled={watching} hidden={watching} value={notes}
-          placeholder={bid?'粘贴含表头的完整公告档案':'粘贴带表头的表格、会议记录或业务说明'} onChange={e=>{setNotes(e.target.value);preserve(goal,e.target.value)}} aria-describedby="lv-limit" spellCheck={false}/>
+        <textarea id="lv-notes" className="live-data" rows={notes.includes('\n')?5:3} disabled={watching} hidden={watching} value={notes} {...imports.drop}
+          placeholder={bid?'粘贴含表头的完整公告档案':'拖入文件，或粘贴带表头的表格、会议记录或业务说明'} onChange={e=>{setNotes(e.target.value);preserve(goal,e.target.value)}} aria-describedby="lv-limit" spellCheck={false}/>
         {!watching&&<>
           <div className="live-line live-fine" id="lv-limit">
-            <span>UTF-8 · CSV、TSV、JSON{bid?'':'、TXT、MD、LOG'} · 仅读本次内容</span>
+            <span>Excel (.xlsx) 或 UTF-8 文本 · 仅读本次内容</span>
             <span className={notes.length>30000?'live-danger':''}>{notes.length.toLocaleString()} / 30,000</span>
           </div>
           <RecordPreview text={notes}/>
