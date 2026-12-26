@@ -1,6 +1,6 @@
 # 油价 Demo 验收记录
 
-日期：2026-12-27。分支：`feat/oil-quote-demo`。业务数据、合同、通知、时钟和事件均为模拟；本记录只对应本机 Demo，不代表真实企业联调或业务收益。
+日期：2026-12-27。分支：`feat/oil-quote-demo`。任务3复测基线：`09d98cee43ee9391c9c259b828421283e87ca6e7`。业务数据、合同、通知、时钟和事件均为模拟；本记录只对应本机 Demo，不代表真实企业联调或业务收益。
 
 ## 操作检查
 
@@ -39,7 +39,7 @@
 | `npm run verify`：完整测试 | 未全通过：387 通过、1 失败、1 跳过；唯一失败为已有 `agent-browser` 滚动用例 | `test/agent-browser.test.ts:66-93`；失败点为第 90 行缺“尾部材料” |
 | 完整 `npm run acceptance` | 未全通过：34 组均执行，33 组通过、1 组失败；失败仅为 unit 中已有的 `agent-browser` 用例 | `.local/acceptance/summary.json`、`.local/acceptance/unit.log` |
 
-完整 `acceptance` 使用 Node.js 24.4.1；unit 为389项中387通过、1失败、1跳过，行／分支／函数覆盖率分别为89.33%／85.69%／88.49%。
+任务3完整复跑使用 Node.js 24.4.1；34组全部执行，未运行0组。unit 为389项中387通过、1失败、1跳过，行／分支／函数覆盖率分别为89.34%／85.69%／88.49%。与上一轮相比没有新增失败。
 
 ### 完整 acceptance 分组结果
 
@@ -87,6 +87,7 @@
 - 实测视区高 610px，首次向下滚动 458px 后，“下方操作”位于视区内，“尾部材料”顶部约为 608.875px、底部约为 630.875px；第一次观察只读到按钮。
 - 第二次向下滚动后，尾部文字顶部约为 571.875px，`observe()` 可同时读到按钮和尾部材料。
 - 直接原因是单次 75% 视区滚动没有把测试尾部完整带入可读视区，不是油价页面或本次修改引入。滚动实现见 `server/agent/browser.ts:508-515`，当前视区正文筛选见 `server/agent/browser.ts:160-181`；`docs/agent-browser.md:21` 也明确长页面需要滚动。
+- 分支责任核对：`36e7ab0..09d98ce` 对 `test/agent-browser.test.ts` 和 `server/agent/browser.ts` 无差异，本分支没有修改这两处。
 - 建议修复范围：`test/agent-browser.test.ts:87-92`。第一次滚动后检查按钮，再滚动一次检查尾部；随后按需要返回顶部。是否采用由队长决定，本轮未修改该测试或 `server/agent/browser.ts`。
 
 ## 设计待确认（本轮未改）
