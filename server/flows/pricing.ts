@@ -2,7 +2,7 @@ import {z} from 'zod'
 import {decidePrice, priceModes, quoteScenes, registerQuote, replayQuote, samplePrice} from '../reference/pricing.mjs'
 
 const samples = z.enum(['base','swap','neither','wait','late','delay','edit','revoked'])
-const wakes = z.enum(['same','narrow','due','off','vendor','internal'])
+const wakes = z.enum(['same','conflict','corrected','narrow','due','off','vendor','internal'])
 const command = z.discriminatedUnion('op', [
   z.strictObject({op:z.literal('sample'), mode:samples}),
   z.strictObject({op:z.literal('estimate'), liters:z.number().int().min(100).max(5000), deltaFen:z.number().int().min(-200).max(300)}),
@@ -26,7 +26,8 @@ type Decision = {
 }
 type Queue = {
   caseId:string, revision:number, pending:string[], reviewAt:number|null, scope:string[],
-  missing:string|null, status:'waiting'|'review'|'locked'|'stopped'|'manual', evidence:string[], runs:number, notice:string|null
+  missing:string|null, status:'waiting'|'review'|'locked'|'stopped'|'manual', evidence:string[], runs:number, notice:string|null,
+  conflict?:{vendorFen:number,internalFen:number}|null
 }
 type State = {
   mode:Mode, liters:number, deltaFen:number, permitDraft:boolean, revision:number, refreshed:boolean, reviewed:boolean,
@@ -109,9 +110,9 @@ export function apply(state:State, cmd:Record<string,unknown>, actor:string):Sta
     if (!s.queue) return fail(409,'当前没有已登记的复查')
     const ev = action.event
     const messages = ev === 'vendor' ? ['S8'] : ev === 'internal' ? ['K9'] : quoteScenes[ev]
-    const at = ev === 'due' ? 510 : 490
+    const at = ev === 'due' ? 510 : ev === 'corrected' ? 500 : 490
     const next:Queue = replayQuote(s.queue, messages, at)
-    if (s.queue.status !== 'waiting' || (next.status === 'waiting' && s.queue.pending.length === next.pending.length)) return s
+    if (s.queue.status !== 'waiting' || JSON.stringify(next) === JSON.stringify(s.queue)) return s
     s.queue = next
     s.at = at
     if (next.status === 'review') {
@@ -124,6 +125,8 @@ export function apply(state:State, cmd:Record<string,unknown>, actor:string):Sta
       s.decision = {status:next.status === 'locked' ? 'skip':'stop', draft:false, notify:'none', externalReads:0, sendQuote:false}
       s.history = []
       note(next.status === 'locked' ? '范围已收窄为甲线，旧回调与复查点均已取消。' : '经办人叫停，取消全部订阅与待发通知。')
+    } else if (next.conflict) {
+      note('S8 为每升 0.40 元，K9 为 0.30 元。两份依据不一致，保留 08:30 复查。')
     } else {
       note('已记录 ' + next.evidence.join('、') + '。还需 ' + next.pending.join('、') + '，保留原预约。')
     }
@@ -137,7 +140,8 @@ export function apply(state:State, cmd:Record<string,unknown>, actor:string):Sta
 export function view(s:State, actor:string) {
   if (!['director','lin'].includes(actor)) return null
   if (s.decision.status === 'stop') return actor === 'director'
-    ? {stopped:true as const, mode:s.mode, at:s.at, reason:s.mode === 'revoked' ? '投递前撤回权限，原结果已隔离。' : '经办人已叫停，订阅和复查均已取消。'}
+    ? {stopped:true as const, mode:s.mode, at:s.at, revision:s.revision, caseId:s.queue?.caseId ?? null,
+      reason:s.mode === 'revoked' ? '投递前撤回权限，原结果不再投递。' : '经办人已叫停，订阅和复查均已取消。'}
     : null
   const changed = s.queue?.status === 'locked'
   const options = {...samplePrice, ...priceModes[s.mode]}
@@ -146,7 +150,7 @@ export function view(s:State, actor:string) {
   return {
     stopped:false as const, mode:s.mode, at:s.at, decision:s.decision, reviewed:s.reviewed, revision:s.revision,
     history:s.history, queue:s.queue && {...s.queue,notice:queueNotice(s)}, deadline:options.deadline, rateAt:options.rateAt, permitDraft:s.permitDraft,
-    terms:terms(s).filter(q => !changed || q.lane === '甲').map(q => ({lane:q.lane, fuel:q.fuel, revision:q.revision})),
+    terms:terms(s).filter(q => !changed || q.lane === '甲').map(q => ({lane:q.lane, fuel:q.fuel, revision:q.revision, contractId:q.lane==='甲'?'QA':'QB'})),
     query, notice: verified || (s.mode === 'late' && !changed) || s.queue?.evidence.includes('S8') ?
       {revision:s.queue?.evidence.includes('S8') ? 3 : 2, effective:s.mode==='late' && !s.queue?.evidence.includes('S8') ? 600 : 420,
       deltaFen:samplePrice.notice.priceDeltaFen} : null,

@@ -7,7 +7,7 @@ import './business.css'
 type Active = Extract<PricingView,{stopped:false}>
 const scenarios = {
   base:'乙线浮动',swap:'互换条款',neither:'两线锁价',wait:'缺原通知',
-  late:'10 点生效',delay:'延后交报价',edit:'条款更新',revoked:'投递前撤权',
+  late:'10 点生效',delay:'延后交报价',edit:'条款更新',revoked:'投递前撤权 · 模拟',
 }
 const format = (value:number) => value.toLocaleString('zh-CN',{maximumFractionDigits:2})
 const time = (n:number) => String(Math.floor(n % 1440 / 60)).padStart(2,'0') + ':' + String(n % 60).padStart(2,'0')
@@ -25,7 +25,7 @@ function Sources({data:d}:FlowProps<Active>) {
     </div>
     <div className="bx-evidence">
       <article><span className="bx-icon"><FileText/></span><div>
-        <div className="bx-row bx-spread"><b>会议承诺</b><small>周一纪要</small></div>
+        <div className="bx-row bx-spread"><b>会议承诺</b><small>M-01 · 周一纪要</small></div>
         <p>林岚负责{stopped?'甲线':'两条线路'}，{deadline} 前提交运价。</p>
         <div className="bx-caption">计价基准仍为周二 {time(d.rateAt)}。</div></div>
       </article>
@@ -35,9 +35,9 @@ function Sources({data:d}:FlowProps<Active>) {
         <div className="bx-caption">跳过重复报道，留出原文查询额度。</div></div>
       </article>
       <article><span className="bx-icon"><Truck/></span><div>
-        <div className="bx-row bx-spread"><b>线路合同</b><small>本人负责</small></div>
+        <div className="bx-row bx-spread"><b>线路合同</b><small>QA / QB · 本人负责</small></div>
         {d.terms.map(term=><div key={term.lane} className="bx-lane">
-          <span>{term.lane}线 <small>v{term.revision}</small></span>
+          <span>{term.lane}线 <small>{term.contractId} · v{term.revision}</small></span>
           {term.fuel==='float' ? <b>随 S8 调整</b> : <span className="bx-caption"><LockKeyhole/> 本月锁价</span>}
         </div>)}
       </div></article>
@@ -120,13 +120,19 @@ function Waiting({data:d,actor,send,busy}:FlowProps<Active>) {
       <span className="bx-pill warm">{queue.caseId} · 修订 {queue.revision}</span>
     </div>
     <div className="bx-wait-clock"><Clock3/><div><b>08:30</b><div>最迟复查时间</div></div></div>
-    <p className="bx-copy">等待原文与内部核价，两项都到齐再试算。日报没有更新，后台也会按时复查。</p>
+    <div className="bx-caption">模拟时钟 · 本地事件回放</div>
+    <p className="bx-copy">等待原文与内部核价，两项一致才试算。日报没有更新，后台也会按时复查。</p>
     {(['S8','K9'] as const).map(id=><div key={id} className="bx-row bx-spread bx-lane"><span>{id==='S8'?'供应商更新 S8':'内部核价 K9'}</span>
       <span className={'bx-pill'+(queue.pending.includes(id)?' warm':'')}>{queue.pending.includes(id)?'等待中':'已核实'}</span></div>)}
+    {queue.conflict && <div className="bx-callout"><b>两份依据相差 0.10 元／升</b><p>S8 为 0.40 元／升，K9 为 0.30 元／升。暂停备稿，等待一致的核价版本。</p></div>}
     {actor==='director' && <>
       <div className="bx-row bx-gap">
         <button className="btn primary" disabled={busy} onClick={()=>wake('same')}>08:10 两个回调<ArrowRight/></button>
-        <button className="btn" disabled={busy} onClick={()=>wake('due')}>08:30 仍缺证</button>
+        <button className="btn" disabled={busy} onClick={()=>wake('due')}>{queue.conflict?'08:30 仍冲突':'08:30 仍缺证'}</button>
+      </div>
+      <div className="bx-row bx-gap">
+        <button className="bx-chip" disabled={busy || !!queue.conflict} onClick={()=>wake('conflict')}>差一角</button>
+        {queue.conflict && <button className="btn primary" disabled={busy} onClick={()=>wake('corrected')}>08:20 核价更正</button>}
       </div>
       <div className="bx-row bx-gap">{readings.map(([event,label])=><button key={event} className="bx-chip"
         disabled={busy || (event==='vendor' && queue.evidence.includes('S8')) || (event==='internal' && queue.evidence.includes('K9'))}
@@ -155,6 +161,13 @@ export default function Pricing(props:FlowProps<PricingView>) {
         aria-pressed={d.mode===id} onClick={()=>void send({op:'sample',mode:id})}>{label}</button>)}
     </div>}
     {d.stopped ? <div className="panel bx-empty"><ShieldOff/><h3>已停止本次跟进</h3><p>{d.reason}</p>
+      <div className="bx-row bx-stop-facts">
+        <span className="bx-pill muted">记录时刻 周二 {time(d.at)}</span>
+        <span className="bx-pill muted">样本修订 v{d.revision}</span>
+        {d.caseId && <span className="bx-pill muted">{d.caseId}</span>}
+        <span className="bx-pill muted">客户发送未执行</span>
+      </div>
+      <div className="bx-caption">原任务操作会被拒绝（409）；原结果不再投递。</div>
       <button className="btn primary" disabled={busy} onClick={()=>void send({op:'sample',mode:'base'})}><RotateCcw/>新建演练</button>
     </div> : <>
       <div className="bx-row bx-spread bx-sim">

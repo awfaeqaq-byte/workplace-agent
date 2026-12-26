@@ -4,32 +4,45 @@ function registerQuote() {
     missing:'乙线生效油价',status:'waiting',evidence:[],runs:0,notice:null}
 }
 const quoteScenes={
-  wait:[],same:['K9','S8'],narrow:['K9','S8','onlyA'],due:[],off:['K9','stop','S8']
+  wait:[],same:['K9','S8'],conflict:['K9','S8','conflict'],corrected:['K9','S8','corrected'],narrow:['K9','S8','onlyA'],due:[],off:['K9','stop','S8']
 }
 function replayQuote(state,events,now=490){
   const r=structuredClone(state)
   if(r.status!=='waiting')return r
   const settle=status=>Object.assign(r,{status,reviewAt:null,pending:[]})
   if(events.includes('stop')||events.includes('onlyA')){
-    r.revision++;r.evidence=[];r.missing=null
+    r.revision++;r.evidence=[];r.missing=null;r.conflict=null
     r.scope=events.includes('stop')?[]:['甲']
     return settle(r.scope.length?'locked':'stopped')
   }
   for(const ev of events)if(r.pending.includes(ev)){
     r.evidence.push(ev);r.pending=r.pending.filter(k=>k!==ev)
   }
-  // 为本例固定两条获准记录内容一致，缺任意一条则不能完成交叉核验。
-  if(!r.pending.length || now>=r.reviewAt){
+  if(events.includes('conflict')){
+    if(!r.conflict)r.runs++
+    r.conflict={vendorFen:40,internalFen:30}
+    r.missing='一致的有效核价';r.notice='两份依据不一致'
+    return r
+  }
+  if(events.includes('corrected')){
+    if(!r.conflict)return r
+    r.conflict=null;r.missing=null;r.notice='试算稿待核对'
     r.runs++
-    r.notice=r.pending.length?'人工核价':'试算稿待核对'
-    if(!r.pending.length)r.missing=null
-    return settle(r.pending.length?'manual':'review')
+    return settle('review')
+  }
+  // 缺任意一条或两份内容不一致都不能完成交叉核验。
+  const ready=!r.pending.length&&!r.conflict
+  if(ready || now>=r.reviewAt){
+    r.runs++
+    r.notice=ready?'试算稿待核对':'人工核价'
+    if(ready)r.missing=null
+    return settle(ready?'review':'manual')
   }
   return r
 }
 // 本地规则回放。结构化会议记录、报价和供应商页均为合成数据。
 const samplePrice = {
-  owner:'林岚', promise:{owner:'林岚', deadline:540, lanes:['甲','乙']},
+  owner:'林岚', promise:{id:'M-01', owner:'林岚', deadline:540, lanes:['甲','乙']},
   now:440, deadline:540, allowed:true, permitDraft:true, active:true, budget:1,
   news:'D7', quotes:[
     {lane:'甲', revision:1, owner:'林岚', fuel:'locked', liters:1000, margin:1200, vendor:'S8'},
@@ -75,7 +88,7 @@ function decidePrice(change={}) {
   const delta=n.priceDeltaFen*q.liters/100
   const urgent=s.deadline-s.now<=120 && delta>0
   return end('verified',{...fetch,delta,margin:q.margin-delta,draft:s.permitDraft===true,
-    notify:urgent?'owner':'digest',evidence:[s.news,n.source+'-v'+n.rev,q.lane+'-v'+q.revision]})
+    notify:urgent?'owner':'digest',evidence:[s.promise.id,s.news,n.source+'-v'+n.rev,(q.lane==='甲'?'QA':'QB')+'-v'+q.revision]})
 }
 
 export { registerQuote,quoteScenes,replayQuote,samplePrice,priceModes,decidePrice }
