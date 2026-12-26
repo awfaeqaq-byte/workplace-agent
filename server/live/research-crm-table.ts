@@ -1,4 +1,4 @@
-import {crmHeaders,noticeHeaders} from '../../shared/research-crm.ts'
+import {crmHeaders,crmRegionKey,noticeHeaders} from '../../shared/research-crm.ts'
 import {looksInjected} from './research-review.ts'
 
 const aliases:Record<string,string[]>={
@@ -15,9 +15,9 @@ const aliases:Record<string,string[]>={
   渠道:['来源渠道','获客渠道','channel'],
   来源:['发布方','原件编号','source']
 }
-export const key=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/\s+/g,'')
+export const key=crmRegionKey
 // oxlint-disable-next-line no-control-regex -- Reject or strip control bytes at the input boundary.
-const valid=(s:string)=>s.length<=90&&!/[\n\r<>\u0000-\u001f]/.test(s)&&!looksInjected(s)
+const valid=(s:string)=>s.length<=90&&!/[\n\r<>\u0000-\u001f]|\p{Cf}/u.test(s)&&!looksInjected(s)
 const id=/^[\p{L}\d][\p{L}\d./_-]{1,44}$/u
 export const day=86_400_000
 export const iso=(date:number)=>new Date(date).toISOString().slice(0,10)
@@ -98,8 +98,8 @@ export function enquiries(raw:string){
   const {records,fields}=decode(raw)
   const rows:Enquiry[]=records.map(({ref,field:f})=>{
     const date=dayOf(f.确认日期)
-    if(!id.test(f.询盘编号)||!id.test(f.项目编号)||!id.test(f.客户编号)||!f.客户全称||!f.地区||!f.主题||!f.状态||date==null)
-      throw Error(ref+'缺少有效的编号、主体、地区、主题、状态或确认日期。日期请使用 YYYY-MM-DD。')
+    if(!id.test(f.询盘编号)||!id.test(f.项目编号)||!id.test(f.客户编号)||!f.客户全称||!f.主题||!f.状态||date==null)
+      throw Error(ref+'缺少有效的编号、主体、主题、状态或确认日期。日期请使用 YYYY-MM-DD。')
     return {row:ref,lead:f.询盘编号,project:f.项目编号,customer:f.客户编号,party:f.客户全称,region:f.地区,
       status:f.状态,topic:f.主题,channel:f.渠道,date}
   })

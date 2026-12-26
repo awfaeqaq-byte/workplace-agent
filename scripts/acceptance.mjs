@@ -26,7 +26,7 @@ const tasks=[
   ...[
     'browser','workbench-browser','workbench-routing','review-feed-browser','briefing-browser','chat-ui','workspace-ui','local-web-review','live-agency-local','codex-live-check','codex-studio-audit','codex-studio-browser','codex-privacy-audit',
     'codex-deployment-audit','codex-load-audit','codex-recovery-audit','codex-reconnect-audit','codex-live-reconnect','codex-team-audit','codex-ops-audit','codex-watch-audit',
-    'codex-research-audit','codex-research-crm-browser','codex-research-policy-pages','codex-research-bid','companion-browser','companion-duty-browser','team-browser',
+    'codex-research-audit','codex-research-crm-browser','codex-research-crm-region-browser','codex-research-policy-pages','codex-research-bid','companion-browser','companion-duty-browser','team-browser',
     'live-work-source-browser','studio-start','draft-files','workbook-browser','sheet-drafts','live-calendar-browser','meeting-followup-browser','meeting-calendar-browser',
     'studio-references','studio-followup','live-discovery-quotes-browser','live-equipment-browser','live-inspection-browser','meeting-minutes-corrections',
     ...(process.platform==='win32'?[]:['codex-preview','chat-web-entry']),

@@ -1,14 +1,15 @@
 import {domainToUnicode} from 'node:url'
 import {runRules} from '../../shared/monitor.mjs'
 import type {LiveEvidence,LiveJob,LiveRun} from '../../shared/live.ts'
-import {crmThemes,type CrmInsight,type CrmProject,type CrmPeriod} from '../../shared/research-crm.ts'
+import {crmThemes,regionSummary,type CrmInsight,type CrmProject,type CrmPeriod,type CrmRow} from '../../shared/research-crm.ts'
 import {sensitive} from '../chat/content.ts'
 import {readFeed} from './feed.ts'
 import type {Network} from './sources.ts'
-import {hash} from './research-review.ts'
+import {hash,looksInjected} from './research-review.ts'
 import {runResearch} from './research.ts'
 import {decideFollowUp} from './decisions.ts'
 import {day,dayOf,iso,key,enquiries,publications,online,cancelled,tentative,type Enquiry,type News} from './research-crm-table.ts'
+import {compareRegions,channelKind,knownRegion,regionKey,notable} from './research-crm-regions.ts'
 
 function index<T>(items:T[],field:(v:T)=>string){
   const result=new Map<string,T[]>()
@@ -21,34 +22,72 @@ function index<T>(items:T[],field:(v:T)=>string){
 }
 const unique=<T>(items:T[],extract:(v:T)=>string)=>index(items,extract).size
 const confirmed=/^(?:已确认|确认|有效|已核实|已成交|confirmed|won)$/i
-const cleanChannel=(s:string)=>s&&!/不详|未知|缺失|不明|待核|未标|^[-—/]+$/.test(s)
-const organic=(v:Enquiry)=>cleanChannel(v.channel)&&!/展会|会展|博览会|展览|展销会|trade show/i.test(v.channel.replace(/非展会|无展会/g,''))
+const withdrawnStatus=/^(?:已?(?:取消|撤销|撤回|无效|作废|关闭|失效|撤单)|cancelled|canceled|withdrawn|revoked|invalid)$/i
+const inactiveStatus=/^(?:待确认|待核(?:实|查)?|未确认|已?(?:流失|拒绝)|未成交|pending|lost|rejected)$/i
+const organic=(v:Enquiry)=>channelKind(v.channel)==='other'
 const rate=(n:number,t:number)=>Number((100*n/t).toFixed(1))+'%'
 
-function concentrate(rows:Enquiry[],today:number,complete:boolean,crm:CrmInsight,counter:string[]){
+function concentrate(rows:Enquiry[],today:number,crm:CrmInsight,counter:string[],requested?:string){
   // A row is a source record, not necessarily a fresh opportunity. Inconsistent
   // identities or conflicting dates are held out instead of choosing by order.
   const byLead=index(rows,r=>r.lead)
   const clashes=new Set([...byLead].filter(([,a])=>unique(a,r=>r.project)>1).map(([k])=>k))
   const confirmedRows:Enquiry[]=[]
+  const ledger=new Map<Enquiry,CrmRow>()
+  function mark(r:Enquiry,bucket:CrmRow['bucket'],sameAs?:string){
+    ledger.set(r,{row:r.row,id:r.project,customer:r.customer,date:iso(r.date),region:r.region,channel:r.channel,status:r.status,bucket,sameAs})
+  }
   let disputed=0,unknown=0
   for(const group of index(rows,r=>r.project).values()){
     const [first]=group
     const conflict=group.some(r=>clashes.has(key(r.lead)))||
       unique(group,r=>JSON.stringify([r.customer,r.party,r.region,r.date,r.topic,r.channel,r.status]))>1
-    if(conflict||first.date>today){disputed+=group.length;continue}
+    if(conflict||first.date>today){
+      disputed+=group.length
+      for(const r of group)mark(r,conflict?'conflict':'future')
+      continue
+    }
+    if(first.date<today-179*day){
+      for(const r of group)mark(r,'outside')
+      continue
+    }
     if(!confirmed.test(first.status)){
-      if(!/已取消|待确认|待核|撤销|撤回|无效|未确认|作废|流失|未成交|已关闭|已拒绝|已失效/.test(first.status))unknown+=group.length
+      const bucket=withdrawnStatus.test(first.status)?'withdrawn':inactiveStatus.test(first.status)?'inactive':'unknown'
+      if(bucket==='unknown')unknown+=group.length
+      for(const r of group)mark(r,bucket)
       continue
     }
     crm.duplicates+=group.length-1
-    if(first.date>=today-179*day)confirmedRows.push(first)
+    confirmedRows.push(first)
+    mark(first,first.date>=today-89*day?'current':'previous')
+    for(const r of group.slice(1))mark(r,'duplicate',first.row)
   }
   crm.excluded=rows.length-confirmedRows.length-crm.duplicates
-  if(disputed)counter.push(disputed+' 行含冲突的项目或询盘编号、不同字段口径、未来日期，未纳入。请核实后重导。')
-  if(unknown)counter.push(unknown+' 行状态未识别，未纳入。请核对导出阶段。')
   const current=confirmedRows.filter(r=>r.date>=today-89*day).sort((a,b)=>b.date-a.date||key(a.project).localeCompare(key(b.project)))
   const previous=confirmedRows.filter(r=>r.date<today-89*day)
+  const identity=(r:Enquiry)=>JSON.stringify([r.party,r.region])
+  function identify(field:(r:Enquiry)=>string,other:(r:Enquiry)=>string){
+    for(const group of index(confirmedRows,field).values()){
+      if(unique(group,other)>1)for(const r of group)ledger.get(r)!.issue='identity'
+    }
+  }
+  identify(identity,r=>r.customer)
+  identify(r=>r.customer,identity)
+  for(const r of confirmedRows)if(!knownRegion(r.region))ledger.get(r)!.issue='region'
+  crm.audit=rows.map(r=>ledger.get(r)!)
+  const checks:{reason:string;next:string}[]=[]
+  const pause=(reason:string,next:string)=>checks.push({reason,next})
+  const conflicts=crm.audit.filter(r=>r.bucket==='conflict').length
+  if(conflicts)pause(conflicts+' 行项目或询盘字段相互冲突，已整组排除。','在“需核实”中核对项目号、地区和撤销状态，向 CRM 经办人确认最新记录。')
+  if(disputed>conflicts)pause((disputed-conflicts)+' 行确认日期在未来，尚未计入。','核对日期、时区和录入错误，重新导出明细。')
+  if(unknown)pause(unknown+' 行状态未识别，尚未计入。','核实 CRM 阶段是否已确认，统一状态名称后再比较。')
+  if(crm.audit.some(r=>r.issue==='region'))pause('存在地区缺失或不明确的项目，暂缓趋势判断。','在“需核实”中找到缺项，补齐地区列后再比较。')
+  if(crm.audit.some(r=>r.issue==='identity'))pause('客户编号与全称、地区未能一一对应。','在“需核实”中核对客户更名、迁区或重复编号，合并主档后再比较。')
+  if(!crm.complete)pause('两期字段口径或覆盖范围未经确认，只报告已导入记录。','核对完整的两期明细和过滤条件，确认两期可比后再比较。')
+  else if(crm.completeDate!==iso(today))pause('导出明细跨日未更新，无法确认新一天的覆盖范围。','请导入新批次。若核实记录确实未变，请更新导出批次并重新确认两期完整。')
+  for(const check of checks)counter.push(check.reason)
+  const hold=checks[0]
+  crm.regional=compareRegions({previous,current,today,requested,hold})
   const sample=current.slice(0,10)
   crm.sample=sample.map(r=>({row:r.row,date:iso(r.date),id:r.project,topic:r.topic}))
   const top=[...index(sample,r=>r.topic).values()].sort((a,b)=>b.length-a.length)[0]??[]
@@ -59,23 +98,19 @@ function concentrate(rows:Enquiry[],today:number,complete:boolean,crm:CrmInsight
   else if(top.length<3||top.length/sample.length<.6)counter.push('同一主题没有同时满足至少 3 个项目、占比至少 60%。')
   else if(!tied&&!disputed&&!unknown){
     crm.focus=top[0].topic
-    const identity=(r:Enquiry)=>JSON.stringify([r.party,r.region])
-    const conflicts=[...index(confirmedRows,identity).values()].some(s=>unique(s,r=>r.customer)>1)||
-      [...index(confirmedRows,r=>r.customer).values()].some(s=>unique(s,identity)>1)
     function period(list:Enquiry[],offset:number):CrmPeriod{
       const relevant=list.filter(r=>key(r.topic)===key(top[0].topic))
       return {count:relevant.length,total:list.length,clients:unique(relevant,identity),organic:relevant.filter(organic).length,
         from:iso(today-(89+offset)*day),through:iso(today-offset*day)}
     }
     const a=crm.previous=period(previous,90),b=crm.current=period(current,0)
-    if(!complete)counter.push('两期字段口径或覆盖范围未经确认，只报告样本集中度。')
-    else if(conflicts)counter.push('客户编号与全称、地区未能一一对应。客户数只按全称和地区去重，暂停趋势判断。')
-    else if(a.total<5)counter.push('上期少于 5 个项目，不足以作同口径趋势比较。')
-    else if(confirmedRows.some(r=>!cleanChannel(r.channel)))counter.push('渠道标签未齐，不能把缺失渠道当作非展会。')
+    if(hold)return confirmedRows
+    if(a.total<5)counter.push('上期少于 5 个项目，不足以作同口径趋势比较。')
     else if(b.count*a.total>a.count*b.total&&b.count<=a.count){
       crm.trend='denominator'
       counter.push('占比上升但本主题绝对数未增长。请先查其他主题从 '+(a.total-a.count)+' 条降到 '+(b.total-b.count)+' 条的原因。')
-    }else if(b.count>a.count&&b.organic<=a.organic){
+    }else if(confirmedRows.some(r=>channelKind(r.channel)==='unknown'))counter.push('渠道标签未齐，不能把缺失渠道当作非展会。')
+    else if(b.count>a.count&&b.organic<=a.organic){
       crm.trend='channel'
       counter.push('扣除展会后没有增长。先核对展会批次与后续成交，不能把活动引流解释为市场增长。')
     }else if(b.clients<2)counter.push('本期同主题询盘集中在同一客户，先核对是否是拆单。')
@@ -98,7 +133,7 @@ function matchProjects(news:News[],rows:Enquiry[],valid:Enquiry[],today:number,c
     const deny=(state:CrmProject['state'],reason:string)=>results.push({...base,state,reason})
     if(list.some(n=>cancelled.test(n.status)&&!tentative.test(n.status)))blocked.add(hash(project))
     if(blocked.has(hash(project))){deny('blocked','原件含撤销、更正或终止。暂停本项目，先取得新的有效公告。');continue}
-    if(list.some(n=>!n.party||!n.region||!n.topic||!positive.test(n.status)||n.date==null||n.date>today||n.date<today-89*day)){
+    if(list.some(n=>!n.party||!knownRegion(n.region)||!n.topic||!positive.test(n.status)||n.date==null||n.date>today||n.date<today-89*day)){
       deny('ambiguous','缺少明确主体、地区、主题、状态或近期发布日期，暂不拟稿。');continue
     }
     if(unique(list,n=>JSON.stringify([n.party,n.region,n.topic]))!==1){deny('ambiguous','同号原件的主体、地区或主题不一致，先向原发布方核验。');continue}
@@ -129,6 +164,7 @@ export async function investigateCrm(job:LiveJob,signal:AbortSignal,transport?:N
   signal.throwIfAborted()
   const input=job.crm
   if(!input?.confirmed||!input.source.trim()||job.urls.length||job.query||job.policy||job.onSignal||
+    input.region&&(input.region.length>50||/[<>\p{Cc}\p{Cf}]/u.test(input.region)||looksInjected(input.region)||sensitive(input.region))||
     job.research&&(job.research.topic!=='public'||!crmThemes.some(t=>t===job.research?.subject)||job.research.domains.length))
     throw Error('请先核对本岗位 CRM 资料来源与独立的行业检索权限。')
   const at=new Date().toISOString(),today=dayOf(iso(Date.parse(at)+8*3600000))!
@@ -145,10 +181,18 @@ export async function investigateCrm(job:LiveJob,signal:AbortSignal,transport?:N
   const prev=job.runs[0]
   const prior=prev?.discovery?.crm
   const crm:CrmInsight={source:input.source,fields,rows:rows.length,duplicates:0,excluded:0,hits:0,sample:[],projects:[],trend:'unknown',withheld:prior?.withheld??job.book?.withheldProjects??[]}
+  crm.complete=input.complete
+  // Reordering the same records or converting a CSV to JSON does not establish
+  // that the new day's export was covered. An explicit new batch can do that.
+  if(input.complete){
+    crm.batch=hash([input.source,[...new Set(rows.map(r=>JSON.stringify([r.lead,r.project,r.customer,r.party,r.region,r.date,r.topic,r.status,r.channel])))].sort()])
+    crm.completeDate=prior?.completeDate&&prior.batch===crm.batch?prior.completeDate:iso(today)
+  }
   const report:LiveRun={goal:job.goal,at,summary:'',findings:[],next:[],changes:[],evidence:docs,metrics:[],warnings:[],
     trace:['仅在本岗位解析 CRM。来源由本人声明，未直连 CRM 或核验原系统权限。'],steps:['核对询盘字段','按项目去重','比较两个 90 天窗口'],reused:false}
   const counter:string[]=[]
-  const valid=concentrate(rows,today,input.complete,crm,counter)
+  const valid=concentrate(rows,today,crm,counter,input.region)
+  if(crm.regional)report.steps!.push('核对地区与分母')
   if(job.research){
     const local=[...new Set(rows.flatMap(r=>[r.customer,r.lead,r.project,r.party]).map(key))]
     const guard=(url:URL)=>{
@@ -176,15 +220,27 @@ export async function investigateCrm(job:LiveJob,signal:AbortSignal,transport?:N
   const evidence=['[1] '+input.source+' 共 '+rows.length+' 行，合并重复 '+crm.duplicates+' 行，排除 '+crm.excluded+' 行。近 90 天取最近 '+crm.sample.length+' 个已确认项目。']
   const next:string[]=[]
   let summary='CRM 询盘核查 · '
+  const regional=crm.regional,region=regional?.requested||regional?.notable?regional.items[0]:undefined
+  if(region&&regional){
+    summary+=regionSummary(region)
+    if(regional.notable>1)summary+='共 '+regional.notable+' 个地区需核对。'
+    next.push(region.next)
+    for(const t of [region.previous,region.current])evidence.push(t.from+' 至 '+t.through+' · '+region.region+
+      ' 计入 '+t.count+' / '+t.total+'，其他记录 '+(t.total-t.count)+'，按客户编号去重 '+t.clients+' 个。')
+    counter.push('按明细中的地区原标签统计，不推测国家归属。非展会只表示已知渠道分类，不能证明自然获客。')
+  }
+  if(regional&&regional.total>regional.items.length)counter.push('共 '+regional.total+' 个地区标签，显示前 '+regional.items.length+' 个，请指定地区核对其余标签。')
   if(crm.focus&&crm.current&&crm.previous){
     const a=crm.previous,b=crm.current
-    summary+=crm.focus+' 在最近 '+crm.sample.length+' 条中占 '+crm.hits+' 条（'+rate(crm.hits,crm.sample.length)+'）。'
-    summary+=crm.trend==='increase'?'两期占比、绝对数及非展会项目同时上升，建议抽查质量。':
+    const subject='主题「'+crm.focus+'」在最近 '+crm.sample.length+' 条中占 '+crm.hits+' 条（'+rate(crm.hits,crm.sample.length)+'）。'+
+      (crm.trend==='increase'?'两期占比、绝对数及非展会项目同时上升，建议抽查质量。':
       crm.trend==='denominator'?'其他主题减少，不能据占比推断增长。':
-      crm.trend==='channel'?'扣除展会后未增长。':crm.trend==='flat'?'没有同时增长。':'历史口径或样本仍需核实。'
+      crm.trend==='channel'?'扣除展会后未增长。':crm.trend==='flat'?'没有同时增长。':'历史口径或样本仍需核实。')
+    if(region)evidence.push(subject)
+    else summary+=subject
     for(const t of [a,b])evidence.push(t.from+' 至 '+t.through+' · 同主题 '+t.count+' / '+t.total+'，来自 '+t.clients+' 家客户，明确非展会 '+t.organic+' 个。')
-    next.push(crm.trend==='increase'?'抽查新增询盘的预算、阶段与成交记录，再决定是否加大投入。':'先补齐两期口径、渠道标签并核对其他主题分母。')
-  }else summary+='没有足够依据提出集中方向。'
+    if(!region||crm.trend==='increase')next.push(crm.trend==='increase'?'抽查同主题询盘的预算、阶段与成交记录，再决定是否加大投入。':'先核对两期口径、渠道标签和其他主题分母。')
+  }else if(!region)summary+='没有足够依据提出集中方向。'
   if(projects.length){
     evidence.push(news.length+' 条原件或转载按项目号归并为 '+projects.length+' 个项目，'+linked.length+' 个通过主体和同主题询盘核对。')
     if(blocked.length)summary+=' '+blocked.length+' 个项目涉及撤销或更正，暂停跟进。'
@@ -194,18 +250,24 @@ export async function investigateCrm(job:LiveJob,signal:AbortSignal,transport?:N
   if(!next.length)next.push('补充已确认、可去重的询盘明细，再按同口径复查。')
   counter.push('项目号合并不能证明多个发布方相互独立。询盘集中也不能证明市场增长或已获订单。')
   const search=crm.focus?crmThemes.find(t=>key(crm.focus!).includes(key(t)))??'行业招标':undefined
-  const id=hash([job.goal,input.source,crm.focus,crm.hits,crm.sample.length,crm.current&&[crm.current.count,crm.current.total,crm.current.clients,crm.current.organic],
+  const id=hash([job.goal,input.source,crm.complete,regional?.requested,regionKey(regional),crm.focus,crm.hits,crm.sample.length,crm.current&&[crm.current.count,crm.current.total,crm.current.clients,crm.current.organic],
     crm.previous&&[crm.previous.count,crm.previous.total,crm.previous.organic],crm.trend,projects.map(p=>[p.id,p.state,p.draft]).sort(),unsafe]).slice(0,24)
   const withdrawn=prior?.projects.some(old=>old.state==='linked'&&!linked.some(p=>p.id===old.id&&p.draft===old.draft))
-  if(withdrawn){
-    report.reassessment='原跟进稿的客户、公告或询价依据已变化，请暂停使用旧稿。'
+  const scopeChanged=prior&&(prior.source!==crm.source||prior.regional?.requested!==regional?.requested||
+    prior.complete!==undefined&&prior.complete!==crm.complete)
+  const oldRegion=prior?.regional?.items.find(notable)
+  const checked=oldRegion&&regional?.items.find(t=>key(t.region)===key(oldRegion.region))
+  const unverified=oldRegion&&oldRegion.state!==checked?.state
+  if(withdrawn||scopeChanged||unverified){
+    report.reassessment=withdrawn?'原跟进稿的客户、公告或询价依据已变化，请暂停使用旧稿。':
+      scopeChanged?'地区或资料范围已变更，旧结论不再沿用。':'原地区判断已变化，请按本轮依据重新核对。'
     report.replaces=prev.signal
     report.changes.push(report.reassessment)
     summary=report.reassessment+summary
   }
   const same=prev?.discovery?.key===id
-  if(!same&&prior)report.changes.push('重新核对了询盘窗口、来源与项目关联。')
-  const priority=withdrawn||blocked.length?'urgent':crm.focus||projects.length||prior?.focus?'review':'quiet'
+  if(!same&&prior&&!report.reassessment)report.changes.push(region?regionSummary(region):'重新核对了询盘窗口、来源与项目关联。')
+  const priority=withdrawn||blocked.length?'urgent':crm.focus||projects.length||prior?.focus||regional?.requested||regional?.notable||scopeChanged||unverified?'review':'quiet'
   report.discovery={crm,priority,key:id,summary,evidence,counter,next,signals:[],search}
   if(priority!=='quiet'){
     report.signal=id

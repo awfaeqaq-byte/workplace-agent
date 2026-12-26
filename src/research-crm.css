@@ -1,0 +1,31 @@
+.crm-region,.crm-rows,.crm-record{display:grid;grid-template-columns:minmax(0,1fr);gap:9px;overflow-wrap:anywhere}
+.crm-region{padding:14px;border:1px solid var(--rule);border-radius:12px;background:#fff;font-size:13px;line-height:1.58}
+.crm-heading,.crm-record>p{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px 10px}
+.crm-heading strong{font-size:15px}
+.crm-heading>span{background:var(--tint);color:var(--mark);border-radius:6px;font-size:12px;font-weight:600;padding:3px 8px}
+.crm-periods{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;font-variant-numeric:tabular-nums;color:#3e5951}
+.crm-periods>div{display:grid;align-content:start;gap:3px;padding:11px;background:#f6f9f8;border-radius:9px}
+.crm-periods>div:nth-child(2){background:#eef7f3}
+.crm-periods small,.crm-fine{color:#526963;font-size:12px}
+.crm-percent{display:flex;align-items:center;gap:10px;margin:2px 0}
+.crm-percent b{font-size:19px;color:var(--ink);letter-spacing:-.25px;line-height:1.45}
+.crm-percent>div{flex:1;height:6px;border-radius:5px;background:#dfece6}
+.crm-percent i{display:block;height:100%;background:#2b7564;border-radius:inherit}
+.crm-periods>div:first-child .crm-percent i{background:#799b91}
+.crm-more .crm-region{margin-top:10px}
+.crm-record{gap:2px;padding-block:8px;border-top:1px solid var(--rule)}
+.crm-record>p>span{font-size:12px;color:#48665d}
+.crm-record>div{color:#526963;font-size:12px}
+.crm-rows{padding-top:8px;gap:4px;font-size:13px}
+.crm-rows .btn{justify-self:center}
+.crm-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:8px;margin-bottom:4px}
+.crm-filters :is(input,select){width:100%;font-size:13px;padding:8px;line-height:1.5}
+.nx-crm .nx-crm-bars{padding-block:5px;border-top:1px solid var(--rule);font-size:13px}
+.nx-crm .nx-crm-bars>div:first-of-type i{opacity:.52}
+@container(max-width:500px){
+  .crm-periods,.crm-filters{grid-template-columns:minmax(0,1fr)}
+  .crm-periods>div{padding:9px}
+  .crm-region{padding:10px}
+  .crm-filters :is(input,select){font-size:16px}
+  .crm-ledger summary{min-height:36px}
+}
