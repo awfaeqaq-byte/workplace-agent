@@ -438,7 +438,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
       </div>
     </div>
     <MeetingRoom name={people[actor][0]} sessionRev={sessionRev} onDraft={(...args)=>{if(workspaceOwner()===owner)leave(()=>onDraft(...args))}}
-      review={review} focusSource={focusSource} importing={importing} entry={entry} onMinutes={receive}/>
+      review={review} focusSource={focusSource} importing={importing} entry={entry} onMinutes={receive} stopDictation={active?stop:undefined}/>
     {receipts.map(record=><MeetingMinutes key={record.id} record={record} options={options} sessionRev={sessionRev}
       removed={removed} memory={record.session?.editor??record} expanded dismiss={()=>remember(receipts.filter(r=>r.id!==record.id))}
       activate={record.raw.length<=transcriptLimit&&!importing&&!active?()=>activate(record):undefined}/>)}

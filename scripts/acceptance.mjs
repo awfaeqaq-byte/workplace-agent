@@ -30,7 +30,7 @@ const tasks=[
     'live-work-source-browser','studio-start','draft-files','workbook-browser','sheet-drafts','live-calendar-browser','meeting-followup-browser','meeting-calendar-browser',
     'studio-references','studio-followup','live-discovery-quotes-browser','live-equipment-browser','live-inspection-browser','meeting-minutes-corrections',
     ...(process.platform==='win32'?[]:['codex-preview','chat-web-entry']),
-    'meeting-room-browser','meeting-triage-browser','meeting-minutes-browser','meeting-minutes-migration','meeting-minutes-followup','meeting-recovery-browser','meeting-guests-browser','meeting-leave-browser','team-handoff-browser','live-policy-browser',
+    'meeting-room-browser','meeting-preparation-browser','meeting-triage-browser','meeting-minutes-browser','meeting-minutes-migration','meeting-minutes-followup','meeting-recovery-browser','meeting-guests-browser','meeting-leave-browser','team-handoff-browser','live-policy-browser',
     'computer-form','computer-report','computer-workspace','bridge-web','service-http','service-check'
   ].map(id=>[id,['test/'+id+'.mjs']])
 ]

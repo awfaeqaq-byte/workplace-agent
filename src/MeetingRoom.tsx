@@ -2,21 +2,24 @@ import {editorMemory,workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import {containsPrivateGoal} from './workbench-intent.ts'
 import {useMeetingActivity,useMeetingControl} from './meeting-leave.tsx'
 import {Confirm} from './ui.tsx'
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowUpRight,Check,ChevronDown,FileText,Radio,ShieldCheck,ExternalLink} from 'lucide-react'
 import type {LiveState,LiveJob} from '../shared/live.ts'
 import {dayAt,roomLimits,wall,type RoomCommand,type RoomNote,type RoomResponse,type RoomView} from '../shared/meeting-room.ts'
 import {formatTranscript,meetingLink,type MeetingIntent,type MinuteRecord,type TranscriptLine} from '../shared/meeting-minutes.ts'
 import {acquireCapture} from './meeting-audio.ts'
-import {MeetingCapture,MeetingMethods,TranscriptFeed,type CaptureControl} from './MeetingCapture.tsx'
+import {MeetingCapture,MeetingMethods,MeetingPreparation,TranscriptFeed,type CaptureControl} from './MeetingCapture.tsx'
 import type {MeetingMethod} from '../shared/meeting-links.ts'
 import {MeetingGuests,useMeetingGuests} from './MeetingGuests.tsx'
 import {ownLocalJob} from '../shared/meeting-guests.ts'
 
 type Props={sessionRev:number;name:string;review:(note:RoomNote)=>void;focusSource:()=>void;importing:boolean;onDraft:(goal:string,notes:string,reviewAt?:string)=>void
-  entry?:MeetingIntent;onMinutes:(record:MinuteRecord)=>void}
+  entry?:MeetingIntent;onMinutes:(record:MinuteRecord)=>void;stopDictation?:()=>void}
 type CaptionDraft={roomId:string;text:string;eventId:string}
 const captions=editorMemory<CaptionDraft>()
+// A display preference only. Never remember a microphone or screen grant,
+// a selected device or an invitation link when leaving this page.
+const sourceView=editorMemory<{id:string;mode:MeetingMethod|'caption'}>()
 // A scratch caption is scoped to this authenticated tab and room. Do not
 // carry invitations, tickets, file references or access codes across pages.
 function canRemember(text:string){
@@ -68,13 +71,18 @@ function Event({note,review,disabled}:{note:RoomNote;review:Props['review'];disa
   </article>
 }
 
-export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importing,entry,onMinutes}:Props){
+export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importing,entry,onMinutes,stopDictation}:Props){
   const owner=workspaceOwner()
   const [room,setRoom]=useState<RoomView>()
   const guests=useMeetingGuests(sessionRev,room)
   const [share,setShare]=useState(false)
   const [open,setOpen]=useState(entry?.mode==='listen')
   const [preferred,method]=useState<MeetingMethod>(entry?.url?'tab':entry?.preferred??'room')
+  const [onlyText,showText]=useState(false)
+  const captionInput=useRef<HTMLTextAreaElement>(null)
+  const soundControls=useRef<HTMLDivElement>(null)
+  const preparation=useRef<HTMLDivElement>(null)
+  const orient=useRef(false)
   const [url,setUrl]=useState(entry?.url??'')
   const direct=meetingLink(url.trim())
   const [minutes,setMinutes]=useState(true)
@@ -103,6 +111,30 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   const sending=useRef(false)
   const seq=useRef(0)
   const active=room?.state==='listening'
+  const textMode=active?!room.minutes||onlyText:!minutes||onlyText
+  useLayoutEffect(()=>{
+    if(!orient.current||!active||busy)return
+    orient.current=false
+    const target=textMode?captionInput.current:soundControls.current
+    target?.focus({preventScroll:true})
+    target?.scrollIntoView({block:'nearest'})
+  },[active,busy,textMode])
+  function showPreparation(){
+    if(matchMedia('(max-width:660px)').matches)
+      requestAnimationFrame(()=>preparation.current?.scrollIntoView({block:'start'}))
+  }
+  function selectText(){
+    if(busy)return
+    showText(true);setConsent(false);setOpen(true)
+    if(active){sourceView.save(owner,{id:room.id,mode:'caption'});orient.current=true}
+    else showPreparation()
+  }
+  function selectSound(mode:MeetingMethod){
+    if(busy)return
+    method(mode);showText(false);setOpen(true);setConsent(false)
+    if(!active){setMinutes(true);showPreparation()}
+    else{sourceView.save(owner,{id:room.id,mode});orient.current=onlyText}
+  }
   const text=active&&draft?.roomId===room.id?draft.text:''
   const forReview=room?.notes.filter(n=>!n.jobId&&n.quote).length??0
   const selected=jobs.find(j=>j.id===choice)
@@ -124,7 +156,20 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
           audio:state.transcript.some(l=>l.source!=='caption'),autoCount:state.room.created})
       }
       if(before?.state==='listening'&&changed)setUrl('')
-      if(state.room?.state==='listening'&&changed)setOpen(true)
+      if(state.room?.state==='listening'&&changed){
+        setOpen(true)
+        if(cmd?.op==='invite'){
+          sourceView.save(owner,{id:state.room.id,mode:textMode?'caption':preferred})
+          orient.current=true
+        }else{
+          const previous=!entry&&!before?sourceView.read(owner):undefined
+          const mode=previous?.id===state.room.id?previous.mode:undefined
+          showText(mode==='caption')
+          if(mode&&mode!=='caption')method(mode)
+        }
+      }else if(changed&&before){
+        sourceView.save(owner,undefined);orient.current=false
+      }
       if(changed||state.room?.rev!==before?.rev)setTicket('')
       if(changed||cmd?.op==='invite'||cmd?.op==='end'||cmd?.op==='revoke'){
         setClosing(false);setConsent(false);setAuto(false);setChoice('');setRead(false);setAlias('');setShare(false)
@@ -211,24 +256,41 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       <span className="mr-radio"><Radio size={21}/></span>
       <div>
         <h2>{active?'本场管家 · '+name:'邀请管家参加会议'}</h2>
-        <small>{active?open?'接入声音或追加定稿字幕，结束时整理决议、待办和分歧。':'已收到 '+room.batches+' 段，建立 '+room.created+' 项核查提醒。':
-          '独立加入本机会议，或跟随你听网页会议。也可导入录音、字幕和文字。'}</small>
+        <small>{active?open?textMode?'本页只接收定稿字幕，未接入本场声音。':'接入声音或追加定稿字幕，结束时整理决议、待办和分歧。':'已收到 '+room.batches+' 段，建立 '+room.created+' 项核查提醒。':
+          '先选参会方式，再确认本场权限。邀请后需另行开启收音。'}</small>
       </div>
       <div className="actions-row">
         {!open&&<button className="btn" disabled={importing} onClick={focusSource}><FileText size={15}/>直接核对原文</button>}
+        {active&&room.minutes&&onlyText&&<button className="btn" disabled={busy} onClick={()=>selectSound(preferred)}>接入声音</button>}
         {active&&room.minutes&&<button className="btn primary" disabled={busy} onClick={()=>void finish()}>{finishing?'正在收尾…':'结束并生成纪要'}</button>}
+        {active&&<button className="text-button mr-revoke" disabled={busy} onClick={()=>setClosing(true)}>撤销会议授权</button>}
         {(!active||!room.minutes)&&<button className={open?'btn':'btn primary'} aria-expanded={open} onClick={()=>setOpen(!open)}>
           {open?'收起':active?'查看进展':'设置邀请'} <ChevronDown size={15}/>
         </button>}
       </div>
     </div>
+    {closing&&<div className="meet-warning" role="group" aria-label="撤销确认">
+      {active&&<strong>确认后才停止本场听会和字幕接收，并丢弃本场暂存。{stopDictation?'浏览器听写需另行关闭。':''}</strong>}
+      <p>尝试暂停本场自动建立的提醒。手工更改及之前关联的职责保持原状。</p>
+      <div className="actions-row">
+        <button className="btn" onClick={()=>setClosing(false)}>返回本场</button>
+        <button className="btn" disabled={busy} onClick={()=>void finish(true)}>确认撤销并暂停提醒</button>
+      </div>
+    </div>}
     {changeNotice&&<p role="status" className="meet-warning">{changeNotice}</p>}
-    {!active&&<MeetingMethods disabled={busy} value={open&&minutes?preferred:undefined} pick={mode=>{
-      setOpen(true);method(mode);setMinutes(true);setConsent(false)
-    }}/>}
-    {open&&preferred==='file'&&!active&&minutes&&<small>授权后选择本机录音，文件在浏览器内解码。此方式不会使用麦克风，也不会进入外部会议。</small>}
-    {open&&(url||preferred==='tab'||active&&room.minutes)&&<div className="mc-link">
-      <label>已有线上会议
+    {stopDictation&&<div className="meet-line meet-warning">
+      <span role="status">下方浏览器听写正单独使用麦克风，可能联网。</span>
+      <button className="btn" onClick={stopDictation}>关闭浏览器听写</button>
+    </div>}
+    {!active&&<MeetingMethods disabled={busy} value={open?textMode?'caption':preferred:undefined}
+      captions={selectText} pick={selectSound}/>}
+    {open&&!active&&<div ref={preparation} className="mr-preparation">
+      {textMode?<div className="meet-line"><small>逐段输入定稿字幕，无需语音组件或麦克风。</small>
+        <button className="text-button" onClick={focusSource} disabled={importing}>直接核对原文</button>
+      </div>:<MeetingPreparation sessionRev={sessionRev} method={preferred} captions={selectText}/>}
+    </div>}
+    {open&&!textMode&&(preferred==='tab'||active&&preferred==='room')&&<div className="mc-link">
+      <label>线上会议链接（可选）
         <input type="url" aria-label="会议链接" placeholder="粘贴腾讯会议、飞书、Meet、Teams、Zoom 等入会链接" value={url} autoComplete="off" maxLength={2048} onChange={e=>setUrl(e.target.value)}/>
       </label>
       {direct&&<a href={direct.url} className="btn" target="_blank" referrerPolicy="no-referrer" rel="noopener noreferrer">打开{direct.platform}<ExternalLink size={14}/></a>}
@@ -241,24 +303,25 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
         {room.state==='ended'&&room.created>0&&<button className="text-button" onClick={()=>setClosing(true)}>暂停本场自动提醒</button>}
       </div>}
       {!!room?.notes.length&&room.notes.map(n=><Event key={n.id} note={n} review={review} disabled={importing}/>)}
-      <div className="mr-grid" onChange={()=>setConsent(false)}>
+      <div className="mr-grid mr-setup" onChange={()=>setConsent(false)}>
         <div className="mr-options">
-          <strong>本场权限 · {name}</strong>
-          <small>最多 {roomLimits.hours} 小时，暂存最近 {roomLimits.items} 条候选。已转入核对区或职责的原话单独保留。</small>
+          <div className="meet-line"><strong>本场权限 · {name}</strong>
+            <small>最多 {roomLimits.hours} 小时 · 暂存最近 {roomLimits.items} 条候选</small></div>
           <label className="mr-check"><input type="checkbox" checked={minutes} onChange={e=>setMinutes(e.target.checked)}/>
             <span>结束时生成本机纪要
-              <small>本场文字只在内存暂存，正常结束时交给当前标签页。撤销后丢弃本场暂存。采集声音需要另行同意。</small>
+              <small>文字暂存于内存，结束交给本页，撤销清空暂存。已转出的原话单独保留。</small>
             </span></label>
           <label className="mr-check"><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)}/>
             <span>允许为明确承诺建立本机核查提醒
-              <small>仅凭责任人、时间和相关原句建立本岗核查，最多 {roomLimits.jobs} 项。同一发言人明确更正可调整提醒。条件句留给我确认。本人登记凭证并办结后暂停复查，不代办或外发。</small>
+              <small>以责任人、时间和原句建立本岗核查，最多 {roomLimits.jobs} 项。不代办或外发。</small>
+              {auto&&<small>同一发言人明确更正可调整提醒。条件句留给我确认。登记凭证并办结后暂停复查。</small>}
             </span></label>
           {guests.view?.enabled&&<label className="mr-check"><input type="checkbox" checked={share} onChange={e=>setShare(e.target.checked)}/>
             <span>允许本场按选段邀请其他岗位管家
               <small>仅在内存保留最近 24 句可选原话。选定岗位、核对原话并确认后才能发出邀请，对方同意后才能阅读。</small>
             </span></label>}
         </div>
-        <div className="mr-options">
+        {(!!jobs.length||!!choice)&&<div className="mr-options mr-source">
           <label>关联本机职责（可选）
             <select value={choice} onChange={e=>{setChoice(e.target.value);setAlias('');setRead(false)}}>
               <option value="">不关联已有职责</option>
@@ -269,12 +332,12 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
             <input value={alias} type="text" maxLength={32} onChange={e=>{setAlias(e.target.value);setRead(false)}} placeholder="填写原话里会出现的完整名称"/>
           </label>
           <label className="mr-check"><input type="checkbox" checked={read} onChange={e=>setRead(e.target.checked)}/>
-            <span>明确说资料已更新时，允许本场自动复查一次</span></label></>:<small>只显示已启用且没有任何联网设置的本机职责。不会自动发邮件、提交或改写源文件。</small>}
-        </div>
+            <span>明确说资料已更新时，允许本场自动复查一次</span></label></>:<small>仅限已启用的离线职责，不发邮件、不提交、不改写源文件。</small>}
+        </div>}
       </div>
       <div className="meet-line mr-consent">
         <label className="mr-check"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>
-          我已获准将本场{minutes?'转写和定稿字幕':'定稿字幕'}交给当前岗位管家临时处理</label>
+          我已获准将本场{textMode?'定稿字幕':'转写和定稿字幕'}交给当前岗位管家临时处理</label>
         <button className="btn primary" disabled={!ready} onClick={invite}><ShieldCheck size={16}/>邀请入会</button>
       </div>
     </>}
@@ -287,15 +350,17 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       </div>
       {room.share&&<small>结束或撤销本场会立即停止其他岗位对选段的后续读取，不影响对方已独立确认的跟进。</small>}
       {room.minutes&&<>
-        <MeetingCapture key={room.id} ref={capture} room={room} sessionRev={sessionRev} name={name} preferred={preferred}
-          busy={busy} finish={()=>void finish()} refresh={()=>void refresh()}/>
+        {!onlyText&&<div className="mr-sound" ref={soundControls} tabIndex={-1} aria-label="本场收音设置" role="group">
+          <MeetingCapture key={room.id} ref={capture} room={room} sessionRev={sessionRev} name={name} preferred={preferred}
+            busy={busy} finish={()=>void finish()} refresh={()=>void refresh()} captions={selectText} select={selectSound}/>
+        </div>}
         <TranscriptFeed key={'lines-'+room.id+'-'+(room.edits??0)} room={room} sessionRev={sessionRev} busy={busy}
           verify={async cmd=>!!await refresh(cmd)}/>
       </>}
       <div className="mr-grid">
         <div className="mr-options">
           <label>追加定稿字幕
-            <textarea aria-label="追加定稿字幕" autoComplete="off" rows={5} maxLength={roomLimits.batch} value={text} disabled={busy}
+            <textarea ref={captionInput} aria-label="追加定稿字幕" autoComplete="off" rows={5} maxLength={roomLimits.batch} value={text} disabled={busy}
               placeholder="按「发言人：原话」分行，日期和时间按北京时间识别。"
               onChange={e=>writeCaption(room.id,e.target.value)}/>
           </label>
@@ -317,7 +382,6 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
           {!!forReview&&!room.minutes&&<small className="mr-before-close">结束后清除未转入核对区的原话。需跟进时，请先选择「放到下方逐条核对」。</small>}
           <div className="actions-row">
             <button className="btn" disabled={busy} onClick={()=>void finish()}>结束接收，保留提醒</button>
-            <button className="text-button" disabled={busy} onClick={()=>setClosing(true)}>撤销会议授权</button>
           </div>
         </div>
         <div className="mr-notes">
@@ -329,12 +393,6 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
         </div>
       </div>
     </>}
-    {closing&&<div className="meet-warning">停止接收字幕并尝试暂停本场自动建立的提醒。手工更改的职责及之前关联的职责保持原状。
-      <div className="actions-row">
-        <button className="btn" onClick={()=>setClosing(false)}>返回本场</button>
-        <button className="btn" disabled={busy} onClick={()=>void finish(true)}>确认撤销并暂停提醒</button>
-      </div>
-    </div>}
     {error&&<p role="alert" className="meet-warning">{error}</p>}
     {discard&&active&&draft?.eventId===discard&&<Confirm title="还有字幕未送入本场" copy="返回后可先送入这段字幕，再结束会议。直接结束会舍弃这段文字。"
       close={()=>setDiscard(undefined)} ok="舍弃这段并结束" onConfirm={()=>{setDiscard(undefined);void finish(false,discard)}}/>}
