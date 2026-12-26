@@ -1,6 +1,6 @@
 import {workspaceFetch} from './workspace-intent.ts'
 import {privateWebInput,meetingBoundary} from '../shared/web-intent.ts'
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronRight, CircleAlert, CornerDownLeft,
   Download, FileText, FolderOpen, Globe2, Hand, History, Keyboard, ListChecks, LoaderCircle,
@@ -22,6 +22,7 @@ export type WorkspaceHandle={stop:()=>Promise<void>;showWeb:()=>void}
 type Props = {
   ref?:Ref<WorkspaceHandle>
   onUnavailable?:()=>void
+  onOffline?:(offline:boolean)=>void
   sessionRev:number; client:string; onClose?:()=>void; onStop?:()=>void; onChange?:(state:WorkspaceState)=>void
   taskPanel?:(task:WorkspaceTask)=>ReactNode
 }
@@ -33,7 +34,8 @@ const panels = [
 ] as const
 type Panel=typeof panels[number][0]
 const owns=(s:WorkspaceState)=>s.owner==='human' && s.mine
-const message=(e:unknown)=>e instanceof TypeError?'暂时连不上工作区，请稍后重试。':e instanceof Error?e.message:'操作未完成。'
+const message=(e:unknown)=>e instanceof TypeError?'暂时连不上工作区，请稍后重试。':
+  e instanceof DOMException&&e.name==='TimeoutError'?'等待工作区响应超时，请重新核对状态。':e instanceof Error?e.message:'操作未完成。'
 const bytes=(n:number)=>n<1024?n+' B':n<1048576?+(n/1024).toFixed(1)+' KB':+(n/1048576).toFixed(1)+' MB'
 const equalScope=(a:WorkspaceState|undefined,b:WorkspaceState)=>a?.id===b.id && a.epoch===b.epoch
 
@@ -57,8 +59,20 @@ function Spinner({text}:{text:string}){
 export function Workspace(props:Props){
   return <Session key={props.sessionRev+'-'+props.client} {...props}/>
 }
-function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,taskPanel}:Props){
+// Inspecting the steps or folding the pane can unmount the viewer. Keep
+// unsent edits only in this session, scoped to one handover and one page.
+function useWebDraft(s?:ComputerState){
+  const [address,setAddress]=useState<string>()
+  const [typing,setTyping]=useState('')
+  useLayoutEffect(()=>{
+    setAddress(undefined)
+    setTyping('')
+  },[s?.id,s?.epoch,s?.state,s?.owner,s?.mine,s?.activeTab,s?.tabs?.length,s?.url,s?.fileOnly])
+  return {address,setAddress,typing,setTyping}
+}
+function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,onOffline,ref,taskPanel}:Props){
   const [s,setState]=useState<ComputerState>()
+  const webDraft=useWebDraft(s)
   const [panel,setPanel]=useState<Panel>('web')
   // The editor unmounts on panel changes. Keep only unsaved text and its
   // original snapshot here. Ownership, dialogs and operations never resume.
@@ -67,6 +81,9 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
   const [visible,setVisible]=useState(true)
   const [error,setError]=useState('')
   const [offline,setOffline]=useState(false)
+  // An identical snapshot after a failed poll is still a reconnection. The
+  // hidden pane and the chat composer must stop and resume at the same time.
+  useLayoutEffect(()=>{onOffline?.(offline)},[offline,onOffline])
   const [confirm,setConfirm]=useState<'take'|'close'>()
   const [busy,setBusy]=useState('')
   const [frames,setFrames]=useState(()=>new AbortController())
@@ -97,7 +114,7 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
   },[sessionRev,client])
   const update=useCallback(async(route:string,body?:object)=>{
     const token=++serial.current
-    const result=await clientRequest(route,body)
+    const result=await clientRequest(route,body,route==='state'||route==='start'?AbortSignal.timeout(12_000):undefined)
     const next:ComputerState=await result.json()
     if(token!==serial.current||lifetime.current.signal.aborted)return false
     const old=state.current
@@ -121,6 +138,7 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
       if(e instanceof Error&&'status' in e&&[401,403,404,409].includes(Number(e.status))){
         state.current=undefined
         invalidate.current?.()
+        setOffline(false)
         setState(undefined)
         setFileDraft(undefined)
         setConfirm(undefined)
@@ -138,7 +156,7 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
     catch(e){
       if(!lifetime.current.signal.aborted){
         setError(message(e))
-        if(route==='start')invalidate.current?.()
+        if(route==='start'){invalidate.current?.();setOffline(false)}
         else if(!(e instanceof Error&&'status' in e&&[400,422].includes(Number(e.status))))setOffline(true)
       }
       return false
@@ -279,11 +297,15 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
         <section className="ws-body" key={s.id+'-'+(panel==='files'&&s.persistent?'files':s.epoch)+'-'+broken} aria-label={current}>
           {panel==='form'&&s.form&&!broken&&<ComputerForm sessionRev={sessionRev} form={s.form} idle={s.state==='idle'&&!busy&&!offline} human={!!paused}
             run={body=>mutate('form',{id:s.id,epoch:s.epoch,...body},'form')}/>}
-          {(panel==='web'||panel==='form')&&s.fileOnly?<div className="ws-empty"><FolderOpen size={24}/><strong>浏览器暂不可用</strong><p>本岗位目录与受限终端仍可使用。关闭桌面后可重试。</p>
-            <button className="btn" onClick={()=>setPanel('files')}>打开文件</button></div>:
+          {(panel==='web'||panel==='form')&&s.fileOnly?<div className="ws-empty"><FolderOpen size={24}/><strong>浏览器暂不可用</strong>
+            <p>请检查运行 Nexus 的电脑能否打开 Chrome 或 Chromium。确认后关闭临时桌面，再点「启动工作区」。</p>
+            <p>本岗位文件和受限终端仍可使用。</p>
+            <div className="actions-row"><button className="btn" onClick={()=>setPanel('files')}>打开文件</button>
+              <button className="btn" disabled={!!busy||offline||s.running||paused} onClick={()=>setConfirm('close')}>关闭桌面</button>
+            </div></div>:
             (panel==='web'||panel==='form')&&broken?<div className="ws-empty"><CircleAlert size={24}/><strong>工作区暂不可用</strong><p>{s.status}</p>
             <button className="btn" disabled={!!busy} onClick={()=>setConfirm('close')}>销毁当前环境</button></div>:
-            panel==='web'||panel==='form'?<Viewer s={s} visible={visible} request={clientRequest} enabled={enabled} input={input} frames={frames.signal}/>:
+            panel==='web'||panel==='form'?<Viewer s={s} draft={webDraft} visible={visible} request={clientRequest} enabled={enabled} input={input} frames={frames.signal}/>:
             panel==='files'&&s.persistent?<ComputerFiles s={s} request={clientRequest} enabled={enabled} ready={!busy&&!offline&&!broken}
               draft={fileDraft} setDraft={setFileDraft}
               error={setError} apply={async(route,body)=>{
@@ -301,7 +323,7 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
       </>}
     {confirm&&<Confirm title={confirm==='take'?'在这里接管？':s?.persistent?'关闭临时桌面？':'销毁当前工作区？'}
       copy={confirm==='take'?'另一个窗口正在操作。接管后，那个窗口将无法继续输入。':s?.persistent
-        ?'将停止当前任务，清除浏览器和终端现场。工作文件与最近的操作类型会保留。需要删除文件，请先在文件页接管并删除。':browserOnly
+        ?'将停止当前任务，清除浏览器、终端现场和未保存的编辑。已保存的工作文件与最近的操作类型会保留。需要删除文件，请先在文件页接管并删除。':browserOnly
         ?'当前浏览器和本次核阅记录将被清除。':'当前浏览器和工作文件将被清除。需要保留的文件请先下载。若想稍后继续，可直接收起面板。'}
       ok={confirm==='take'?'在这里接管':s?.persistent?'确认关闭':'确认销毁'} close={()=>setConfirm(undefined)} onConfirm={()=>void control(confirm)}/>}
   </aside></>
@@ -309,13 +331,13 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,ref,ta
 
 const keys=new Set(['Enter','Tab','Escape','Backspace','Delete','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End'])
 type PointerStart={x:number;y:number;id:number;touch:boolean}
-function Viewer({s,enabled,input,request,visible,frames}:{
+function Viewer({s,draft,enabled,input,request,visible,frames}:{
+  draft:ReturnType<typeof useWebDraft>
   s:WorkspaceState;enabled:boolean;input:Input;request:Request;visible:boolean;frames:AbortSignal
 }){
   const frame=useRef<HTMLCanvasElement>(null)
   const down=useRef<PointerStart|undefined>(undefined)
-  const [address,setAddress]=useState<string>()
-  const [typing,setTyping]=useState('')
+  const {address,setAddress,typing,setTyping}=draft
   const [frameStatus,setFrameStatus]=useState<'loading'|'ready'|'error'>('loading')
   const [sending,setSending]=useState(false)
   const [zoom,setZoom]=useState(false)
@@ -325,8 +347,6 @@ function Viewer({s,enabled,input,request,visible,frames}:{
   const geometry=useRef(s)
   geometry.current=s
   useEffect(()=>{
-    setAddress(undefined)
-    setTyping('')
     setFrameStatus('loading')
     down.current=undefined
     if(!visible||frames.aborted)return

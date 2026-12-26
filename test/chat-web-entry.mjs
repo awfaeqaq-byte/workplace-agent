@@ -46,13 +46,32 @@ async function isolated(codex,run){
     const p=await ctx.newPage(),errors=[],posts=[]
     p.setDefaultTimeout(8500)
     p.on('pageerror',e=>errors.push(e.message))
-    let fileOnly=false,startFail=false,denyProbe=false
+    let fileOnly=false,startFail=false,stateFail=0,denyProbe=false,failedSend
+    const badAddress='https://example.org/broken-link'
+    const holdFailure=()=>{
+      const gate=Promise.withResolvers()
+      failedSend=async route=>{
+        await gate.promise
+        await route.fulfill({status:503,json:{message:'网页测试任务未完成。'}}).catch(()=>{})
+      }
+      return gate.resolve
+    }
     await ctx.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url())
       if(url.origin!==root){errors.push('External request');return route.abort()}
       if(req.method()==='POST')posts.push(url.pathname)
-      // Only the single deliberate, genuinely unpaired request may reach
-      // /send. No real browser task, model request, or outbound navigation.
+      // Reject only this deliberately edited address, before the service
+      // can navigate. No other workspace input may leave this test page.
+      if(url.pathname==='/v1/workspace/input'&&req.postDataJSON()?.input?.type==='navigate'&&
+        req.postDataJSON().input.url===badAddress)
+        return route.fulfill({status:422,json:{message:'无法核对目标地址，请检查网址。'}})
+      if(url.pathname==='/v1/chat/send'&&failedSend){
+        const simulate=failedSend
+        failedSend=undefined
+        return simulate(route)
+      }
+      // Only deliberate, genuinely unpaired requests may reach /send.
+      // No real browser task, model request, or outbound navigation.
       if(url.pathname==='/v1/chat/send'&&(!codex||!denyProbe||(await ctx.cookies(req.url())).some(c=>c.name.startsWith('nexus_chat_')))||
         /^\/v1\/workspace\/(task|input|form)$/.test(url.pathname)){
         errors.push('Unexpected task')
@@ -60,6 +79,7 @@ async function isolated(codex,run){
       }
       if(url.pathname==='/v1/chat/send')denyProbe=false
       if(url.pathname==='/v1/workspace/start'&&startFail)return route.fulfill({status:503,json:{message:'测试启动失败'}})
+      if(url.pathname==='/v1/workspace/state'&&stateFail)return route.fulfill({status:stateFail,json:{message:'暂时无法读取测试工作区。'}})
       if(fileOnly&&/^\/v1\/workspace\/(start|state)$/.test(url.pathname)){
         const response=await route.fetch()
         if(response.ok()){
@@ -99,7 +119,7 @@ async function isolated(codex,run){
       assert.equal((await ctx.cookies(root+'/v1/chat/send')).filter(c=>c.name.startsWith('nexus_chat_')).length,0)
       denyProbe=true
     }
-    await run({p,pair,btn,field,posts,go,fit,install,expire,
+    await run({p,pair,btn,field,posts,go,fit,install,expire,badAddress,holdFailure,stateFail:value=>{stateFail=value},
       fileOnly:value=>{fileOnly=value},startFail:value=>{startFail=value}})
     assert.deepEqual(errors,[])
     if(codex)assert.equal(await readFile(calls,'utf8'),'login status\n')
@@ -132,7 +152,7 @@ await isolated(false,async({p,btn,field,go,fit,fileOnly,posts})=>{
   await fit('ordinary-files',375)
   assert.equal(sent(posts),0)
 })
-await isolated(true,async({p,pair,btn,field,go,fit,install,posts,fileOnly,startFail,expire})=>{
+await isolated(true,async({p,pair,btn,field,go,fit,install,posts,fileOnly,startFail,expire,badAddress,stateFail,holdFailure})=>{
   const send=btn('发送消息'),intent=p.locator('.nx-web-intent'),issue=p.locator('.nx-model-issue')
   const verify=btn('重新检查'),review=btn('转到网页核阅'),status=p.locator('.nx-engine')
   const direct=async()=>{
@@ -199,10 +219,73 @@ await isolated(true,async({p,pair,btn,field,go,fit,install,posts,fileOnly,startF
   await verify.click()
   await direct()
   assert.equal(sent(posts),1)
+  // Drafts belong to the current handover, even on mobile where switching
+  // back to chat necessarily hides the live browser and its frames.
+  const address=p.getByLabel('网页地址',{exact:true}),typing=p.getByLabel('网页输入文字',{exact:true})
+  const manual=()=>posts.filter(path=>path==='/v1/workspace/input').length
+  await btn('接管').click()
+  await btn('交还管家').waitFor()
+  assert.ok(await send.isDisabled())
+  await typing.fill('尚未发送的文字')
+  await address.fill(badAddress)
+  await btn('打开网址').click()
+  await p.locator('.ws-notice').getByText(/请检查网址/).waitFor()
+  assert.equal(await address.inputValue(),badAddress)
+  await btn('重新读取工作区').click()
+  await p.setViewportSize({width:390,height:720})
+  await btn('查看工作区').waitFor()
+  assert.equal(await field.inputValue(),text)
+  assert.equal(await intent.count(),0)
+  await btn('查看工作区').click()
+  await p.locator('.ws-screen.interactive').waitFor()
+  await fit('handover',390)
+  await btn('返回对话').click()
+  await btn('查看工作区').click()
+  await p.locator('.ws-screen.interactive').waitFor()
+  assert.equal(await typing.inputValue(),'尚未发送的文字')
+  assert.equal(await address.inputValue(),badAddress)
+  await btn('过程').click()
+  await btn('浏览器').click()
+  assert.equal(await typing.inputValue(),'尚未发送的文字')
+  assert.equal(await address.inputValue(),badAddress)
+  assert.equal(manual(),1)
+  await btn('交还管家').click()
+  await btn('接管').click()
+  await typing.waitFor()
+  assert.equal(await typing.inputValue(),'')
+  assert.notEqual(await address.inputValue(),badAddress)
+  await btn('交还管家').click()
+  await btn('接管').waitFor()
+  await btn('返回对话').click()
+  await direct()
+  // Losing the local heartbeat must also retire the hidden desk controls.
+  // An identical later snapshot can make the preview usable, never replay it.
+  stateFail(503)
+  await p.locator('.nx-alert').getByText(/工作区状态.*重连/).waitFor()
+  assert.ok(await send.isDisabled())
+  assert.equal(await intent.count(),0)
+  await field.press('Control+Enter')
+  assert.equal(sent(posts),1)
+  await fit('offline',320)
+  await btn('切回普通对话').click()
+  await btn('仅对话').click()
+  assert.ok(await send.isEnabled(),'plain chat remains independent of the workspace')
+  assert.equal(await p.locator('.nx-alert').count(),0)
+  assert.equal(await field.inputValue(),text)
+  await p.getByLabel('选择资料来源').selectOption('auto')
+  assert.ok(await send.isDisabled())
+  stateFail(0)
+  await direct()
+  await btn('使用电脑').click()
+  await p.setViewportSize({width:1350,height:880})
+  await btn('接管').waitFor()
+  assert.equal(manual(),1)
+  assert.equal(sent(posts),1)
   // Inject only the missing-browser flag on top of the real local state.
   // File commands stay available. Restarts always require a user gesture.
   fileOnly(true)
   await p.locator('.ws').getByText('浏览器暂不可用',{exact:true}).waitFor()
+  assert.match(await p.locator('.ws-empty').innerText(),/Chrome|Chromium/)
   assert(await send.isDisabled())
   assert.equal(await intent.count(),0)
   await fit('no-browser')
@@ -210,6 +293,10 @@ await isolated(true,async({p,pair,btn,field,go,fit,install,posts,fileOnly,startF
   assert(await send.isEnabled())
   await field.fill(text)
   await field.press('Control+Enter')
+  assert.equal(sent(posts),1)
+  await btn('关闭桌面').click()
+  await btn('取消').click()
+  assert.equal(await field.inputValue(),text)
   assert.equal(sent(posts),1)
   await btn('关闭临时桌面').click()
   await btn('确认关闭').click()
@@ -230,12 +317,78 @@ await isolated(true,async({p,pair,btn,field,go,fit,install,posts,fileOnly,startF
   await direct()
   await fit('restored',320)
   assert.equal(sent(posts),1)
+  // A closed/expired desk needs an explicit start. Neither state polling
+  // nor another chat message may silently create a replacement session.
+  const starts=()=>posts.filter(path=>path==='/v1/workspace/start').length
+  const previous=starts()
+  await btn('查看电脑').click()
+  await btn('接管').click()
+  await typing.fill('会话失效后必须清除')
+  await address.fill(badAddress)
+  await btn('返回对话').click()
+  stateFail(404)
+  await p.locator('.nx-alert').getByText(/未连接工作区/).waitFor()
+  assert.ok(await send.isDisabled())
+  assert.equal(await field.inputValue(),text)
+  await btn('查看工作区').click()
+  await btn('启动工作区').waitFor()
+  assert.equal(starts(),previous)
+  stateFail(0)
+  await btn('启动工作区').click()
+  // The fixture exposes the original same-id workspace again, which must
+  // not resurrect drafts discarded on the intervening 404.
+  await typing.waitFor()
+  assert.equal(await typing.inputValue(),'')
+  assert.notEqual(await address.inputValue(),badAddress)
+  await btn('交还管家').click()
+  await btn('接管').waitFor()
+  await btn('返回对话').click()
+  await direct()
+  assert.equal(starts(),previous+1)
+  assert.equal(sent(posts),1)
+  // A manual retry and a stop each preserve the intended message. A
+  // pending response must never replace the user's newer draft.
+  await p.setViewportSize({width:1350,height:880})
+  const fail=holdFailure()
+  const failed=p.waitForRequest(r=>r.url().endsWith('/v1/chat/send'))
+  await send.click()
+  await failed
+  await btn('停止生成').waitFor()
+  await field.fill('另一条尚未提交的消息')
+  fail()
+  await btn('核对记录').click()
+  await p.getByText(/暂时没有更新/).waitFor()
+  assert.equal(await field.inputValue(),'另一条尚未提交的消息')
+  assert.equal(sent(posts),2)
+  await btn('恢复上条提问').click()
+  await direct()
+  await btn('撤销替换').click()
+  assert.equal(await field.inputValue(),'另一条尚未提交的消息')
+  await btn('恢复上条提问').click()
+  const release=holdFailure()
+  const retry=p.waitForRequest(r=>r.url().endsWith('/v1/chat/send'))
+  await send.click()
+  await retry
+  await field.fill('停止时仍要保留的草稿')
+  await btn('停止生成').click()
+  release()
+  await p.getByText(/已停止电脑任务/).waitFor()
+  assert.equal(await field.inputValue(),'停止时仍要保留的草稿')
+  await btn('恢复上条提问').click()
+  await btn('核对记录').click()
+  await p.getByText(/暂时没有更新/).waitFor()
+  await btn('撤销替换').click()
+  assert.equal(await field.inputValue(),'停止时仍要保留的草稿')
+  await btn('恢复上条提问').click()
+  assert.equal(sent(posts),3)
+  assert.equal(manual(),1)
+  await direct()
   await expire()
   const stale=p.waitForResponse(r=>r.url().endsWith('/v1/chat/send'))
   await send.press('Enter')
   assert.equal((await stale).status(),403)
   await review.click()
   assert.equal(await p.locator('#desk-address').inputValue(),home)
-  assert.equal(sent(posts),2)
+  assert.equal(sent(posts),4)
 })
-console.log('PASS  ordinary, unpaired, missing CLI, paired preview, actual 403, reconnect, browser unavailable, explicit workspace restart, draft and mobile review')
+console.log('PASS  ordinary, unpaired, missing CLI, actual 403, reconnect, browser unavailable, explicit restart, mobile takeover drafts, offline and expired desk, failed task, manual retry and stop')

@@ -116,6 +116,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const [pane,setPane]=useState(()=>computerLink()&&wide())
   // No id is required on first use. Once an id expires we need an explicit restart.
   const [workspace,setWorkspace]=useState<ComputerState|null>()
+  const [workspaceOffline,setWorkspaceOffline]=useState(false)
   const persistent=workspace?.persistent||workspace?.isolation?.includes('持久文件')
   const browserOnly=!workspace?.isolation||workspace.isolation.startsWith('本机临时浏览器')
   const desk=useRef<WorkspaceHandle>(null)
@@ -162,6 +163,8 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const blocked=plan?.compare&&!last?.workspace?'请先从同一批搜索结果中打开并读取两条网页。':
     (computer||browserNeeded)&&(workspace===null?'未连接工作区，请在面板点「启动工作区」。':
     workspace?.state==='closed'?'工作区已关闭，请在面板点「启动工作区」。':
+    workspaceOffline?'工作区状态暂时无法确认，正在重连。恢复后请核对再发送。':
+    !live&&mounted&&(!workspace||workspace.state==='starting')?'正在准备工作区，请等就绪后再发送。':
     workspace?.state==='error'?'工作区连接中断，请先核对现场，再关闭并重新启动。':
     workspace?.owner==='human'?workspace.mine?'你已接管。交还管家后，可继续执行任务。':'其他窗口正在接管，交还管家后可继续。':
     workspace?.running&&!live?'当前任务仍在进行。':
@@ -254,12 +257,14 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   useLayoutEffect(()=>{draft.current={text,minutes}},[text,minutes])
   const fill=useCallback((prompt:string)=>{
     const undo=draft.current.text&&draft.current.text!==prompt?draft.current:undefined
-    setNotice(prev=>prev?.check?{...prev,undo}:undo?{message:'已填入内容，尚未提交。',undo}:undefined)
+    // Reconciling a failed send clears 'check', not the original request.
+    // Restoring it and undoing must still leave both drafts recoverable.
+    setNotice(prev=>prev?.check||prev?.recover?{...prev,undo}:undo?{message:'已填入内容，尚未提交。',undo}:undefined)
     setText(prompt)
     setMinutes(undefined)
     focus()
   },[focus])
-  const clearUndo=()=>setNotice(prev=>prev?.check?{...prev,undo:undefined}:undefined)
+  const clearUndo=()=>setNotice(prev=>prev?.check||prev?.recover?{...prev,undo:undefined}:undefined)
   function restore(){
     if(!notice?.undo)return
     setText(notice.undo.text);setMinutes(notice.undo.minutes);clearUndo();focus()
@@ -387,7 +392,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
           const message=changed.expired?'资料或授权已更新，旧对话已隐藏。':
             match?'最新记录有相同提问，请先核对回复，避免重复提交。':
             changed.rev>view.rev?'已读取最新记录，请核对结果。':'暂时没有更新，请核对进度后再操作。'
-          setNotice({message,recover:changed.expired?undefined:notice?.recover})
+          setNotice(!changed.expired&&changed.id===view.id?{message,recover:notice?.recover,undo:notice?.undo}:{message})
         }
         if(type==='reset'){setText('');setSource('auto');setMode('chat');setMinutes(undefined);setFind(false)}
         focus()
@@ -425,7 +430,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     {!empty&&<ChatHistory turns={view.turns} pending={pending} edits={edits} edit={edit} save={save}
       watch={canWatch?setComparison:undefined}
       find={find} closeFind={()=>{setFind(false);findButton.current?.focus()}}
-      webState={workspace} webReady={!team&&!workspace?.fileOnly&&engine.provider==='codex'&&engine.state!=='missing'&&mode==='chat'&&(computer||source==='auto')}
+      webState={workspaceOffline?null:workspace} webReady={!team&&!workspace?.fileOnly&&engine.provider==='codex'&&engine.state!=='missing'&&mode==='chat'&&(computer||source==='auto')}
       computer={computer} browserOnly={browserOnly} chatting={mode==='chat'}
       fill={fill} useComputer={()=>toggleComputer(true)} disabled={disabled}/>}
     <div className={empty?'nx-welcome':'nx-dock'}><div className="nx-center">
@@ -440,6 +445,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
       </div>}
       {blocked&&!meeting&&<div className="nx-alert" role="status"><span>{blocked}</span>
         {!pane&&<button type="button" onClick={revealWorkspace}>查看工作区</button>}
+        {!computer&&web&&!disabled&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
       </div>}
       <ChatComposer text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
         browserOnly={browserOnly} fileOnly={workspace?.fileOnly} disabled={disabled} sending={!!live} engine={engine} last={last} blocked={blocked} input={input}
@@ -468,7 +474,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
       <div className="actions-row end"><button className="btn" onClick={()=>setReview(undefined)}>返回修改</button><button className="btn primary" onClick={()=>void change('save')}>确认保存私稿</button></div>
     </Overlay>}
   </section>
-  {mounted&&<Workspace ref={desk} sessionRev={sessionRev} client={client} onChange={setWorkspace} onUnavailable={()=>setWorkspace(null)}
+  {mounted&&<Workspace ref={desk} sessionRev={sessionRev} client={client} onChange={setWorkspace} onOffline={setWorkspaceOffline} onUnavailable={()=>setWorkspace(null)}
     onClose={()=>setPane(false)} onStop={()=>{if(live?.computer)active.current?.abort()}}/>}
   </div>
 }
