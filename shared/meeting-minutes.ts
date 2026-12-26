@@ -278,6 +278,8 @@ export function meetingSchedule(job:LiveJob&{meetingOriginalAt?:string},origin:s
 }
 export type ArchivedJob=Pick<LiveJob,'id'|'status'|'nextAt'|'reviewAt'|'reviewedAt'|'error'>&{
   summary?:string;checkedAt?:string;role?:keyof typeof reminderRoles|'auto';owner?:string;condition?:string;outcome?:MeetingOutcome
+  /** Only on a verified, current, self-assigned reminder. Not an authorization token. */
+  calendarRev?:number
 }
 export type ArchiveProgress={
   id:string;at:string;sourceId:string

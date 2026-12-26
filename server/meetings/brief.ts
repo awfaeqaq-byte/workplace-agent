@@ -10,6 +10,7 @@ import {deadlineOf,localDate,matchMeetingDuties,transcriptLimit} from '../../sha
 import {archivedItems,formatTranscript,localMinutes,minuteExcerpt,minuteReferences,reminderRoles,type ArchivedJob,type ArchiveProgress,
   type MinuteBrief,type MinuteItem,type MinuteSource,type StoredMinutes,type TranscriptLine} from '../../shared/meeting-minutes.ts'
 import {dayAt,type RoomView} from '../../shared/meeting-room.ts'
+import {confirmedPersonalMeeting} from './followup.ts'
 
 const day=z.iso.date()
 const plain=(max:number)=>z.string().trim().min(1).max(max).refine(x=>!sensitive(x)&&!/[\r\n]/.test(x))
@@ -210,8 +211,9 @@ export function registerBriefs(app:FastifyInstance,pool:Pool,identity:Identity,p
       const source=record.source??fail(409,'未核实原会议，只能查阅纪要。')
       const items=archivedItems(record)
       await setScope(c,s.tenant,'live-'+s.actor)
-      const {rows:jobs}=await c.query<ArchivedJob&{notes:string}>(`
+      const {rows:jobs}=await c.query<ArchivedJob&{notes:string;goal:string;meetingProof?:string;rev:number}>(`
         SELECT id,body->>'notes' notes,body->>'status' status,body->>'nextAt' "nextAt",
+          body->>'goal' goal,body->>'meetingProof' "meetingProof",(body->>'rev')::integer rev,
           body->>'reviewAt' "reviewAt",body->>'reviewedAt' "reviewedAt",body#>>'{runs,0,at}' "checkedAt",
           left(body->>'error',300) error,left(body#>>'{runs,0,summary}',400) summary,
           (SELECT jsonb_build_object('state',m->>'state','at',m->>'changedAt')
@@ -231,6 +233,10 @@ export function registerBriefs(app:FastifyInstance,pool:Pool,identity:Identity,p
         const eligible=!ambiguous&&!item.clipped&&item.kind!=='cancelled'&&(!job||job.status==='revoked')
         // Never disclose notes, full reports, unrelated jobs or ambiguous matches.
         const prior=job&&progress(job)
+        if(job&&prior&&!revised&&!item.clipped&&item.kind!=='cancelled'&&item.kind!=='change'&&
+          prior.status==='active'&&prior.outcome?.state==='tracking'&&prior.reviewAt&&
+          prior.reviewedAt!==prior.reviewAt&&Date.parse(prior.reviewAt)>Date.now()&&confirmedPersonalMeeting(job))
+          prior.calendarRev=job.rev
         return {item,prior,ambiguous,revised,eligible}
       })
       return {id,at:record.at,sourceId:source.id,rows} satisfies ArchiveProgress

@@ -1,10 +1,12 @@
-import {useEffect,useRef,useState} from 'react'
+import {useLayoutEffect,useRef,useState} from 'react'
 import {ArrowRight,RefreshCw} from 'lucide-react'
 import {meetingDraft} from '../shared/meeting-desk.ts'
 import {reminderRoles,type ArchivedItem as Item,type ArchivedJob,type ArchiveProgress,type MinuteSource,type StoredMinutes} from '../shared/meeting-minutes.ts'
 import {meetingRequest} from './meeting-audio.ts'
 import {preparePrivateDuty} from './meeting-followup.ts'
 import {workspaceOwner} from './workspace-intent.ts'
+import MinutesCalendar,{downloadCalendar,type CalendarAction,type CalendarPreview} from './MinutesCalendar.tsx'
+import {calendarTarget,localCalendarTime,sameTarget} from './meeting-calendar.ts'
 
 type Props={record:StoredMinutes;source:MinuteSource;sessionRev:number;line:string
   onDraft:(goal:string,notes:string,reviewAt?:string)=>void;lost:(status:number)=>void}
@@ -101,17 +103,25 @@ export default function MinutesFollowup({record,source,line,sessionRev,onDraft,l
   const [filter,choose]=useState(line)
   const [rows,setRows]=useState<ArchiveProgress['rows']>()
   const [editing,edit]=useState<Item>()
+  const [preview,show]=useState<CalendarPreview>()
   const [error,warn]=useState('')
   const [busy,wait]=useState(false)
   const request=useRef<AbortController|undefined>(undefined)
   const selected=filter?rows?.filter(row=>row.item.quotes.some(q=>q.line===Number(filter))):rows
-  function cancel(){request.current?.abort();request.current=undefined;wait(false);edit(undefined);warn('')}
-  async function refresh(draft?:Draft){
+  function cancel(){request.current?.abort();request.current=undefined;wait(false);show(undefined);edit(undefined);warn('')}
+  async function refresh(draft?:Draft,calendar?:CalendarAction){
     request.current?.abort()
     const check=new AbortController()
     request.current=check
     const current=()=>!check.signal.aborted&&request.current===check&&workspaceOwner()===owner
     if(!current())return
+    const page=location.href
+    const leave=()=>{if(current())cancel()}
+    if(calendar){
+      document.addEventListener('visibilitychange',leave)
+      window.addEventListener('pagehide',leave)
+    }
+    if(!calendar?.preview)show(undefined)
     wait(true);warn('')
     try{
       // Recheck the saved entry and jobs before handing off even a draft.
@@ -122,6 +132,26 @@ export default function MinutesFollowup({record,source,line,sessionRev,onDraft,l
       if(state.id!==record.id||state.at!==record.at||state.sourceId!==source.id){lost(409);return}
       const row=state.rows.find(r=>r.item.id===editing?.id)
       setRows(state.rows)
+      if(calendar){
+        const {target,preview:before}=calendar
+        const fresh=state.rows.find(r=>r.item.id===target.item)
+        if(document.hidden||page!==location.href){show(undefined);return}
+        if(!fresh||!sameTarget(target,calendarTarget(fresh))){
+          show(undefined);warn('提醒已更新或失效，未下载。请核对原职责后重新预览。');return
+        }
+        try{
+          const time=localCalendarTime(target.at)
+          if(!before){show({...time,target});return}
+          if(before.requested||!sameTarget(target,before.target)||time.zone!==before.zone||time.date!==before.date){
+            show(undefined);warn('核查时间或本机时区已变化，请重新预览。');return
+          }
+          downloadCalendar(owner,target)
+          show({...before,requested:true})
+        }catch{
+          show(undefined);warn('无法生成日历文件，请核对本机时间和时区后重试。')
+        }
+        return
+      }
       if(draft){
         if(!row?.eligible){edit(undefined);warn('这条原话的跟进状态已改变，请先核对已有职责。');return}
         if(draft.reviewAt&&Date.parse(draft.reviewAt)<=Date.now()){warn('核查时间已过，请重新选择。');return}
@@ -133,13 +163,18 @@ export default function MinutesFollowup({record,source,line,sessionRev,onDraft,l
       const status=(e as {status?:number}).status
       if(status&&[401,403,404,409].includes(status)){lost(status);return}
       if(status===422){warn((e as Error).message);return}
+      show(undefined)
       setRows(undefined)
-      warn('暂时查不到本岗位的最新进度，未创建跟进。请重试。')
+      warn(calendar?'暂时无法核对进度，未下载。请重新核对进度。':'暂时查不到本岗位的最新进度，未创建跟进。请重试。')
     }finally{
+      if(calendar){
+        document.removeEventListener('visibilitychange',leave)
+        window.removeEventListener('pagehide',leave)
+      }
       if(current()){request.current=undefined;wait(false)}
     }
   }
-  useEffect(()=>{void refresh();return ()=>request.current?.abort()},[])
+  useLayoutEffect(()=>{void refresh();return ()=>request.current?.abort()},[])
   return <section className="ma-follow" aria-label="会后跟进">
     <div className="ma-inline">
       <strong>{editing?'核对私人跟进':filter?'第 '+filter+' 行的跟进':'会后跟进'}</strong>
@@ -151,18 +186,23 @@ export default function MinutesFollowup({record,source,line,sessionRev,onDraft,l
     {editing?<Editor item={editing} source={source} day={record.day} busy={busy} back={cancel} proceed={draft=>void refresh(draft)}/>:<>
       <small>仅依据留存的原话摘录。{source.audio?'含机器转写，发言人、时间和数字需本人复核。':''}请先确认有无其他更正。</small>
       {selected?.length===0&&<p className="ma-empty">这里没有可提取的行动项或问题。请返回纪要核对原话。</p>}
-      {selected&&<div className="ma-duties">{selected.map(({item,prior,eligible,ambiguous,revised})=>
-        <article key={item.id} className="ma-duty">
+      {selected&&<div className="ma-duties">{selected.map(row=>{
+        const {item,prior,eligible,ambiguous,revised}=row
+        const target=calendarTarget(row)
+        return <article key={item.id} className="ma-duty">
           <div className="ma-inline"><strong>{item.clipped?'原话未完整留存':
             !revised&&prior?.outcome?.state==='closed'?'本人已确认办结':label[item.kind]}</strong>
             {item.condition&&<span>有前提条件</span>}
-            {eligible&&<button className="btn" disabled={busy} onClick={()=>{edit(item);warn('')}}>核对跟进</button>}
+            {eligible&&<button className="btn" disabled={busy} onClick={()=>{show(undefined);edit(item);warn('')}}>核对跟进</button>}
           </div>
           <Evidence item={item}/>
           {ambiguous&&<small>已有职责无法唯一对应。请先在职责页核对本场记录。</small>}
           {revised&&<small>当前原话与已有职责的日期或更正不一致，请核对原职责。</small>}
           {prior&&!ambiguous&&<Progress job={prior}/>}
-        </article>)}</div>}
+          {target&&<MinutesCalendar key={target.job+target.at} target={target} busy={busy}
+            preview={sameTarget(target,preview?.target)?preview:undefined}
+            check={calendar=>void refresh(undefined,calendar)} cancel={cancel}/>}
+        </article>})}</div>}
       {selected?.some(row=>row.ambiguous)&&<a className="text-button" href="#/live">查看本岗职责<ArrowRight size={14}/></a>}
     </>}
   </section>

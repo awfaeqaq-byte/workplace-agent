@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {z} from 'zod'
 import type {LiveCommand,LiveJob,LiveRun,Mission} from '../../shared/live.ts'
-import {meetingClaim,privateMeetingScope} from '../../shared/meeting-minutes.ts'
+import {meetingClaim,privateMeetingScope,reminderRoles} from '../../shared/meeting-minutes.ts'
 import {sensitive} from '../chat/content.ts'
 import {fail,type Context} from '../store.ts'
 
@@ -46,7 +46,13 @@ export function confirmFollowup(s:Context,body:unknown,now=Date.now()){
 // rejects it on create/update. A different job or a changed source cannot
 // inherit the trust of the original. No external action is authorised here.
 type Marked=LiveJob&{meetingProof?:string;meetingOriginalAt?:string}
-const proof=(j:LiveJob)=>hash(['meeting-v1',j.id,evidence(j)])
+const proof=(j:Pick<LiveJob,'id'|'goal'|'notes'>)=>hash(['meeting-v1',j.id,evidence(j)])
+export function confirmedPersonalMeeting(job:Pick<Marked,'id'|'goal'|'notes'|'meetingProof'>){
+  if(!job.meetingProof||job.meetingProof!==proof(job)||!job.notes.startsWith('会议跟进 '))return false
+  const fields=job.notes.split('\n')
+  return fields[2]==='责任人　我本人'&&fields.at(-2)===reminderRoles.mine&&fields.at(-1)===approval&&
+    !fields.includes(reminderRoles.other)&&!!meetingClaim(job.notes,job.id)
+}
 function mark(job:Marked){
   if(job.reviewAt&&!job.meetingProof)job.meetingOriginalAt=job.reviewAt
   job.meetingProof=proof(job)

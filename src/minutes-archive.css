@@ -64,6 +64,12 @@
 .ma-progress strong{color:var(--green)}
 .ma-progress details{color:var(--ma-quiet);font-size:13px}
 .ma-progress summary{cursor:pointer}
+.ma-calendar-open{justify-self:start;min-height:34px}
+.ma-calendar{display:grid;gap:7px;min-width:0;padding:13px 15px;border:1px solid #bfdbcf;background:#f2f9f6;border-radius:10px;line-height:1.55}
+.ma-calendar:focus-visible{outline:2px solid var(--green);outline-offset:1px}
+.ma-calendar>.ma-inline:first-child,.ma-calendar strong{color:var(--green)}
+.ma-calendar time{font-size:15px;font-variant-numeric:tabular-nums;font-weight:600}
+.ma-calendar>.ma-inline:last-child{justify-content:flex-end;margin-top:3px}
 @media(max-width:560px){
   .modal.wide:has(.ma-archive){width:calc(100% - 24px);max-height:94dvh}
   .modal:has(.ma-archive) .modal-body{padding:14px}
@@ -84,6 +90,9 @@
   .ma-archive .ma-document{padding:12px;line-height:1.75;max-height:clamp(150px,calc(90dvh - 405px),440px)}
   .ma-duty{padding:10px}
   .ma-follow,.ma-follow .ma-inline,.ma-editor fieldset{gap:7px}
+  .ma-calendar{padding:11px}
+  .ma-calendar-open,.ma-calendar .btn{min-height:42px}
+  .ma-calendar time{display:block}
   .ma-editor .ma-choice label{padding:7px 9px}
   .ma-duty>.ma-inline .btn,.ma-editor>.ma-inline .btn{padding-inline:10px;min-height:40px}
   .ma-duties{max-height:clamp(180px,calc(90dvh - 317px),460px)}
