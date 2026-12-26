@@ -32,6 +32,9 @@ export const examples:Record<string,Partial<Draft>>={
   '试算加权合格率':{goal:'根据各批次的实际产量计算整体合格率',mode:'custom',text:'批次,产量,合格数\n1,100,98\n2,50,49\n3,40,38',
     script:'let total = 0, good = 0\nfor (const row of rows) {\n  const n = Number(row["产量"]), k = Number(row["合格数"])\n  if (!Number.isSafeInteger(n) || !Number.isSafeInteger(k) || String(row["合格数"]).trim() === "" || n <= 0 || k < 0 || k > n) throw Error()\n  total += n\n  good += k\n}\nreturn {产量: total, 合格数: good, 合格率: (good / total * 100).toFixed(2) + "%"}',
     samples:[{input:'批次,产量,合格数\n1,8,7\n2,2,2',expected:'{"产量":10,"合格数":9,"合格率":"90.00%"}'}]},
+  '核算交付缺口':{goal:'按品名汇总需求数量减去确认数量',mode:'agent',model:'rules',
+    text:'品名,需求数量,确认数量\n支架,30,24\n面板,12,12',
+    samples:[{input:'品名,需求数量,确认数量\n支架,8,7\n支架,5,2',expected:'[{"组":"支架","合计":4,"记录数":2}]'}]},
   '核对交付承诺':{goal:'哪些事项已经确认，哪些还要核实？',mode:'summarize',text:'客户要 30 套支架，B 仓确认周五能出 24 套。另 6 套能否由 A 仓调拨，采购明早才会答复。'}
 }
 export const engineFor=(d:Draft,state:StudioState)=>state.models.find(m=>m.id===(['custom','skill','mcp'].includes(d.mode)?'rules':d.model))??

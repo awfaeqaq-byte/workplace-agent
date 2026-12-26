@@ -1,11 +1,12 @@
 import {useCallback,useEffect,useRef,useState} from 'react'
-import {ArrowRight,ChevronRight,Clock3,FileCode2,FolderOpen,History,Layers3,Library,Plus,RefreshCw,Trash2} from 'lucide-react'
+import {ArrowRight,ChevronRight,FileCode2,FolderOpen,History,Layers3,Library,Plus,RefreshCw,Trash2} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import type {Intent,Skill,StudioCommand,StudioState} from '../shared/kernel.ts'
 import {draft,examples,ongoing,studioApi,studioEntry} from './studio-client.ts'
 import {useOpeningDraft} from './use-opening-draft.ts'
 import {WatchList,Schedule} from './StudioWatch.tsx'
 import {StudioForm} from './StudioForm.tsx'
+import {StudioExamples} from './StudioExamples.tsx'
 import {RunList} from './RunList.tsx'
 import {editorMemory,workspaceOwner} from './workspace-intent.ts'
 import type {Draft} from './studio-client.ts'
@@ -13,7 +14,9 @@ import {StudioReport,type Command} from './StudioReport.tsx'
 import {Confirm,Loading} from './ui.tsx'
 import './studio.css'
 
-const unfinished=editorMemory<Pick<Draft,'goal'|'text'|'script'|'mode'|'samples'>>()
+type LocalDraft=Pick<Draft,'goal'|'text'|'script'|'mode'|'samples'>
+const unfinished=editorMemory<LocalDraft>()
+const displaced=editorMemory<LocalDraft>()
 function linkedRun(){
   const value=new URLSearchParams(location.hash.split('?')[1]).get('run')??''
   return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)?value:''
@@ -26,9 +29,12 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
   const [initial]=useState(()=>draft(actor,rev,entry))
   const [saved]=useState(()=>!initial.goal?unfinished.read(owner):undefined)
   const [restored,setRestored]=useState(!!saved)
+  const [recoverable,recover]=useState(()=>!!displaced.read(owner))
+  const fromEntry=useRef(!!initial.goal&&!initial.text)
   const [revising,setRevising]=useState(false)
   const [input,setInput]=useState<Draft>(()=>({...initial,...saved}))
   const update=(d:Draft)=>{
+    fromEntry.current=false
     setInput(d);warn('');setRestored(false);setRevising(false)
     const local=d.mode==='agent'||d.mode==='author'||d.mode==='custom'
     // Never revive a model/service selection, a file or a permission. Only the
@@ -102,6 +108,7 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
       const {id}=await studioApi<{id:string}>(rev,controller.current.signal,c)
       if(c.op==='create'){
         unfinished.save(owner,undefined);setRestored(false);setRevising(false)
+        displaced.save(owner,undefined);recover(false);fromEntry.current=false
         retry.current=undefined
         select(id);setTab('runs')
         window.scrollTo({top:0})
@@ -125,12 +132,33 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
       retry.current={key:crypto.randomUUID(),input:intent}
     void cmd({op:'create',...retry.current})
   }
-  const compose=(values:Partial<typeof input>={},fromReport=false)=>{
+  const focusGoal=()=>requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.studio .st-goal')?.focus({preventScroll:true}))
+  const compose=(values:Partial<typeof input>={},fromReport=false,discard=false)=>{
     // An unrelated half-written request is never a source for a historical program.
     // Keep the text-only undo slot until the user starts editing the replacement.
-    if(!fromReport)unfinished.save(owner,undefined)
+    if(!fromReport){
+      // Opening two examples in a row should still restore the user's text,
+      // not an untouched example. The temporary slot has the same owner and
+      // expiry as editor drafts. Never carry an engine or a scoped selection.
+      const prior=unfinished.read(owner)??(fromEntry.current?{goal:initial.goal,text:'',mode:'agent' as const,script:'',samples:[]}:undefined)
+      if(discard||prior){
+        displaced.save(owner,discard?undefined:prior)
+        recover(!discard&&!!prior)
+      }
+      unfinished.save(owner,undefined)
+      fromEntry.current=false
+    }
     setRestored(false);setRevising(fromReport)
     setInput({...draft(),...values});select('');warn('');tell('');window.scrollTo({top:0})
+    focusGoal()
+  }
+  const restoreDisplaced=()=>{
+    const previous=displaced.read(owner)
+    displaced.save(owner,undefined);recover(false)
+    if(!previous){tell('上份草稿已过期，当前输入没有改变。');return}
+    unfinished.save(owner,previous)
+    setInput({...draft(),...previous});setRestored(true);setRevising(false)
+    warn('');tell('');focusGoal()
   }
   const undoRevision=()=>{
     const prior=unfinished.read(owner)
@@ -138,10 +166,16 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
     setInput({...draft(),...prior});setRestored(true);setRevising(false)
   }
   const run=state?.runs.find(r=>r.id===selected)
+  const model=!!state?.models.some(m=>m.available&&m.id!=='rules')
   return <div className="studio">
     <div className="page-header">
       <div><h1>执行中心</h1><p className="st-muted">交代目标，检查过程，把有用的方法留下来。</p></div>
       <div className="actions-row">
+        {state&&!selected&&<button className="btn st-jump" type="button" onClick={()=>{
+          const first=document.querySelector<HTMLButtonElement>('.studio .st-starters button,.studio .st-tries button')
+          first?.focus({preventScroll:true})
+          first?.scrollIntoView({block:'center'})
+        }}>查看示例</button>}
         <button className="btn" title="刷新进度" aria-label="刷新进度" disabled={busy} onClick={()=>void load()}><RefreshCw size={15}/></button>
         <button className="btn primary" onClick={()=>compose()} disabled={busy}><Plus size={16}/>新委托</button>
       </div>
@@ -157,12 +191,14 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
           {revising&&<p className="nx-draft-note" role="status"><span>仅带入历史程序和目标。请重新选择资料、填写核对样例。</span>
             {unfinished.read(owner)&&<button type="button" onClick={undoRevision}>恢复原草稿</button>}</p>}
           {restored&&<p className="nx-draft-note" role="status"><span>已恢复未提交内容，请重新核对资料、引擎与授权。</span>
-            <button type="button" onClick={()=>compose()}>清除草稿</button></p>}
-          <StudioForm reload={load} state={state} d={input} set={update} rev={rev} busy={busy} start={start} warn={warn}/>
-          <div className="st-tries">
-            <span>填入示例</span>
-            {Object.entries(examples).map(([name,sample])=><button key={name} disabled={busy} onClick={()=>compose(sample)}>{name}<ArrowRight size={13}/></button>)}
-          </div>
+            <button type="button" disabled={busy} onClick={()=>compose({},false,true)}>清除草稿</button></p>}
+          {recoverable&&!revising&&!restored&&<div className="nx-draft-note" role="status">
+            <span>上份草稿暂存 15 分钟，只恢复文字和本机样例。</span>
+            <button type="button" disabled={busy} onClick={restoreDisplaced}>恢复上份草稿</button>
+          </div>}
+          <StudioForm reload={load} state={state} d={input} set={update} rev={rev} busy={busy} start={start} warn={warn}
+            tryShortfall={()=>compose(examples['核算交付缺口'])}/>
+          {(!!state.runs.length||tab==='skills')&&<StudioExamples compact busy={busy} model={model} fill={compose}/>}
         </div>}
       <aside className="st-sidebar">
         <WatchList state={state} cmd={cmd} busy={busy} run={w=>{
@@ -176,7 +212,7 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
           </div>
           {tab==='runs'?(state.runs.length?<RunList runs={state.runs} selected={run?.id} busy={busy} open={r=>{
             select(r.id);void load();warn('');window.scrollTo({top:0})
-          }}/>:<div className="st-empty"><Clock3 size={22}/><b>还没有执行记录</b><p>提交后可以关掉网页，稍后回来查进度。运行服务需要保持在线。</p></div>):
+          }}/>:<StudioExamples busy={busy} model={model} fill={compose}/>):
           (state.skills.length?<div className="st-list">
             {state.skills.map(s=><div key={s.id} className="st-item st-skill">
               <div><b>{s.title}</b><span className={'st-state '+(s.enabled?'done':'cancelled')}>{s.enabled?'已启用':'已停用'}</span></div>

@@ -4,9 +4,9 @@ import {modes,type Intent,type Mode,type StudioState,type ToolSpec} from '../sha
 import {type Draft,engineFor,makeIntent,studioApi} from './studio-client.ts'
 import {StudioFiles} from './StudioFiles.tsx'
 import {RecordPreview} from './RecordPreview.tsx'
-import {Overlay} from './ui.tsx'
+import {Confirm,Overlay} from './ui.tsx'
 
-type Props={reload:()=>Promise<void>;state:StudioState;rev:number;d:Draft;set:(d:Draft)=>void;busy:boolean;start:(i:Intent)=>void;warn:(s:string)=>void}
+type Props={reload:()=>Promise<void>;state:StudioState;rev:number;d:Draft;set:(d:Draft)=>void;busy:boolean;start:(i:Intent)=>void;warn:(s:string)=>void;tryShortfall:()=>void}
 const help:Record<Mode,string>={
   agent:'根据目标检查资料、调用可用工具并复核结果。',
   author:'把一次分析变成可重复使用的程序。可添加独立样例检验计算口径。',
@@ -67,6 +67,12 @@ export function StudioForm(props:Props){
   const missingText=needsText&&!d.text.trim()
   const [preview,previewSet]=useState<Intent>()
   const file=useRef<HTMLInputElement>(null)
+  const latest=useRef(d)
+  latest.current=d
+  const importId=useRef(0)
+  const [readingFile,readFile]=useState(false)
+  const [replacement,replace]=useState<{text:string;original:Draft}>()
+  useEffect(()=>()=>{importId.current++},[])
   const enabled=state.skills.filter(s=>s.enabled)
   const choose=(mode:Mode)=>{
     const selected=mode==='summarize'&&engine.id==='rules'?state.models.find(m=>m.available&&m.location==='local')?.id:d.model
@@ -74,15 +80,24 @@ export function StudioForm(props:Props){
   }
   const importFile=async(f?:File)=>{
     if(!f)return
+    const id=++importId.current
+    readFile(true);warn('')
     try{
       if(!/\.(csv|json|tsv|txt|log|md)$/i.test(f.name)||f.size>400000)throw Error('请上传 400 KB 以内的 CSV、TSV、JSON 或纯文本。')
       const text=new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer())
+      if(importId.current!==id)return
+      if(latest.current!==d){warn('读文件时委托已修改，已保留新输入。若仍需导入，请重新选择文件。');return}
       if(text.length>100000)throw Error('资料超过十万字，请先截取需要的部分。')
-      set({...d,text})
-    }catch(e){warn(e instanceof TypeError?'请先将文件转为 UTF-8 编码。':(e as Error).message)}
+      if(!text.trim())throw Error('文件没有可用文字，已保留原资料。')
+      if(d.text&&d.text!==text)replace({text,original:d})
+      else set({...d,text})
+    }catch(e){
+      if(importId.current===id)warn(e instanceof TypeError?'请先将文件转为 UTF-8 编码。':(e as Error).message)
+    }finally{if(importId.current===id)readFile(false)}
   }
   return <form className="panel st-new" onSubmit={e=>{
     e.preventDefault()
+    if(busy||readingFile||replacement)return
     if(needsModel){warn('整理与核查需要可用的模型。');return}
     if(missingText){warn('请先选择一份资料或填写文本。');return}
     try{
@@ -114,7 +129,7 @@ export function StudioForm(props:Props){
             <input hidden type="file" ref={file} accept=".csv,.tsv,.txt,.log,.md,.json" onChange={e=>{
               void importFile(e.target.files?.[0]);e.target.value=''
             }}/>
-            <button type="button" className="st-link" onClick={()=>file.current?.click()}><FileUp size={15}/>选文件</button></>}
+            <button type="button" className="st-link" disabled={busy} onClick={()=>file.current?.click()}><FileUp size={15}/>{readingFile?'读取中…':'选文件'}</button></>}
         </div>
         {d.kind==='note'?<textarea className="st-data" aria-label="本次资料" value={d.text} required={needsText} rows={5} maxLength={100000}
           onChange={e=>set({...d,text:e.target.value})} placeholder={'粘贴原始记录、CSV 或 JSON，也可以导入本机文件。'+(supportsWeb&&d.lookup?'仅查公开资料时可留空。':'')}/>:
@@ -143,7 +158,11 @@ export function StudioForm(props:Props){
           {needsModel&&<option value="" disabled>{hasModel?'请明确选择一个模型':'暂无可用模型'}</option>}
           {state.models.map(m=><option key={m.id} value={m.id} disabled={!m.available||m.id==='rules'&&(d.mode==='summarize'||supportsWeb&&d.lookup)}>{m.title} · {m.model}{m.host?' · '+m.host:''}{m.available?'':'（不可用）'}</option>)}
         </select></label>
-        {needsModel?<p className="st-muted" role="status">整理与核查需要可用的模型。{hasModel?'选择引擎后再核对资料范围。':'当前可先试用下方的「按产线汇总停机时长」。'}</p>:
+        {needsModel?<div className="st-model-needed" role="status"><p className="st-muted">整理与核查需要可用的模型。{hasModel?'选择引擎后再核对资料范围。':'可先用本机工具对表格做计算。'}</p>
+          {!hasModel&&<button className="st-link" type="button" disabled={busy} onClick={props.tryShortfall}>
+            改用本机核算缺口 <ArrowRight size={14}/>
+          </button>}
+          {!hasModel&&<small>填入示例表格，手动确认后再计算。</small>}</div>:
           engine.id==='rules'&&<p className="st-muted">展开表格预览可用列名填写目标。支持分组求和、平均、极值、计数和两列加减乘。</p>}
       </div>}
       {supportsWeb&&engine.id!=='rules'&&<div className="st-stack">
@@ -166,7 +185,7 @@ export function StudioForm(props:Props){
     </>}
     <div className="st-line st-submit">
       <small><LockKeyhole size={13}/>{missingText?'请填写资料或选择其他来源':remote?'先预览，不会直接调用':engine.location==='operator'||supportsWeb&&d.lookup?'发送前将请你核对范围':'资料仅在当前服务处理'}</small>
-      <button className="btn primary" disabled={busy||missingText||d.goal.trim().length<2||remote&&!d.remote||!engine.available||needsModel}>
+      <button className="btn primary" disabled={busy||readingFile||missingText||d.goal.trim().length<2||remote&&!d.remote||!engine.available||needsModel}>
         <Play size={14} fill="currentColor"/>{busy?'正在提交':remote?'预览参数':'交给管家'}</button>
     </div>
     {preview&&<Overlay title="核对本次数据流向" close={()=>previewSet(undefined)}>
@@ -180,5 +199,11 @@ export function StudioForm(props:Props){
           <button type="button" className="btn primary" onClick={()=>{previewSet(undefined);start(preview)}}>仅本次允许</button></div>
       </div>
     </Overlay>}
+    {replacement&&<Confirm title="替换本次资料？" copy={'当前输入包含 '+d.text.length+' 个字符，新文件包含 '+replacement.text.length+' 个字符。替换只修改这份委托草稿，不会提交或改动原文件。'}
+      ok="确认替换" close={()=>replace(undefined)} onConfirm={()=>{
+        if(!busy&&replacement.original===d)set({...d,text:replacement.text})
+        else warn('委托已变化，请重新选择文件。')
+        replace(undefined)
+      }}/>}
   </form>
 }
