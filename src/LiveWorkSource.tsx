@@ -17,7 +17,7 @@ const size=(bytes:number)=>bytes>=1024?(bytes/1024).toFixed(1)+' KB':bytes+' B'
 
 // Only the chosen source opens this directory. Never read file bodies into
 // the form. A label alone does not identify a file, even after deletion.
-export function useWorkSource(active:boolean,sessionRev:number,scope:object,original?:Reference){
+export function useWorkSource(active:boolean,sessionRev:number,scope:object,original?:Pick<Reference,'name'|'version'>){
   const [catalog,show]=useState<Catalog>(initial)
   const [owner]=useState(workspaceOwner)
   const [permission,authorize]=useState<{name:string;version:string;scope:object}>()

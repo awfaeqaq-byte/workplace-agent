@@ -104,7 +104,7 @@ function sameSettings(a:LiveJob,b:LiveJob){
     &&a.urls.join('\n')===b.urls.join('\n')&&b.status!=='revoked'&&(a.status==='paused')===(b.status==='paused')
 }
 const dutyDraft=editorMemory<{goal:string;notes:string;period:PeriodDraft;companion?:CompanionOrigin}>()
-function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,draft,standalone=false}:{sessionRev:number;standalone?:boolean;draft?:WatchDraft;job?:LiveJob;submit:Submit;busy:boolean;cancel?:()=>void;error:string;clearError:()=>void;conflict?:boolean}){
+function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,draft,keepDraft,standalone=false}:{sessionRev:number;standalone?:boolean;draft?:WatchDraft;keepDraft?:boolean;job?:LiveJob;submit:Submit;busy:boolean;cancel?:()=>void;error:string;clearError:()=>void;conflict?:boolean}){
   const [owner]=useState(workspaceOwner)
   const [saved]=useState(()=>!job&&!draft?dutyDraft.read(owner):undefined)
   const [origin,setOrigin]=useState(draft?.companion??saved?.companion)
@@ -120,7 +120,8 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
   const [goal,setGoal]=useState(job?.goal??draft?.goal??saved?.goal??'')
   const [addresses,setAddresses]=useState((job??draft)?.urls.join('\n')??'')
   const [notes,setNotes]=useState(job?.notes??draft?.notes??saved?.notes??'')
-  const [mode,setMode]=useState<SourceMode>(job?.bindingLost||job?.workFile?'workspace':job?.feed?'feed':'notes')
+  const hint=job?undefined:draft?.studio?.fileHint
+  const [mode,setMode]=useState<SourceMode>(job?.bindingLost||job?.workFile||hint?'workspace':job?.feed?'feed':'notes')
   const feed=mode==='feed',workspace=mode==='workspace',watching=feed||workspace
   const [research,setResearch]=useState<LiveInput['research']>(job?.research)
   const [policy,setPolicy]=useState<LiveInput['policy']>(job?.policy)
@@ -139,7 +140,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
   // Consent follows the exact plan. Do not leave a one-render window where
   // a changed destination or schedule can use the previous authorization.
   const scope=useMemo(()=>({}),[mode,goal,onFileChange,period,review,addresses,query,conditional,research,policy,crm,bid])
-  const work=useWorkSource(workspace,sessionRev,scope,job?.bindingLost?undefined:job?.workFile)
+  const work=useWorkSource(workspace,sessionRev,scope,job?.bindingLost?undefined:job?.workFile??hint)
   function source(next:SourceMode){
     if(next===mode||job?.bindingLost)return
     setMode(next);setInvalid('');clearError()
@@ -150,7 +151,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
   const registration=useRef<{key:string;body:string}|undefined>(undefined)
   const full=Boolean(research||policy||crm||bid||goal||addresses||notes||query||watching)
   const preserve=(nextGoal:string,nextNotes:string,nextPeriod=period)=>{
-    if(job)return
+    if(job||keepDraft)return
     restore(false)
     // A restored draft cannot reopen web access, a watched path, a bid, a
     // policy review or a CRM grant. These need a separate explicit choice.
@@ -254,6 +255,10 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
   return <form className={'live-form'+(standalone?' lv-setup':' lv-modal-form')} onSubmit={save}>
     <section className={standalone?'panel lv-source':'lv-source'}>
     <fieldset disabled={busy||uploading||checkingOrigin}>
+      {keepDraft&&<p className="nx-draft-note" role="status">已保留另一份未提交的草稿。本次带入的内容只在此页编辑，离开前请确认是否开始调查。</p>}
+      {!job&&draft?.studio&&<p className="nx-draft-note" role="status">
+        来自执行中心。{hint?'请核对文件版本并确认读取范围。':draft.notes?'导入的是当时的文字，资料有变化时请补充新证据。':'需要补充核查资料。'}分析结论未作为资料带入。
+      </p>}
       {restored&&<p className="nx-draft-note" role="status"><span>已恢复未提交的文字，请重新核对资料、复查计划和授权。</span>
         <button type="button" onClick={forgetDraft}>清除草稿</button></p>}
       <div className="live-field">
@@ -348,7 +353,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
     {conflict?<div role="alert" className="live-warning">职责设置或授权已在别处变更。你的草稿还在，请先复制需保留的内容，再关闭查看最新状态。</div>
       :(invalid||error)&&<div role="alert" className="live-error"><AlertCircle size={16}/>{invalid||error}</div>}
     <div className="actions-row end live-actions">
-      {cancel&&<button className="btn" type="button" disabled={busy} onClick={()=>{if(!job)dutyDraft.save(owner,undefined);cancel()}}>取消</button>}
+      {cancel&&<button className="btn" type="button" disabled={busy} onClick={()=>{if(!job&&!keepDraft)dutyDraft.save(owner,undefined);cancel()}}>取消</button>}
       <button className="btn primary" type="submit" disabled={busy||checkingOrigin||uploading||conflict||!!calendar&&!isCalendarSchedule(calendar)||(!watching&&notes.length>30000)||workspace&&!work.grant}>{busy||checkingOrigin?<LoaderCircle size={16} className="spin"/>:<ArrowRight size={16}/>}{!job?'开始调查':job.status==='paused'?'保存资料，保持暂停':'保存并重新调查'}</button>
     </div>
     </aside>
@@ -606,6 +611,9 @@ const jobFromLink=()=>new URLSearchParams(location.hash.split('?')[1]).get('job'
 export function Live({sessionRev,actor}:Props){
   const entry=useOpeningDraft(watchEntry)
   const [draft,setDraft]=useState(()=>entry?.rev===sessionRev&&entry.actor===actor?entry.draft:undefined)
+  // An incoming one-hop editor must not replace an unrelated unsent draft.
+  const [prior]=useState(()=>!!draft&&!!dutyDraft.read(workspaceOwner()))
+  const keepDraft=!!draft&&prior
   const [state,setState]=useState<LiveState>()
   const [requested,setRequested]=useState(jobFromLink)
   const [checked,selectCheck]=useState(checkedFromLink)
@@ -720,8 +728,8 @@ export function Live({sessionRev,actor}:Props){
     const owner=workspaceOwner()
     // Clear before sending to avoid a duplicate on a lost receipt. A
     // definitive rejection can restore the original text-only draft.
-    const previousDraft=cmd.op==='create'&&cmd.input.workFile?dutyDraft.read(owner):undefined
-    if(cmd.op==='create')dutyDraft.save(owner,undefined)
+    const previousDraft=cmd.op==='create'&&cmd.input.workFile&&!keepDraft?dutyDraft.read(owner):undefined
+    if(cmd.op==='create'&&!keepDraft)dutyDraft.save(owner,undefined)
     const ticket=new AbortController()
     writer.current=ticket
     reader.current?.abort();reader.current=null;setBusy(true);setProblem('');setNotice('')
@@ -795,7 +803,7 @@ export function Live({sessionRev,actor}:Props){
       <p>请核对工作区，或从当前可见的职责中重新选择。</p>
       <button type="button" className="btn" onClick={()=>setSelected('')}>返回主动调查</button>
     </section>:!job?<div onChange={beginEditing} onClick={beginEditing}>
-      <JobForm sessionRev={sessionRev} standalone draft={draft} submit={submit} busy={busy||checking} cancel={jobs.length?close:undefined} error={problem} clearError={()=>setProblem('')}/>
+      <JobForm key={draft?'incoming':'editor'} sessionRev={sessionRev} standalone draft={draft} keepDraft={keepDraft} submit={submit} busy={busy||checking} cancel={jobs.length||keepDraft?close:undefined} error={problem} clearError={()=>setProblem('')}/>
     </div>:<>
       {jobs.length>1&&<div className="live-picker">
         <label htmlFor="lv-selected">切换职责 · {jobs.length}</label>
@@ -807,7 +815,7 @@ export function Live({sessionRev,actor}:Props){
     </>}
     {missingJob?<Overlay title="职责已删除" close={close}>当前职责已在其他页面删除。</Overlay>
       :dialog?.kind==='edit'||dialog?.kind==='new'?<Overlay title={dialog.kind==='edit'?'编辑职责与资料':'新建职责'} close={close} wide>
-        <JobForm sessionRev={sessionRev} draft={draft} submit={submit} cancel={close} busy={busy||checking} error={problem} clearError={()=>setProblem('')} job={editing}
+        <JobForm sessionRev={sessionRev} draft={draft} keepDraft={keepDraft} submit={submit} cancel={close} busy={busy||checking} error={problem} clearError={()=>setProblem('')} job={editing}
           conflict={dialog.kind==='edit'&&editing&&!sameSettings(dialog.job,editing)}/>
       </Overlay>:dialog?.kind==='review'?revoking&&!sameSettings(dialog.job,revoking)
         ?<Overlay title="职责已更新" close={close}>请关闭此窗口，核对最新状态后再操作。</Overlay>

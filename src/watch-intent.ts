@@ -31,7 +31,11 @@ export function watchDraft(text:string){
   if(urls.length>4||urls.some(u=>!URL.canParse(u)||!!new URL(u).username||!!new URL(u).password))return
   return {goal,urls,...watchPlan(urls.reduce((s,u)=>s.replaceAll(u,'网页'),goal))}
 }
-export type WatchDraft=NonNullable<ReturnType<typeof watchDraft>>&{notes?:string;reviewAt?:string;companion?:CompanionOrigin}
+export type WatchDraft=NonNullable<ReturnType<typeof watchDraft>>&{
+  notes?:string;reviewAt?:string;companion?:CompanionOrigin
+  /** Selection hint only. Never transfer file grants, web access or a model. */
+  studio?:{fileHint?:{name:string;version:string}}
+}
 export const watchEntry=pendingDraft<{rev:number;actor:Actor;draft:WatchDraft}>()
 export function offerWatch(draft:WatchDraft,rev:number,actor:Actor){
   watchEntry.offer({draft,rev,actor})

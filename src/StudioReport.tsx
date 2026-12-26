@@ -1,6 +1,8 @@
 import {useState} from 'react'
 import {ArrowUpRight,BookmarkPlus,Check,CheckCircle2,ChevronLeft,CircleAlert,Clock3,Download,FileDown,Pause,ShieldCheck,Trash2,TriangleAlert} from 'lucide-react'
-import {modes,type Run,type StudioCommand} from '../shared/kernel.ts'
+import {modes,type Run,type StudioCommand,type StudioState} from '../shared/kernel.ts'
+import {StudioFollowup} from './StudioFollowup.tsx'
+import {referencePattern,reportReferences,reportText,sourceLink} from '../shared/report-references.ts'
 import {Overlay} from './ui.tsx'
 import {ResultComparison} from './ResultComparison.tsx'
 import type {Actor} from '../shared/flows.ts'
@@ -23,7 +25,7 @@ export function Result({text}:{text:string}){
   return <pre className="st-output">{text}</pre>
 }
 const download=(r:Run)=>{
-  const source=r.computed??r.answer
+  const source=r.computed??reportText(r)
   if(!source)return
   const a=document.createElement('a')
   const url=URL.createObjectURL(new Blob([source],{type:r.computed?'application/json':'text/plain;charset=utf-8'}))
@@ -31,7 +33,35 @@ const download=(r:Run)=>{
   a.click()
   setTimeout(()=>URL.revokeObjectURL(url),2000)
 }
-type Props={actor:Actor;revision:number;error:string;r:Run;command:Command;back:()=>void;edit:(code:string)=>void;busy:boolean;remove:()=>void}
+type Props={actor:Actor;revision:number;error:string;r:Run;original?:string;online:boolean;catalog:StudioState;command:Command;back:()=>void;edit:(code:string)=>void;busy:boolean;remove:()=>void}
+function ReportAnswer({r,original}:Pick<Props,'r'|'original'>){
+  const [show,setShow]=useState('')
+  const refs=reportReferences(r)
+  if(!refs.length)return <p className="st-response">{r.answer}</p>
+  const active=refs.find(x=>x.key===show)
+  const parts=r.answer!.split(new RegExp('('+referencePattern.source+')','g'))
+  return <>
+    <p className="st-response">{parts.map((part,i)=>{
+      const ref=refs.find(x=>x.key===part)
+      return ref?<button key={i} type="button" className="st-cite" aria-haspopup="dialog"
+        aria-label={'核对依据 · '+ref.label} onClick={()=>setShow(ref.key)}>{ref.label}</button>:part
+    })}</p>
+    {active&&<Overlay title={'核对依据 · '+active.label} sub={timeLabel(active.at??r.started)+' · 执行记录 '+r.id.slice(0,8)} close={()=>setShow('')}>
+      <section className="st-reference st-stack">
+        <strong>{active.title}</strong>
+        {active.key==='[D]'&&r.source==='本次提供的资料'?
+          original?<><blockquote>{original}</blockquote><small>来自仍在打开的委托表单。编辑或刷新后，这里将不再显示原文。</small></>:
+            <p>资料由提交委托时提供。此页没有保留输入原文，请打开原件核实。</p>:
+          <p>{active.detail}</p>}
+        {active.key==='[C]'&&r.computed&&<Result text={r.computed}/>}
+        {active.link&&<>
+          <small>这里显示当时读取的片段。外部网页的内容可能已更新。</small>
+          <a href={active.link} target="_blank" rel="noopener noreferrer">查看原文 · {new URL(active.link).hostname} <ArrowUpRight size={14}/></a>
+        </>}
+      </section>
+    </Overlay>}
+  </>
+}
 function ManualReview({r,command,busy}:Pick<Props,'r'|'command'|'busy'>){
   const [outcome,choose]=useState<'recorded'|'absent'|''>('')
   const [evidence,note]=useState('')
@@ -62,7 +92,7 @@ function ManualReview({r,command,busy}:Pick<Props,'r'|'command'|'busy'>){
       <small>仅保留本人核对结果，不会再次调用工具。</small></div>
   </form>
 }
-export function StudioReport({actor,revision,r,command,back,edit,busy,remove,error}:Props){
+export function StudioReport({actor,revision,r,command,back,edit,busy,remove,error,original,catalog,online}:Props){
   const [save,setSave]=useState(false)
   const [title,setTitle]=useState(r.goal.slice(0,44))
   const [description,setDescription]=useState('')
@@ -93,7 +123,7 @@ export function StudioReport({actor,revision,r,command,back,edit,busy,remove,err
     </div>}
     {(r.answer||r.computed)&&!waiting&&<section className="st-stack">
       <h3>{r.mode==='mcp'?'服务回执':complete?'处理结果':'已产生的中间结果'}</h3>
-      {r.answer&&<p className="st-response">{r.answer}</p>}
+      {r.answer&&<ReportAnswer r={r} original={original}/>}
       {r.computed&&<Result text={r.computed}/>}
       {r.hint&&<p className="st-muted">{r.hint}</p>}
       {complete&&r.previousTrial&&<ResultComparison key={r.previousTrial.id} actor={actor} revision={revision} run={r}/>}
@@ -108,6 +138,7 @@ export function StudioReport({actor,revision,r,command,back,edit,busy,remove,err
       {complete&&<div className="actions-row">
         {r.code&&!r.skill&&<button disabled={busy} className="btn primary" onClick={()=>setSave(true)}><BookmarkPlus size={15}/>保存为工具</button>}
         {r.skill&&<span className="st-ok"><Check size={14}/>工具 · {r.skill}</span>}
+        {online&&<StudioFollowup r={r} actor={actor} revision={revision} catalog={catalog} original={original} disabled={busy}/>}
         {r.artifact?<a className="btn" href="#/assistant?computer=1"><FileDown size={15}/>打开工作区</a>:
           <button className="btn" disabled={busy} onClick={()=>void command({op:'export',...stamp},'报告已写入管家电脑。')}><FileDown size={15}/>存到工作区</button>}
         <button className="btn" onClick={()=>download(r)}><Download size={15}/>下载结果</button>
@@ -124,7 +155,7 @@ export function StudioReport({actor,revision,r,command,back,edit,busy,remove,err
       <ol className="st-track">{r.trace.map((e,i)=><li key={i} className={e.status}>
         <span>{e.status==='ok'?<CheckCircle2/>:e.status==='wait'?<Clock3/>:<CircleAlert/>}</span>
         <div><strong>{e.title}</strong><small>{timeLabel(e.at)}</small><p>{e.detail}</p>
-          {e.source&&/^https?:\/\//.test(e.source)&&<a href={e.source} target="_blank" rel="noreferrer">查看原文 <ArrowUpRight size={13}/></a>}</div>
+          {e.tool==='research'&&e.status==='ok'&&sourceLink(e.source)&&<a href={sourceLink(e.source)} target="_blank" rel="noopener noreferrer">查看原文 <ArrowUpRight size={13}/></a>}</div>
       </li>)}</ol>
     </section>}
     {!waiting&&r.status!=='unknown'&&<div className="st-line st-end"><span>记录号 {r.id.slice(0,8)}</span><button className="st-link st-danger" disabled={busy} onClick={remove}><Trash2 size={14}/>删除记录</button></div>}

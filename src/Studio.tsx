@@ -33,6 +33,9 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
   const fromEntry=useRef(!!initial.goal&&!initial.text)
   const [revising,setRevising]=useState(false)
   const [input,setInput]=useState<Draft>(()=>({...initial,...saved}))
+  // The report may show only its own, still-open input. No second copy, no
+  // persistence and no fallback to a different draft with the same goal.
+  const [submitted]=useState(()=>new WeakMap<Draft,string>())
   const update=(d:Draft)=>{
     fromEntry.current=false
     setInput(d);warn('');setRestored(false);setRevising(false)
@@ -107,6 +110,7 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
     try{
       const {id}=await studioApi<{id:string}>(rev,controller.current.signal,c)
       if(c.op==='create'){
+        if(c.input.source.kind==='note'&&c.input.source.text===input.text)submitted.set(input,id)
         unfinished.save(owner,undefined);setRestored(false);setRevising(false)
         displaced.save(owner,undefined);recover(false);fromEntry.current=false
         retry.current=undefined
@@ -186,6 +190,8 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
       {selected&&fetched!==selected&&!offline?<Loading/>:
        selected&&!run?<section className="panel no-access"><h2>当前岗位找不到这条委托</h2><p>记录可能已移除。可以从执行记录中重新选择。</p><button className="btn" onClick={()=>select('')}>返回委托</button></section>:
       run?.summaryOnly?<Loading/>:run?<StudioReport actor={actor} revision={rev} error={error||offline} key={run.id} r={run} command={cmd} busy={busy} back={()=>{select('');warn('')}} edit={script=>compose({mode:'custom',goal:run.goal,script},true)}
+        catalog={state} online={!offline&&workspaceOwner()===owner}
+        original={!offline&&workspaceOwner()===owner&&submitted.get(input)===run.id?input.text.trim():undefined}
         remove={()=>removeSet({name:'这条执行记录',cmd:{op:'delete',id:run.id,rev:run.rev}})}/>:
         <div className="st-stack">
           {revising&&<p className="nx-draft-note" role="status"><span>仅带入历史程序和目标。请重新选择资料、填写核对样例。</span>

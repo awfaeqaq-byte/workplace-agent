@@ -6,6 +6,7 @@
 
 | 关注点 | 正式回归 | 关键断言 |
 |---|---|---|
+| 从分析继续跟进 | [依据回查](../test/studio-references.mjs)、[资料与授权](../test/studio-followup.mjs) | 仅传递原始输入或版本提示，用户重新确认计划。同名文件替换、身份变化或过期时不沿用旧权限 |
 | 约定时间 | [日历计划](../test/live-calendar.test.ts)、[时区选择](../test/live-calendar-browser.mjs)、[实钟唤醒](../test/live-calendar-wakeup.mjs) | 提前核对不推迟约定。日历按保存时区计算。实钟专项另跑 `node test/live-calendar-wakeup.mjs` |
 | 会后履约核查 | [确认和办结](../test/meeting-followup-browser.mjs) | 本人确认后只登记一次，原话可追溯，改期和处理状态同步回纪要。实钟专项可设置 `NEXUS_TEST_MEETING_DUE=1` 运行 |
 | 执行中心草稿 | [表格和文件导入](../test/studio-start.mjs) | 使用示例不覆盖未提交的草稿，导入与输入并发时保留新文字，缺少模型时可改用本地核算 |

@@ -1,4 +1,5 @@
 import type {LiveJob} from '../../shared/live.ts'
+import {reportText} from '../../shared/report-references.ts'
 import {policyLabels,policyStages} from '../../shared/policy.ts'
 import type {StudioWatch} from '../../shared/studio-watch.ts'
 import {randomUUID} from 'node:crypto'
@@ -304,7 +305,7 @@ export async function change(pool:Pool,s:Context,cmd:Edit){
       await writeRow(c,row)
     }else if(cmd.op==='export'){
       if(r.artifact)fail(409,'已经保存到工作区。')
-      const exportBody=['# '+r.goal,'',r.updated,'资料 '+r.source,'引擎 '+r.model,'',r.answer??'',r.hint??'',r.computed??'',
+      const exportBody=['# '+r.goal,'',r.updated,'资料 '+r.source,'引擎 '+r.model,'',reportText(r),r.hint??'',r.computed??'',
         '',...r.trace.map(x=>x.title+' · '+x.detail+(x.source?' '+x.source:''))].join('\n')
       const file=await new WorkFiles(pool,s).saveReport(c,'Nexus-'+cmd.id.slice(0,12)+'.md',Buffer.from(exportBody))
       await setScope(c,s.tenant,scope(s))
