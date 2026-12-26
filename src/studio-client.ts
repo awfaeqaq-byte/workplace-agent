@@ -1,5 +1,6 @@
 import type {WatchCommand} from '../shared/studio-watch.ts'
 import type {Actor} from '../shared/flows.ts'
+import type {LiveJob} from '../shared/live.ts'
 import {pendingDraft,workspaceFetch} from './workspace-intent.ts'
 import type {Intent,Mode,SkillExample,StudioCommand,StudioState,TaskStatus,ToolSpec} from '../shared/kernel.ts'
 
@@ -11,10 +12,22 @@ export type Draft={
   script:string;samples:SkillExample[];lookup:boolean;urls:string;query:string
   service:string;remote?:ToolSpec;params:string
 }
-type StudioEntry={actor:Actor;rev:number;goal:string;downtimeSample?:boolean}
+type StudioEntry={actor:Actor;rev:number;goal:string;downtimeSample?:boolean;report?:string}
 export const studioEntry=pendingDraft<StudioEntry>()
 export function sendToStudio(goal:string,actor:Actor,rev:number){
   studioEntry.offer({goal,actor,rev})
+  location.hash='/studio'
+}
+export function askAboutReport(job:LiveJob,actor:Actor,rev:number){
+  const run=job.runs[0]
+  if(job.status!=='active'||!run||job.bindingLost)return
+  // Use fixed questions. Report contents, names and approvals never become instructions.
+  const goal=job.bid?'现有统计能确认投标结果吗？指出还需核实的公告与下一步。':
+    job.crm?'对照两期的询盘量、客户数和集中度，列出其他可能解释及验证办法。不要把询盘直接当作市场需求。':
+    job.policy?'按本轮统计，哪些事项应由法务优先复核？说明缺少哪些原文依据。':
+    run.discovery?.equipmentReview||run.discovery?.economics?'比较维修与换新。列出当前证据支持的结论、还缺的成本或性能数据，以及下一步应向谁核实什么。':
+    '本轮结果支持做什么决定？指出其他可能的解释、缺少的证据和下一步核查顺序。'
+  studioEntry.offer({goal,actor,rev,report:job.id+'@'+job.rev})
   location.hash='/studio'
 }
 export function openDowntimeSample(actor:Actor,rev:number){
@@ -24,6 +37,7 @@ export function openDowntimeSample(actor:Actor,rev:number){
 export const draft=(actor?:Actor,rev?:number,message?:StudioEntry):Draft=>{
   const goal=message&&actor===message.actor&&rev===message.rev?message.goal:''
   const initial:Draft={goal,model:'',mode:'agent',kind:'note',text:'',file:'',job:'',script:'',samples:[],skill:'',lookup:false,urls:'',query:'',service:'',params:''}
+  if(goal&&message?.report)return {...initial,mode:'summarize',kind:'job',job:message.report}
   return goal&&message?.downtimeSample?{...initial,...structuredClone(examples['按产线汇总停机时长'])}:initial
 }
 export const examples:Record<string,Partial<Draft>>={

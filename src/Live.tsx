@@ -18,6 +18,7 @@ import {checkedFromLink} from './review-link.ts'
 import {productionSample} from './workspace-samples.ts'
 import {draftFileTypes,useDraftFiles} from './DraftFiles.tsx'
 import {InspectionButton} from './Inspection.tsx'
+import {askAboutReport} from './studio-client.ts'
 import {LivePlan} from './LivePlan.tsx'
 import {SourceChoices,WorkSourceCard,WorkSourceConsent,WorkSourcePicker,WorkVersion,useWorkSource,type SourceMode} from './LiveWorkSource.tsx'
 import {RecordPreview} from './RecordPreview.tsx'
@@ -412,7 +413,7 @@ function Metric({metric:m}:{metric:LiveMetric}){
     <small>{change===undefined?'首次记录':change===0?'与上次相同':'上次 '+displayNumber(m.previous!)+m.unit} · 依据 {m.source+1}</small>
   </div>
 }
-function Results({run,job,past=false,busy,submit}:{run:LiveRun;job:LiveJob;past?:boolean;busy?:boolean;submit?:Submit}){
+function Results({run,job,past=false,busy,submit,ask}:{run:LiveRun;job:LiveJob;past?:boolean;busy?:boolean;submit?:Submit;ask?:()=>void}){
   const raw=run.metrics.length>0&&<div className="live-metrics">{run.metrics.map((m,i)=><Metric key={i} metric={m}/>)}</div>
   const prominent=run.discovery&&(run.discovery.priority!=='quiet'||!!run.discovery.crm||!!run.discovery.equipmentReview)
   return <section className={'live-stack'+(past?'':' panel live-results')}>
@@ -425,7 +426,9 @@ function Results({run,job,past=false,busy,submit}:{run:LiveRun;job:LiveJob;past?
     {!!run.steps?.length&&<div className="nx-process" aria-label="本轮检查路径">{run.steps.map((step,i)=><span key={i}>{step}</span>)}</div>}
     <div className="live-summary">
       <p>{run.summary}</p>
-      <div><time dateTime={run.at}>{when(run.at)}</time> · {run.model||'本地规则'}{run.reused?' · 已复用工具':''}</div>
+      <div className="live-line"><span><time dateTime={run.at}>{when(run.at)}</time> · {run.model||'本地规则'}{run.reused?' · 已复用工具':''}</span>
+        {ask&&<button type="button" className="text-button" onClick={ask} disabled={busy} title="在执行中心预览资料，再向模型提问">追问这轮结果 <ArrowRight size={14}/></button>}
+      </div>
     </div>
     {run.bid&&<BidPanel data={run.bid} current={!past&&job.status==='active'}/>}
     {run.policy&&<PolicyPanel data={run.policy} job={job} busy={busy} submit={past?undefined:submit}/>}
@@ -575,7 +578,8 @@ function JobCard({job,busy,run,show,submit,sessionRev,actor}:{submit:Submit;sess
     {job.error&&<div role="alert" className="live-error"><AlertCircle size={16}/>{job.error}</div>}
     <div className="live-grid">
       <div className="live-stack">
-        {latest?<Results key={latest.at} run={latest} job={job} busy={busy} submit={submit}/>:<section className="panel live-empty" role="status">
+        {latest?<Results key={latest.at} run={latest} job={job} busy={busy} submit={submit}
+          ask={job.status==='active'&&!working&&!job.bindingLost?()=>askAboutReport(job,actor,sessionRev):undefined}/>:<section className="panel live-empty" role="status">
           {working?<LoaderCircle size={26} className="spin"/>:<ClipboardList size={26}/>}
           <h2>{working?'等待本轮调查结果':'暂时没有已完成的调查'}</h2>
           <p className="live-fine">{working?'完成后，这里会显示结论、原始依据和执行记录。':job.status==='failed'?'请检查资料和网址，再点击「立即复查」。':paused?job.bindingLost?'请重新选择并授权工作文件。':'可恢复跟进，继续核对资料。':'任务已停止。'}</p>

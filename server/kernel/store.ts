@@ -11,6 +11,7 @@ import {fail,scoped,setScope,tx,type Client,type Context} from '../store.ts'
 import {canRun,catalog,cleanResponse,hash,publicModels,publicServices,requireService} from './catalog.ts'
 import {listRemote,matchRemote} from './mcp.ts'
 import {previousTrial,reusableMethods} from './reuse.ts'
+import {equipmentRecap} from './report-recap.ts'
 
 export const scope=(s:Context)=>'studio-'+s.actor
 export const enterprise=(s:Context)=>s.device?s.tenant:undefined
@@ -70,7 +71,7 @@ export async function checkSkill(c:Client,input:Intent){
   if(!skill.enabled)fail(409,'工具已停用。')
   return skill
 }
-export function reportInput(job:LiveJob){
+export function reportInput(job:LiveJob,review=false){
   const report=job.runs[0]
   // The ability to read a departmental report is not a grant to process
   // every row of the underlying roster or confidential internal instrument.
@@ -95,7 +96,8 @@ export function reportInput(job:LiveJob){
       阶段:policyStages[policy.stage],核查情况:label,条数:policy.clauses.filter(v=>v.state===key).length
     })))
   }
-  return [report.summary,...report.findings,...report.warnings].join('\n')
+  const recap=review?equipmentRecap(report.discovery):''
+  return [report.summary,...recap?[recap]:[],...report.findings,...report.warnings].join('\n')
 }
 export async function readMaterial(pool:Pool,s:Context,input:Intent):Promise<Material>{
   const src=input.source
@@ -107,10 +109,15 @@ export async function readMaterial(pool:Pool,s:Context,input:Intent):Promise<Mat
     if(value.length>100000)fail(422,'请先精简到十万字以内。')
     return {title:src.name,value,version:src.version}
   }
+  return (await readJobMaterial(pool,s,src,input.mode==='summarize')).material
+}
+export async function readJobMaterial(pool:Pool,s:Context,src:{id:string;rev:number},review:boolean){
+  if(!canRun(s.actor))fail(403,'当前身份不能执行任务。')
   const job=(await readLive(pool,s)).jobs.find(j=>j.id===src.id)
   if(!job||job.rev!==src.rev||job.status!=='active'||!job.runs[0])fail(409,'这项调查已更新、暂停或撤回，请重新选择。')
-  const text=reportInput(job)
-  return {title:job.bid?'投标核验统计':job.crm?'两期询盘汇总':job.policy?'制度核查统计':job.goal,value:cleanResponse(text),version:job.id+'@'+job.rev}
+  const text=reportInput(job,review)
+  const material={title:job.bid?'投标核验统计':job.crm?'两期询盘汇总':job.policy?'制度核查统计':job.goal,value:cleanResponse(text),version:job.id+'@'+job.rev}
+  return {material,at:job.runs[0].at}
 }
 export async function checkSource(c:Client,s:Context,src:Intent['source']|null){
   if(!src||src.kind==='note')return

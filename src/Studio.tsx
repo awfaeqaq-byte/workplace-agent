@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useRef,useState} from 'react'
+import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowRight,ChevronRight,FileCode2,FolderOpen,History,Layers3,Library,Plus,RefreshCw,Trash2} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import type {Intent,Skill,StudioCommand,StudioState} from '../shared/kernel.ts'
@@ -29,8 +29,14 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
   const [initial]=useState(()=>draft(actor,rev,entry))
   const [saved]=useState(()=>!initial.goal?unfinished.read(owner):undefined)
   const [restored,setRestored]=useState(!!saved)
-  const [recoverable,recover]=useState(()=>!!displaced.read(owner))
-  const fromEntry=useRef(!!initial.goal&&!initial.text)
+  const [previousNote]=useState(()=>initial.kind==='job'?unfinished.read(owner):undefined)
+  const [recoverable,recover]=useState(()=>!!previousNote||!!displaced.read(owner))
+  useLayoutEffect(()=>{
+    if(!previousNote)return
+    displaced.save(owner,previousNote)
+    unfinished.save(owner,undefined)
+  },[owner,previousNote])
+  const fromEntry=useRef(!!initial.goal&&!initial.text&&initial.kind==='note')
   const [revising,setRevising]=useState(false)
   const [input,setInput]=useState<Draft>(()=>({...initial,...saved}))
   // The report may show only its own, still-open input. No second copy, no

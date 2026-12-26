@@ -7,7 +7,8 @@ import {parseStudio} from './requests.ts'
 import {codexEnabled} from '../chat/codex.ts'
 import {catalog,codexEntry,requireService} from './catalog.ts'
 import {listRemote} from './mcp.ts'
-import {change,enqueue,enterprise,initStudio,owned,readStudio,scope} from './store.ts'
+import {change,enqueue,enterprise,initStudio,owned,readJobMaterial,readStudio,scope} from './store.ts'
+import {reviewExcerpt,type ReportPreview} from '../../shared/kernel.ts'
 import {manageWatch,startWatches} from './watches.ts'
 import {startStudio} from './runtime.ts'
 
@@ -26,6 +27,16 @@ export async function registerStudio(app:FastifyInstance,pool:Pool,auth:(req:Fas
     return result
   })
   const inspections=new Set<string>()
+  const selection=z.strictObject({id:z.uuid(),rev:z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).refine(n=>n<=2_147_483_647)})
+  app.get('/v1/studio/report',async(req,reply):Promise<ReportPreview>=>{
+    const s=await auth(req)
+    reply.header('Cache-Control','no-store')
+    if(req.headers['x-session-revision']!==String(s.rev))fail(409,'请先确认设备和登录身份。')
+    const input=selection.safeParse(req.query)
+    if(!input.success)fail(422,'请选择一份有明确版本的调查。')
+    const {material,at}=await readJobMaterial(pool,s,input.data,true)
+    return {at,version:material.version,excerpt:reviewExcerpt(material.value)}
+  })
   app.get('/v1/studio/count',async(req,reply)=>{
     const s=await auth(req)
     reply.header('Cache-Control','no-store')

@@ -25,6 +25,11 @@ export type Intent={
 export type TaskStatus='queued'|'running'|'approval'|'done'|'failed'|'cancelled'|'unknown'|'reviewed'
 export type TraceEntry={at:string;tool:string;title:string;detail:string;status:'ok'|'wait'|'error'|'skip';source?:string}
 export type Material={title:string;value:string;version:string}
+export type ReportPreview={version:string;at:string;excerpt:string}
+// One boundary for both the consent screen and the model's [D] source.
+export function reviewExcerpt(value:string){
+  return value.length<=4300?value:value.slice(0,4300).toWellFormed()+'…（已截取）'
+}
 export type Run={
   id:string; rev:number; status:TaskStatus; started:string; updated:string
   goal:string; mode:Mode; model:string; source:string; trace:TraceEntry[]

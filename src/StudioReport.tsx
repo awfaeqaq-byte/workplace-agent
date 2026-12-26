@@ -2,6 +2,7 @@ import {useState} from 'react'
 import {ArrowUpRight,BookmarkPlus,Check,CheckCircle2,ChevronLeft,CircleAlert,Clock3,Download,FileDown,Pause,ShieldCheck,Trash2,TriangleAlert} from 'lucide-react'
 import {modes,type Run,type StudioCommand,type StudioState} from '../shared/kernel.ts'
 import {StudioFollowup} from './StudioFollowup.tsx'
+import {SelectionReference} from './StudioSelection.tsx'
 import {referencePattern,reportReferences,reportText,sourceLink} from '../shared/report-references.ts'
 import {Overlay} from './ui.tsx'
 import {ResultComparison} from './ResultComparison.tsx'
@@ -34,7 +35,7 @@ const download=(r:Run)=>{
   setTimeout(()=>URL.revokeObjectURL(url),2000)
 }
 type Props={actor:Actor;revision:number;error:string;r:Run;original?:string;online:boolean;catalog:StudioState;command:Command;back:()=>void;edit:(code:string)=>void;busy:boolean;remove:()=>void}
-function ReportAnswer({r,original}:Pick<Props,'r'|'original'>){
+function ReportAnswer({r,original,revision,catalog}:Pick<Props,'r'|'original'|'revision'|'catalog'>){
   const [show,setShow]=useState('')
   const refs=reportReferences(r)
   if(!refs.length)return <p className="st-response">{r.answer}</p>
@@ -49,7 +50,9 @@ function ReportAnswer({r,original}:Pick<Props,'r'|'original'>){
     {active&&<Overlay title={'核对依据 · '+active.label} sub={timeLabel(active.at??r.started)+' · 执行记录 '+r.id.slice(0,8)} close={()=>setShow('')}>
       <section className="st-reference st-stack">
         <strong>{active.title}</strong>
-        {active.key==='[D]'&&r.source==='本次提供的资料'?
+        {active.key==='[D]'&&r.mode==='summarize'&&r.dataVersion&&catalog.jobs.some(j=>j.id+'@'+j.rev===r.dataVersion)?
+          <SelectionReference revision={revision} version={r.dataVersion}/>:
+          active.key==='[D]'&&r.source==='本次提供的资料'?
           original?<><blockquote>{original}</blockquote><small>来自仍在打开的委托表单。编辑或刷新后，这里将不再显示原文。</small></>:
             <p>资料由提交委托时提供。此页没有保留输入原文，请打开原件核实。</p>:
           <p>{active.detail}</p>}
@@ -123,7 +126,7 @@ export function StudioReport({actor,revision,r,command,back,edit,busy,remove,err
     </div>}
     {(r.answer||r.computed)&&!waiting&&<section className="st-stack">
       <h3>{r.mode==='mcp'?'服务回执':complete?'处理结果':'已产生的中间结果'}</h3>
-      {r.answer&&<ReportAnswer r={r} original={original}/>}
+      {r.answer&&<ReportAnswer r={r} original={original} revision={revision} catalog={catalog}/>}
       {r.computed&&<Result text={r.computed}/>}
       {r.hint&&<p className="st-muted">{r.hint}</p>}
       {complete&&r.previousTrial&&<ResultComparison key={r.previousTrial.id} actor={actor} revision={revision} run={r}/>}

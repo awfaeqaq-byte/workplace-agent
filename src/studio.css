@@ -26,6 +26,9 @@
 .st-mode svg{position:absolute;right:10px;top:50%;transform:translateY(-50%);pointer-events:none}
 .st-new textarea.st-goal{font-size:18px;line-height:1.55;padding:10px 2px 4px;border:0;min-height:58px;resize:vertical;font-weight:510;border-radius:3px}
 .st-new .st-goal + .st-muted{margin-top:-12px}
+@supports (field-sizing:content){
+  .st-new textarea.st-goal{field-sizing:content;min-height:70px;max-height:10em}
+}
 .st-new textarea::placeholder,.st-new input::placeholder{color:#7a8f89;opacity:1;font-weight:420}
 .st-source,.st-note{border:1px solid #dce5e1;border-radius:11px;background:var(--soft);padding:12px;display:grid;gap:12px}
 .st-source .st-tabs{gap:2px}
@@ -96,6 +99,15 @@
 .st-reference small{font-size:13px;color:#526963}
 .st-reference a{color:#005f4d;font-weight:600}
 .st-reference .st-grid-result{max-width:100%}
+.st-report-selection{color:#365f57;font-size:13px;line-height:1.6;min-width:0;overflow-wrap:anywhere}
+.st-report-selection details{background:#f1f8f5;border:1px solid #d3e7dd;border-radius:10px}
+.st-report-selection summary{display:flex;align-items:center;gap:7px;flex-wrap:wrap;cursor:pointer;padding:11px 13px;list-style:none;font-weight:600}
+.st-report-selection summary::-webkit-details-marker{display:none}
+.st-report-selection summary time{margin-left:auto;color:#526963;font-size:12px;font-weight:450}
+.st-report-selection details[open] summary svg:last-child{transform:rotate(180deg)}
+.st-report-selection blockquote{margin:0 13px 13px;border-top:1px solid #d3e7dd;padding:11px 0 0;white-space:pre-wrap;max-height:34vh;overflow-y:auto;color:#254b43;line-height:1.8}
+.st-report-selection .st-issue{margin:0}
+.st-report-selection .st-issue button{margin-left:7px}
 .st-forward :is(label,details,div,p){min-width:0}
 .st-forward-info{background:#f2f7f5;padding:12px 15px;line-height:1.7;border-radius:10px;font-size:14px}
 .st-forward-info strong{display:flex;align-items:flex-start;gap:6px;overflow-wrap:anywhere}

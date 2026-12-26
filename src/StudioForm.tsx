@@ -3,6 +3,7 @@ import {ArrowRight,Braces,ChevronDown,FileUp,Globe2,LockKeyhole,Play,Plus,Search
 import {modes,type Intent,type Mode,type StudioState,type ToolSpec} from '../shared/kernel.ts'
 import {type Draft,engineFor,makeIntent,studioApi} from './studio-client.ts'
 import {StudioFiles} from './StudioFiles.tsx'
+import {SelectionPreview,useReportSelection} from './StudioSelection.tsx'
 import {RecordPreview} from './RecordPreview.tsx'
 import {Overlay} from './ui.tsx'
 import {draftFileTypes,useDraftFiles} from './DraftFiles.tsx'
@@ -67,6 +68,13 @@ export function StudioForm(props:Props){
   const needsText=!remote&&d.kind==='note'&&!(supportsWeb&&d.lookup&&engine.id!=='rules')
   const missingText=needsText&&!d.text.trim()
   const [preview,previewSet]=useState<Intent>()
+  const reading=d.kind==='job'&&d.mode==='summarize'?d.job:''
+  const currentJob=state.jobs.some(j=>j.id+'@'+j.rev===d.job)
+  const selection=useReportSelection(props.rev,reading,currentJob)
+  const needsSelection=d.kind==='job'&&!remote&&(!currentJob||!!reading&&!selection.data)
+  const invalidPreview=!!preview&&(needsSelection||preview.model!==engine.id||
+    !!preview.external&&preview.external.profile!==engine.profile||
+    preview.source.kind==='job'&&preview.source.id+'@'+preview.source.rev!==d.job)
   const file=useRef<HTMLInputElement>(null)
   const imports=useDraftFiles({form:'studio',scope:d,text:d.text,locked:busy||d.kind!=='note'||remote,
     apply:text=>set({...d,text}),warn})
@@ -77,7 +85,7 @@ export function StudioForm(props:Props){
   }
   return <form className="panel st-new" onSubmit={e=>{
     e.preventDefault()
-    if(busy||imports.blocked)return
+    if(busy||imports.blocked||needsSelection)return
     if(needsModel){warn('整理与核查需要可用的模型。');return}
     if(missingText){warn('请先选择一份资料或填写文本。');return}
     try{
@@ -116,9 +124,10 @@ export function StudioForm(props:Props){
           d.kind==='file'?state.files.length?<label>文件版本<select required value={d.file} onChange={e=>set({...d,file:e.target.value})}><option value="">从我的电脑中选择</option>
             {state.files.map(f=><option key={f.version} value={f.version}>{f.name} · {Math.ceil(f.size/1024)} KB</option>)}</select></label>:
             <p>暂无文件。<a href="#/assistant?computer=1">打开管家电脑 <ArrowRight size={13}/></a></p>:
-          state.jobs.length?<label>选择一份完成的调查<select required value={d.job} onChange={e=>set({...d,job:e.target.value})}>
+          state.jobs.length?<label>选择一份完成的调查<select required value={currentJob?d.job:''} onChange={e=>set({...d,job:e.target.value})}>
             <option value="">选择最新一轮</option>{state.jobs.map(j=><option key={j.id} value={j.id+'@'+j.rev}>{j.goal} · {j.summary}</option>)}</select></label>:
           <p>还没有可用的调查。<a href="#/live">发起主动调查 <ArrowRight size={13}/></a></p>}
+        {reading&&<SelectionPreview selection={selection} refresh={props.reload}/>}
         {d.kind==='note'&&<RecordPreview text={d.text} onGoal={engine.id==='rules'&&(d.mode==='agent'||d.mode==='author')?goal=>{
           set({...d,goal})
           goalInput.current?.focus()
@@ -139,7 +148,7 @@ export function StudioForm(props:Props){
           {state.models.map(m=><option key={m.id} value={m.id} disabled={!m.available||m.id==='rules'&&(d.mode==='summarize'||supportsWeb&&d.lookup)}>{m.title} · {m.model}{m.host?' · '+m.host:''}{m.available?'':'（不可用）'}</option>)}
         </select></label>
         {needsModel?<div className="st-model-needed" role="status"><p className="st-muted">整理与核查需要可用的模型。{hasModel?'选择引擎后再核对资料范围。':'可先用本机工具对表格做计算。'}</p>
-          {!hasModel&&<button className="st-link" type="button" disabled={busy} onClick={props.tryShortfall}>
+          {!hasModel&&reading?<a className="st-link" href="#/live">回到主动调查 <ArrowRight size={14}/></a>:!hasModel&&<button className="st-link" type="button" disabled={busy} onClick={props.tryShortfall}>
             改用本机核算缺口 <ArrowRight size={14}/>
           </button>}
           {!hasModel&&<small>填入示例表格，手动确认后再计算。</small>}</div>:
@@ -165,18 +174,21 @@ export function StudioForm(props:Props){
     </>}
     <div className="st-line st-submit">
       <small><LockKeyhole size={13}/>{missingText?'请填写资料或选择其他来源':remote?'先预览，不会直接调用':engine.location==='operator'||supportsWeb&&d.lookup?'发送前将请你核对范围':'资料仅在当前服务处理'}</small>
-      <button className="btn primary" disabled={busy||imports.blocked||missingText||d.goal.trim().length<2||remote&&!d.remote||!engine.available||needsModel}>
+      <button className="btn primary" disabled={busy||imports.blocked||missingText||needsSelection||d.goal.trim().length<2||remote&&!d.remote||!engine.available||needsModel}>
         <Play size={14} fill="currentColor"/>{busy?'正在提交':remote?'预览参数':'交给管家'}</button>
     </div>
     {preview&&<Overlay title="核对本次数据流向" close={()=>previewSet(undefined)}>
       <div className="st-consent">
         {preview.public&&<><b>公开查询</b><p>检索词将发给必应。管家会读取指定页面、搜索结果及相关公开链接。</p>
           <pre>{[preview.public.query,...preview.public.urls].filter(Boolean).join('\n')||'未指定公开资料'}</pre></>}
-        {preview.external&&<><b>{engine.title} · {engine.host}</b><p>向此模型端点发送目标、选定资料的原文片段或字段、样例、候选程序，以及可能的公开资料片段与计算结果。仅限本次任务。</p>
+        {invalidPreview?<p role="alert">资料版本或引擎已变更。请返回核对后再提交。</p>:preview.external&&<><b>{engine.title} · {engine.host}</b>
+          <p>{reading?'本次会向模型发送问题和下方摘录。'+(preview.public?'也会发送查到的公开资料片段。':'不会重新读取原表或访问外部网页。'):
+            '向此模型端点发送目标、选定资料的原文片段或字段、样例、候选程序，以及可能的公开资料片段与计算结果。仅限本次任务。'}</p>
           {engine.id==='nexus-codex'&&<p>本次委托可能多次调用 Codex 并消耗账号额度。离开页面后仍将继续，定时复算不会沿用此次授权。</p>}
-          <pre>{preview.goal+'\n'+(preview.source.kind==='note'?preview.source.text.slice(0,300):preview.source.kind==='file'?preview.source.name:'所选调查摘要，客户及制度类仅含汇总')}</pre></>}
+          <pre>{preview.goal+'\n'+(preview.source.kind==='note'?preview.source.text.slice(0,300):preview.source.kind==='file'?preview.source.name:
+            selection.data?'[D] '+selection.data.excerpt:'所选调查摘要，客户及制度类仅含汇总')}</pre></>}
         <div className="actions-row end"><button type="button" className="btn" onClick={()=>previewSet(undefined)}>返回修改</button>
-          <button type="button" className="btn primary" onClick={()=>{previewSet(undefined);start(preview)}}>仅本次允许</button></div>
+          <button type="button" className="btn primary" disabled={invalidPreview||busy} onClick={()=>{previewSet(undefined);start(preview)}}>仅本次允许</button></div>
       </div>
     </Overlay>}
     {imports.dialog}
