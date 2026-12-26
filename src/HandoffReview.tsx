@@ -20,7 +20,7 @@ const reviewed={
 // This is private guidance for the sender. It lives with the revocable
 // ticket, including when viewed from the original investigation.
 export function HandoffReview({review}:{review?:ReplyReview}){
-  if(!review)return null
+  if(!review)return <p className="live-fine">这份答复没有自动复核记录。请对照原职责和最新资料人工确认。</p>
   const [title,text,Icon]=review.state==='done'
     ?[reviewed[review.mode],replyChecks[review.check],FileCheck2] as const
     :waiting[review.state]
@@ -34,7 +34,9 @@ export function HandoffReview({review}:{review?:ReplyReview}){
         })}</time>}
       </div>
       <p>{text}</p>
-      {review.state==='done'&&<small>{review.mode==='snapshot'?'本次未联网更新资料。':''}仅供本岗核对，未代为审批或提交。结论对应复核时的资料，更新后请重新核查。</small>}
+      <small>仅本岗可见。{review.state==='done'&&<>
+        {review.mode==='snapshot'?'本次未联网更新资料。':''}未代为审批或提交。资料更新后请重新核查。
+      </>}</small>
     </div>
   </div>
 }
