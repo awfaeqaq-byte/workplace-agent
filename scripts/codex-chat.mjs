@@ -7,19 +7,30 @@ import {join} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 import {setTimeout as wait} from 'node:timers/promises'
 import {serviceOwner} from './service-identity.mjs'
+import {serviceHealth,temporaryServiceError} from './service-http.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const ui='.local/codex-dist'
 const profile=join(root,'.local/codex-profile')
 const port=4322
 export const home='http://127.0.0.1:'+port
-async function online(){
-  const reply=await fetch(home+'/v1/health',{redirect:'error',signal:AbortSignal.timeout(1200)}).catch(()=>null)
-  if(!reply)return false
-  const health=await reply.json()
-  const record=JSON.parse(await readFile(join(profile,'service.json'),'utf8'))
-  if(!health.instance||health.application!=='nexus-workbench'||health.instance!==record.instance||
-     record.port!==port||record.owner!==await serviceOwner(profile))throw Error('端口 4322 已有其他服务，请检查。')
+async function online(expectedPid){
+  const conflict='端口 4322 已有其他服务，请检查。'
+  const health=await serviceHealth(port,{timeout:1200}).catch(error=>{
+    if(temporaryServiceError(error))return
+    if(error.code==='ERR_NEXUS_RESPONSE')throw Error(conflict)
+    throw error
+  })
+  if(!health)return false
+  let record
+  try{record=JSON.parse(await readFile(join(profile,'service.json'),'utf8'))}
+  catch(error){
+    // app.listen completes immediately before the new record is published.
+    if(expectedPid&&(error.code==='ENOENT'||error instanceof SyntaxError))return false
+    throw Error(conflict)
+  }
+  if(expectedPid&&record?.pid!==expectedPid)return false
+  if(health.instance!==record?.instance||record.port!==port||record.owner!==await serviceOwner(profile))throw Error(conflict)
   return true
 }
 export async function chatLink(meetings=false){
@@ -55,7 +66,7 @@ async function start(){
     for(let n=0;n<180;n++){
       await wait(250)
       if(service.exitCode!==null||service.signalCode)break
-      if(await online()){ready=true;break}
+      if(await online(service.pid)){ready=true;break}
     }
     if(!ready){service.kill('SIGTERM');throw Error('启动失败，请检查本机端口和数据库。')}
     console.log('保持本窗口运行。按 Ctrl+C 可停止本次工作台。')

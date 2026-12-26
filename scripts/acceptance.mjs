@@ -28,7 +28,7 @@ const tasks=[
     'codex-deployment-audit','codex-load-audit','codex-recovery-audit','codex-reconnect-audit','codex-live-reconnect','codex-team-audit','codex-ops-audit','codex-watch-audit',
     'codex-research-audit','codex-research-crm-browser','codex-research-policy-pages','codex-research-bid','companion-browser','team-browser',
     'meeting-room-browser','meeting-triage-browser','meeting-minutes-browser','meeting-minutes-migration','meeting-minutes-followup','meeting-recovery-browser','meeting-guests-browser','meeting-leave-browser','team-handoff-browser','live-policy-browser',
-    'computer-form','computer-report','computer-workspace','bridge-web','service-check'
+    'computer-form','computer-report','computer-workspace','bridge-web','service-http','service-check'
   ].map(id=>[id,['test/'+id+'.mjs']])
 ]
 const selection=new Set(process.argv.slice(2))

@@ -6,6 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {serviceOwner} from './service-identity.mjs'
+import {serviceHealth,serviceShutdown,temporaryServiceError} from './service-http.mjs'
 
 export const root=fileURLToPath(new URL('../',import.meta.url))
 const profile=resolve(root,process.env.NEXUS_DATA_DIR || '.local/dev')
@@ -63,11 +64,10 @@ async function current(){
   }catch{return}
   if(run.owner!==await serviceOwner(profile))throw Error('服务记录不属于当前目录。请使用原目录启停，或完整解压一份未启动的演示包。')
   try{
-    const r=await fetch(url(run.port)+'v1/health',{redirect:'error',signal:AbortSignal.timeout(1500)})
-    const data=await r.json()
-    if(data.application==='nexus-workbench' && data.instance===run.instance)
+    const data=await serviceHealth(run.port,{timeout:1500})
+    if(data.instance===run.instance)
       return {...run,workers:data.workers,href:url(run.port)}
-  }catch{}
+  }catch(error){if(!temporaryServiceError(error))throw error}
 }
 async function available(){
   const first=Number(process.env.NEXUS_PORT || 4321)
@@ -121,7 +121,7 @@ async function start(){
   while(Date.now()-startTime<110000){
     await delay(220)
     run=await current()
-    if(run?.workers===2)return run
+    if(run?.workers===2&&(!child||run.pid===child.pid))return run
     if(err)throw err
     if(child && child.exitCode!==null)break
   }
@@ -130,9 +130,7 @@ async function start(){
 async function stop(){
   const run=await current()
   if(!run){console.log('此目录没有正在运行的 Nexus 服务。');return}
-  const res=await fetch(run.href+'v1/local/shutdown',{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
-    headers:{'x-nexus-control':run.secret,'content-type':'application/json'},body:'{}'})
-  if(!res.ok)throw Error('停止请求未确认。请核对正在运行的工作目录。')
+  await serviceShutdown(run.port,run.secret,{timeout:5000})
   const startTime=Date.now()
   while(Date.now()-startTime<40000){
     const next=await readFile(runFile,'utf8').catch(()=>'')

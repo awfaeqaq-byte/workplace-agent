@@ -6,6 +6,7 @@ import {open,lstat,mkdir,access,realpath} from 'node:fs/promises'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {serviceOwner} from './service-identity.mjs'
+import {serviceHealth,serviceHome,serviceShutdown,temporaryServiceError} from './service-http.mjs'
 import {classify,config,createLog,definition,errorFor,labels,root} from './service-config.mjs'
 
 function print(key,info=''){
@@ -46,27 +47,30 @@ async function probe(cfg){
   const data=await record(cfg)
   if(!data)throw errorFor('MISSING')
   if(data.port!==cfg.port)throw errorFor('MISMATCH')
-  const status=await fetch(url(cfg.port)+'/v1/health',{redirect:'error',signal:AbortSignal.timeout(2500)}).catch(()=>null)
-  if(!status)throw errorFor('DOWN')
-  if(!status.ok)throw errorFor('DB_ERROR')
-  const result=await status.json().catch(()=>null)
-  if(result?.application!=='nexus-workbench'||result.instance!==data.instance||result.database!=='PostgreSQL')
-    throw errorFor('MISMATCH')
+  const result=await serviceHealth(cfg.port).catch(error=>{
+    if(temporaryServiceError(error))throw errorFor('DOWN')
+    if(error.code==='ERR_NEXUS_RESPONSE')throw errorFor(error.statusCode>=500?'DB_ERROR':'MISMATCH')
+    throw error
+  })
+  if(result.instance!==data.instance)throw errorFor('MISMATCH')
   return {data,workers:result.workers}
 }
 async function check(cfg){
   const {workers}=await probe(cfg)
   if(workers!==2)throw errorFor('WORKERS')
-  const ui=await fetch(url(cfg.port)+'/',{redirect:'error',signal:AbortSignal.timeout(2500)}).catch(()=>null)
-  await ui?.body?.cancel()
-  if(!ui?.ok||!ui.headers.get('content-type')?.startsWith('text/html'))throw errorFor('BUILD')
+  await serviceHome(cfg.port).catch(error=>{
+    if(temporaryServiceError(error)||error.code==='ERR_NEXUS_RESPONSE')throw errorFor('BUILD')
+    throw error
+  })
   print('READY',url(cfg.port)+' · PostgreSQL · 2/2')
 }
 async function stop(cfg){
   const {data}=await probe(cfg)
-  const res=await fetch(url(cfg.port)+'/v1/local/shutdown',{method:'POST',redirect:'error',signal:AbortSignal.timeout(4000),
-    headers:{'x-nexus-control':data.secret,'content-type':'application/json'},body:'{}'}).catch(()=>null)
-  if(!res?.ok||!(await res.json()).closing)throw errorFor('MISMATCH')
+  await serviceShutdown(cfg.port,data.secret).catch(error=>{
+    if(temporaryServiceError(error))throw errorFor('DOWN')
+    if(error.code==='ERR_NEXUS_RESPONSE')throw errorFor('MISMATCH')
+    throw error
+  })
   print('STOPPING')
   const end=Date.now()+65000
   while(Date.now()<end){

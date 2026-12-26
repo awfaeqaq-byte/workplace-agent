@@ -12,6 +12,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {randomBytes} from 'node:crypto'
 import pg from 'pg'
 import {classify,createLog} from '../scripts/service-config.mjs'
+import {serviceHealth,temporaryServiceError} from '../scripts/service-http.mjs'
 
 if(!['darwin','linux'].includes(process.platform))throw Error('This foreground smoke test requires macOS or Linux.')
 const exec=promisify(execFile)
@@ -53,8 +54,9 @@ const launch=async(first=false)=>{
     if(supervisor.exitCode!==null)throw Error(output.slice(-200))
     // Deliberately poll immediately, including while the startup port guard is
     // active. A guard retaining unread HTTP connections used to block forever.
-    const health=await fetch(site+'/v1/health',{redirect:'error',signal:AbortSignal.timeout(900)}).then(r=>r.json()).catch(e=>{
-      if(['ECONNRESET','UND_ERR_SOCKET','EPIPE'].includes(e.cause?.code))duringInit++
+    const health=await serviceHealth(port,{timeout:900}).catch(e=>{
+      if(!temporaryServiceError(e))throw e
+      if(['ECONNRESET','ECONNABORTED','EPIPE'].includes(e.code))duringInit++
       return null
     })
     return health?.workers===2
