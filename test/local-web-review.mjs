@@ -103,12 +103,15 @@ try{
   await input.fill('')
   const comparison=[{rank:1,kind:'video',readAt:1767286800000},{rank:2,kind:'article',readAt:1767286880000}]
   const pair=turn('对比刚才看的两条','两条可见片段。',{...read,comparison})
+  pair.created=new Date(comparison[1].readAt+1000).toISOString()
   const longText='每周检查轴承磨损，观察电流变化，并记录测量温度。'.repeat(13)+'末尾核验文字。'
   pair.refs=[
-    {id:'结果 1',title:'机械臂每周巡检',quote:'https://www.bilibili.com/video/BV11example/\n'+longText},
+    {id:'结果 1',title:'机械臂每周巡检',quote:'https://www.bilibili.com/video/BV11example1/?spm_id_from=PrivateFixture#fragment\n'+longText},
     {id:'结果 2',title:'产线保养与复核',quote:'https://example.org/handbook\n停机检查传动装置。复核控制面板与传感器读数，登记设备编号。'},
   ]
-  pair.output=pair.refs.map(r=>r.title+'\n'+r.quote).join('\n\n')
+  pair.output=pair.refs.map(r=>r.title+'\n'+r.quote).join('\n\n')+'\nraw-response-only'
+  let downloads=0
+  page.on('download',()=>downloads++)
   await page.setViewportSize({width:1600,height:930})
   await render(pair)
   const cards=page.getByLabel('已读内容对照')
@@ -143,10 +146,48 @@ try{
   await more.click()
   assert.ok((await heights())[0]<8)
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copiedPair=text}}}))
-  await page.getByTitle('复制这段文字').click()
-  assert.equal(await page.evaluate(()=>window.copiedPair),pair.output,'collapse must not shorten copied evidence')
+  const exportTools=page.getByRole('group',{name:'导出已读对照单'})
+  await exportTools.waitFor()
+  const ids=await cards.locator('.nx-web-pair-id code').allTextContents()
+  assert.equal(ids.length,2)
+  assert.equal(await page.getByTitle('复制这段文字').count(),0)
+  assert.equal(await page.getByTitle('下载为文本文件').count(),0)
+  assert.equal(downloads,0)
+  if(process.argv.includes('--capture'))await exportTools.screenshot({path:'.local/web-sheet-wide.png'})
+  await page.setViewportSize({width:320,height:812})
+  if(process.argv.includes('--capture'))await exportTools.screenshot({path:'.local/web-sheet-phone.png'})
+  await button('复制对照单').press('Enter')
+  const copied=await page.evaluate(()=>window.copiedPair)
+  assert.ok(copied.includes(longText),'collapse must not shorten copied evidence')
+  for(const value of ['当时','未播放或转写','www.bilibili.com','BV11example1','example.org','复核控制面板',...ids])
+    assert.ok(copied.includes(value),value)
+  assert.doesNotMatch(copied,/https?:|spm_id|PrivateFixture|fragment|handbook|raw-response-only/)
+  assert.equal(downloads,0)
+  const download=page.waitForEvent('download')
+  await button('下载对照单').press('Enter')
+  const file=await download
+  assert.match(file.suggestedFilename(),/^Nexus-网页对照-\d{8}T\d{6}Z\.txt$/)
+  assert.equal(readFileSync(await file.path(),'utf8'),'\ufeff'+copied)
+  await file.delete()
+  assert.equal(downloads,1)
+  await exportTools.getByText(/已请求下载/).waitFor()
+  // Search highlighting renders the plain historical reply, but the
+  // controls must still use the verified sheet and omit tracking values.
+  await page.setViewportSize({width:1440,height:812})
+  await button('查找当前对话').click()
+  await page.getByLabel('搜索提问和回复').fill('raw-response-only')
+  await page.locator('.nx-turn mark').waitFor()
+  await page.evaluate(()=>{window.copiedPair=undefined})
+  await button('复制对照单').press('Enter')
+  assert.equal(await page.evaluate(()=>window.copiedPair),copied)
+  await button('关闭查找').click()
   await cards.getByText('example.org',{exact:true}).click()
   await cards.getByText('https://example.org/handbook',{exact:true}).waitFor()
+  for(const width of [320,390,900,1440]){
+    await page.setViewportSize({width,height:812})
+    assert.equal(await exportTools.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true)
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true)
+  }
   await page.setViewportSize({width:375,height:812})
   const [a,b]=await columns()
   assert.equal(a,b)
@@ -172,6 +213,34 @@ try{
   await page.getByLabel('选择资料来源').selectOption('auto')
   await input.fill('')
   await button('使用电脑').click()
+  // A readable snapshot stays portable when it is no longer the current
+  // browser receipt. It cannot restore the old result numbers as actions.
+  await render(pair,first)
+  await exportTools.waitFor()
+  assert.equal(await page.locator('.nx-turn').first().locator('.nx-web-drafts').count(),0)
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw Error('denied')}}}))
+  await button('复制对照单').press('Space')
+  await exportTools.getByText(/复制未完成/).waitFor()
+  await page.evaluate(()=>{URL.createObjectURL=()=>{throw Error('unavailable')}})
+  await button('下载对照单').press('Space')
+  await exportTools.getByText(/下载未完成/).waitFor()
+  for(const legacy of [{...pair,steps:[]},{...pair,steps:[],refs:[]},{...pair,refs:pair.refs.slice(0,1)},
+    {...pair,steps:[{title:'旧步骤',detail:'',web:{...read,comparison:[null,null]}}]},
+    {...pair,refs:[pair.refs[0],{...pair.refs[1],quote:pair.refs[1].quote+'\n密码：Fixture'}]}]){
+    await render(legacy,first)
+    const old=page.locator('.nx-turn').first()
+    await old.getByText(/无法导出对照单/).waitFor()
+    assert.equal(await old.locator('.nx-bottom button').count(),0)
+  }
+  chat.expired=true
+  chat.turns=[]
+  chat.rev++
+  await page.reload()
+  await page.locator('.nx-expired').waitFor()
+  assert.equal(await cards.count(),0)
+  assert.equal(await exportTools.count(),0)
+  assert.equal(downloads,1)
+  delete chat.expired
   await render(first,turn('打开第一条','当前可见的简介说明了设备维护方法。',
     {...metadata,scope:'video',selected:1,next:2,canReturn:true}))
   await button('看下一条').waitFor()

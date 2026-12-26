@@ -1,10 +1,24 @@
-import {useId,useLayoutEffect,useRef,useState} from 'react'
+import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react'
 import {Columns2,ChevronDown,ChevronUp} from 'lucide-react'
-import type {Ref} from '../shared/chat.ts'
+import type {Ref,Turn} from '../shared/chat.ts'
 import type {ComparisonPair} from '../shared/web-comparison.ts'
+import {comparisonSheet,type ComparisonSheet} from './web-comparison-sheet.ts'
 import './web-comparison.css'
 
 const timestamp=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
+
+export function useComparisonSheet(turn?:Turn){
+  const [ready,setReady]=useState<{turn:Turn;sheet?:ComparisonSheet}>()
+  useEffect(()=>{
+    if(!turn)return
+    let active=true
+    const finish=(sheet?:ComparisonSheet)=>{if(active)setReady({turn,sheet})}
+    comparisonSheet(turn).then(finish,()=>finish())
+    return ()=>{active=false}
+  },[turn])
+  // Never render an old sheet for a refreshed message or a different identity.
+  return ready&&ready.turn===turn?ready.sheet??null:undefined
+}
 
 function Excerpt({text,rank}:{text:string;rank:number}){
   const id=useId()
@@ -38,7 +52,10 @@ function Excerpt({text,rank}:{text:string;rank:number}){
   </div>
 }
 
-export function WebComparison({pair,refs}:{pair:ComparisonPair;refs:Ref[]}){
+export function WebComparison({pair,refs,ids}:{pair:ComparisonPair;refs:Ref[];ids?:ComparisonSheet['ids']}){
+  if(!Array.isArray(pair)||pair.length!==2||pair.some((entry,i)=>!entry||typeof refs[i]?.quote!=='string'||
+    !Number.isInteger(entry.rank)||!['article','video'].includes(entry.kind)||!Number.isSafeInteger(entry.readAt)))
+    return <p>两条网页的核对信息不完整，无法展示对照。</p>
   return <section className="nx-web-pair" aria-label="已读内容对照">
     <header><Columns2 size={17} aria-hidden="true"/><strong>已读内容对照</strong><span>同一批搜索中最近读过的两条</span></header>
     <div className="nx-web-pair-grid">{pair.map(({rank,kind,readAt},index)=>{
@@ -54,7 +71,10 @@ export function WebComparison({pair,refs}:{pair:ComparisonPair;refs:Ref[]}){
           <code>{url}</code>
         </details>
         <Excerpt rank={rank} text={excerpt.join('\n')}/>
-        {Number.isFinite(time.getTime())&&<time dateTime={time.toISOString()}>读取于 {timestamp.format(time)}</time>}
+        <footer>
+          {Number.isFinite(time.getTime())&&<time title={time.toISOString()} dateTime={time.toISOString()}>读取于 {timestamp.format(time)}</time>}
+          {ids&&<span className="nx-web-pair-id">片段标识 <code>{ids[index]}</code></span>}
+        </footer>
       </article>
     })}</div>
     <p>仅展示当时可见的片段，未重新访问网页{pair.some(p=>p.kind==='video')?'，未播放或转写视频':''}。</p>

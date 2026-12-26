@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {ChatEvent,ChatView} from '../shared/chat.ts'
 import type {WorkspaceState} from '../shared/workspace.ts'
+import {comparisonSheet} from '../src/web-comparison-sheet.ts'
 
 // Real Chromium, ephemeral PostgreSQL, standard chat/desk APIs and role
 // checks. All web responses and the no-tool CLI are local fixtures.
@@ -142,6 +143,12 @@ console.log(JSON.stringify({type:'turn.completed'}))
       assert.match(pair.refs[1].quote,/运动方向/)
       assert.doesNotMatch(pair.output,/无关导航|巡检要记录轴承温度/)
       assert.deepEqual((await read()).turns.at(-1)?.refs,pair.refs)
+      const sheet=await comparisonSheet((await read()).turns.at(-1)!)
+      assert.ok(sheet)
+      assert.match(sheet.text,/记录轴承温度/)
+      assert.match(sheet.text,/运动方向/)
+      assert.doesNotMatch(sheet.text,/https?:|无关导航|巡检要记录轴承温度/)
+      assert.deepEqual(await comparisonSheet(pair),sheet)
       for(const prompt of ['总结这两条','把这两条保存为 对照.txt','分析一下这两个页面']){
         const clarification=await send(prompt)
         assert.equal(clarification.model,'本机浏览器')

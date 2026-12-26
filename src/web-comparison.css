@@ -40,7 +40,39 @@
 @media (pointer: coarse) {
   .nx-web-excerpt button { min-height: 40px }
 }
-.nx-web-pair time { margin-top: auto; font-size: 12px; font-variant-numeric: tabular-nums }
+.nx-web-pair article footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  justify-content: space-between;
+  margin-top: auto;
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.nx-web-pair-id code { font-size: 12px }
+.nx-bottom .nx-web-export {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 14px;
+  min-width: 0;
+  margin-left: 9px;
+  color: var(--nx-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.nx-bottom .nx-web-export .nx-tools { gap: 8px }
+.nx-bottom .nx-web-export button {
+  min-height: 36px;
+  color: var(--nx-on);
+  background: var(--nx-soft);
+  padding: 6px 10px;
+}
+.nx-bottom .nx-web-export button:not(:disabled):not(.nx-save):hover { background: var(--nx-pale) }
+@media (pointer: coarse) {
+  .nx-bottom .nx-web-export button { min-height: 44px }
+}
 .nx-web-pair p { margin: 9px 0 0; line-height: 1.65 }
 @container (max-width: 610px) {
   .nx-web-pair-grid { gap: 9px }

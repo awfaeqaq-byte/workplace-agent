@@ -2,7 +2,8 @@ import {memo,useEffect,useRef,useState,type ReactNode} from 'react'
 import {CircleAlert,ArrowUpRight,BookOpen,Check,CheckCheck,ChevronDown,Copy,Download,FileText,LoaderCircle,Mail,PenLine,Save,CornerDownLeft,Globe,ShieldAlert} from 'lucide-react'
 import {sources,type Turn,type Artifact,type Ref,type Step} from '../shared/chat.ts'
 import {webReview,webTask,type webChoices} from '../shared/web-intent.ts'
-import {WebComparison} from './WebComparison.tsx'
+import {WebComparison,useComparisonSheet} from './WebComparison.tsx'
+import {isComparisonRecord} from './web-comparison-sheet.ts'
 import './chat-web-review.css'
 export type Live={text:string;steps:Step[];refs:Ref[];output:string;kind:Artifact;title:string;computer?:boolean}
 export const mark=(size:number)=><img className="nx-mark" src="/nexus.svg" alt="" width={size} height={size}/>
@@ -84,25 +85,39 @@ function Prose({text,writing,needle}:{text:string;writing:boolean;needle?:string
     return <div key={i}>{content}</div>
   })}</div>
 }
-function Tools({text,title}:{text:string;title:string}){
-  const [copied,setCopied]=useState('')
+function Tools({text,title,sheet=false}:{text:string;title:string;sheet?:boolean}){
+  const [notice,setNotice]=useState('')
   const timer=useRef<number>(undefined)
   useEffect(()=>()=>clearTimeout(timer.current),[])
-  const copy=async()=>{
-    try{await navigator.clipboard.writeText(text);setCopied('已复制')}
-    catch{setCopied('请选中文字复制')}
+  const inform=(message:string)=>{
+    setNotice(message)
     clearTimeout(timer.current)
-    timer.current=window.setTimeout(()=>setCopied(''),2200)
+    timer.current=window.setTimeout(()=>setNotice(''),sheet?3200:2200)
+  }
+  const copy=async()=>{
+    try{await navigator.clipboard.writeText(text);inform('已复制')}
+    catch{inform(sheet?'复制未完成，可改用下载。':'请选中文字复制')}
   }
   const download=()=>{
     const url=URL.createObjectURL(new Blob(['\ufeff',text],{type:'text/plain;charset=utf-8'}))
+    setTimeout(()=>URL.revokeObjectURL(url),2200)
     const a=document.createElement('a')
     a.href=url;a.download=(title||'Nexus 对话')+'.txt'
     a.click()
-    setTimeout(()=>URL.revokeObjectURL(url),2200)
   }
+  const downloadSheet=()=>{
+    try{download();inform('已请求下载，请查看浏览器下载记录。')}
+    catch{inform('下载未完成，可改用复制。')}
+  }
+  if(sheet)return <div className="nx-web-export" role="group" aria-label="导出已读对照单">
+    <div className="nx-tools">
+      <button type="button" onClick={copy}>{notice==='已复制'?<Check size={14}/>:<Copy size={14}/>}复制对照单</button>
+      <button type="button" onClick={downloadSheet}><Download size={14}/>下载对照单</button>
+    </div>
+    <span role="status">{notice||'含两段摘录、来源标识和读取时间。UTF-8 文本，省略网址。'}</span>
+  </div>
   return <div className="nx-tools">
-    <button title="复制这段文字" onClick={copy} aria-live="polite">{copied==='已复制'?<Check size={14}/>:<Copy size={14}/>}{copied||'复制'}</button>
+    <button title="复制这段文字" onClick={copy} aria-live="polite">{notice==='已复制'?<Check size={14}/>:<Copy size={14}/>}{notice||'复制'}</button>
     <button title="下载为文本文件" onClick={download}><Download size={14}/>下载</button>
   </div>
 }
@@ -117,6 +132,8 @@ export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,
   const review=done&&webReview(done)
   const comparison=review&&review!=='legacy'&&review.comparison
   const plan=done?.workspace&&webTask(done.text)
+  const pairRecord=done&&isComparisonRecord(done,!!plan&&plan.compare==='recent')
+  const sheet=useComparisonSheet(pairRecord?done:undefined)
   // An old number or relative command must never become a fresh selection.
   const canReuse=!review&&!plan||plan&&plan.intent&&!plan.result&&!plan.file&&
     review&&review!=='legacy'&&review.state!=='verification'&&!!choices?.drafts.length
@@ -150,7 +167,7 @@ export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,
           {editing&&done&&!done.saved?<textarea className="nx-edit" autoFocus value={text} maxLength={4000}
             aria-label="编辑文稿" rows={Math.min(17,Math.max(6,text.split('\n').length+2))}
             disabled={disabled} onChange={e=>onEdit?.(done.key,e.target.value)}/>:
-            comparison&&turn.refs.length===2&&!needle?<WebComparison pair={comparison} refs={turn.refs}/>:
+            comparison&&turn.refs.length===2&&!needle?<WebComparison pair={comparison} refs={turn.refs} ids={sheet?.ids}/>:
               <Prose text={text} writing={!done} needle={needle}/>}
           {review&&<WebReview review={review} choices={choices} disabled={disabled} reuse={reuse}/>}
           {done&&<div className="nx-bottom">
@@ -158,7 +175,9 @@ export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,
               <button disabled={disabled} onClick={()=>{setEditing(false);onEdit?.(done.key)}}>还原</button>
               <button onClick={()=>setEditing(false)} disabled={disabled||!text.trim()}><Check size={14}/>完成编辑</button>
             </div>:<>
-              <Tools text={text} title={title}/>
+              {pairRecord?sheet?<Tools text={sheet.text} title={sheet.title} sheet/>:
+                <span className="nx-web-export" role="status">{sheet===null?'摘录受限或核对未通过，无法导出对照单。':'正在核对可导出的内容…'}</span>:
+                <Tools text={text} title={title}/>}
               {isDoc&&!done.saved&&(latest||personal)&&<button className="nx-edit-button" onClick={()=>setEditing(true)} disabled={disabled}><PenLine size={14}/>编辑</button>}
             </>}
             {personal&&<button className="nx-save" disabled={disabled||!text.trim()} onClick={()=>save(done,text.trim())}><Save size={14}/>保存到客户跟进</button>}
