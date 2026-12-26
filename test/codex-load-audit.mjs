@@ -238,7 +238,12 @@ async function headers(u){
   await parallel(paths,path=>ask(u,path))
 }
 async function checkDashboard(u){
-  const v=await ask(u,'today')
+  const [v,brief]=await Promise.all([ask(u,'today'),ask(u,'today/briefing')])
+  const current=brief.subjects[0]
+  ensure(brief.actor===u.role&&brief.subjects.length===1&&!brief.more&&current.area==='live'&&current.id===u.job.id,
+    '简报包含其他岗位、组织或错误的职责')
+  ensure(current.rounds.length+current.prior===3&&current.rounds[0]?.at===u.job.runs[0].at,
+    '简报未能定位到最新的本岗核对结果')
   ensure(v.counts.waiting===0&&v.counts.working===0&&v.metrics.live===1&&v.metrics.checks===3,'首页计数未收敛')
   ensure(u.tasks.every(r=>v.history.some(h=>h.area==='studio'&&h.id===r.id)),'分析结果缺少首页入口')
   ensure(v.history.some(h=>h.area==='live'&&h.id===u.job.id),'职责缺少首页记录')
@@ -383,7 +388,7 @@ function duration(label){
   const q=p=>values[Math.ceil(p*values.length)-1]?.toFixed(1)??'—'
   return '| '+label+' | '+values.length+' | '+[q(.5),q(.95),q(.99),q(1)].join(' | ')+' |'
 }
-const rows=[key,'GET today','同键并行提交','完成后重投','POST live create','职责同键异文拒绝','并发更新职责','GET studio','GET live',
+const rows=[key,'GET today','GET today/briefing','同键并行提交','完成后重投','POST live create','职责同键异文拒绝','并发更新职责','GET studio','GET live',
   '创建至首次调查完成','更新至复查完成','规则分析提交至读到结果','自写工具提交至读到结果',
   '双击发送委托','双击答复','答复全部提交至确认完成复核','核对关联答复','同键异文拒绝','跨身份访问拒绝']
 const report=[
