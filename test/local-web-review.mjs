@@ -31,20 +31,24 @@ try{
   page.setDefaultTimeout(6500)
   page.on('pageerror',e=>errors.push(e.message))
   const frame=await page.screenshot({type:'jpeg'})
+  const session={actor:'director',rev:41,workers:2}
+  let liveReads=0,holdRead
   await context.route('**/*',route=>{
     const req=route.request(),url=new URL(req.url()),path=url.pathname
     const json=value=>route.fulfill({json:value})
     const file=(contentType,body)=>route.fulfill({contentType,body})
-    if(url.origin!==origin)return route.abort()
+    if(url.origin!==origin){errors.push('unexpected external request');return route.abort()}
     const asset=assets.get(path==='/'?'/index.html':path)
     if(asset)return file(asset.type==='chunk'?'text/javascript':path.endsWith('.css')?'text/css':'text/html',
       asset.type==='chunk'?asset.code:asset.source)
     if(path==='/nexus.svg')return file('image/svg+xml',readFileSync('public/nexus.svg'))
     if(path==='/workbench.webmanifest')return json({})
-    if(path==='/v1/session')return json({actor:'director',rev:41,workers:2})
+    if(path==='/v1/session')return json(session)
+    if((path==='/v1/live'||path==='/v1/chat')&&(url.search||req.postData()))errors.push('unexpected draft content')
+    if(path==='/v1/live'&&req.method()==='GET'){liveReads++;return json({jobs:[]})}
     if(path==='/v1/live/badges')return json([])
     if(['/v1/studio/count','/v1/companion/badge','/v1/live/handoffs/count'].includes(path))return json({count:0})
-    if(path==='/v1/chat')return json(chat)
+    if(path==='/v1/chat'&&req.method()==='GET')return holdRead?holdRead(route):json(chat)
     if(['/v1/chat/start','/v1/chat/status'].includes(path))return json(chat.engine)
     if(['/v1/workspace/start','/v1/workspace/state'].includes(path))return json(desk)
     if(path==='/v1/workspace/frame')return file('image/jpeg',frame)
@@ -193,6 +197,126 @@ try{
   assert.equal(a,b)
   assert.ok(await cards.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
   if(process.argv.includes('--capture'))await cards.screenshot({path:'.local/web-round-pair-phone.png'})
+  // Investigation starts with an explicit source picker. A comparison is
+  // neither permission to investigate nor permission to discard other drafts.
+  const pick=button('选择网址继续调查')
+  const dialog=page.getByRole('dialog',{name:'选择调查来源'})
+  const choices=dialog.getByRole('checkbox')
+  const transfer=button('转入调查草稿')
+  const navigate=hash=>page.evaluate(hash=>{location.hash=hash},hash)
+  const checkDraft=async urls=>{
+    await page.locator('#lv-urls').waitFor()
+    assert.equal(new URL(page.url()).hash,'#/live')
+    assert.equal(await page.locator('#lv-urls').inputValue(),urls.join('\n'))
+    for(const field of ['goal','notes','query','minutes','review'])assert.equal(await page.locator('#lv-'+field).inputValue(),'',field)
+    await page.getByText(/已带入所选原网址/).waitFor()
+    assert.equal(await page.locator('.live-form input:checked').count(),0)
+  }
+  await pick.press('Enter')
+  await dialog.waitFor()
+  assert.equal(await choices.count(),1)
+  assert.ok(await transfer.isDisabled())
+  assert.match(await dialog.innerText(),/参数或锚点/)
+  assert.match(await dialog.innerText(),/不沿用浏览器授权或登录状态.*不播放或转写视频/)
+  assert.doesNotMatch(await dialog.innerText(),/PrivateFixture|fragment|raw-response-only|复核控制面板/)
+  for(const width of [320,390,900,1440]){
+    await page.setViewportSize({width,height:812})
+    assert.ok(await dialog.locator('.modal-body').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'picker fits '+width)
+    if(process.argv.includes('--capture')&&(width===320||width===1440))await dialog.screenshot({path:'.local/web-watch-'+width+'.png'})
+  }
+  await choices.press('Space')
+  assert.ok(await transfer.isEnabled())
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({state:'detached'})
+  assert.ok(await pick.evaluate(el=>el===document.activeElement))
+  assert.equal(liveReads,0)
+  await input.fill('未发送的消息留在本页')
+  await pick.click()
+  await choices.first().check()
+  assert.ok(await transfer.isDisabled())
+  await dialog.getByLabel(/放弃对话/).check()
+  assert.ok(await transfer.isEnabled())
+  await button('返回对照').click()
+  assert.equal(await input.inputValue(),'未发送的消息留在本页')
+  await input.fill('')
+  // A previous editor is preserved separately. No old notes, query, source
+  // or cadence enters the new editor and no registration is performed.
+  await navigate('/live')
+  await page.locator('#lv-goal').fill('原来的草稿')
+  await page.locator('#lv-notes').fill('原来的资料')
+  await page.locator('#lv-query').fill('原来的公开搜索词')
+  await navigate('/assistant?computer=1')
+  await pick.click()
+  await choices.press('Space')
+  await transfer.press('Enter')
+  const article='https://example.org/handbook'
+  await checkDraft([article])
+  await page.getByText(/已保留另一份未提交的草稿/).waitFor()
+  await page.locator('#lv-goal').fill('新调查草稿')
+  await button('取消').click()
+  await page.getByText(/已恢复未提交的文字/).waitFor()
+  assert.equal(await page.locator('#lv-goal').inputValue(),'原来的草稿')
+  assert.equal(await page.locator('#lv-notes').inputValue(),'原来的资料')
+  assert.equal(await page.locator('#lv-urls').inputValue(),'')
+  await button('清除草稿').click()
+  // Both exact, parameter-free URLs can be chosen in either order.
+  const cleanPair=structuredClone(pair)
+  const video='https://www.bilibili.com/video/BV11example1/'
+  cleanPair.refs[0].quote=video+'\n'+longText
+  cleanPair.output=cleanPair.refs.map(r=>r.title+'\n'+r.quote).join('\n\n')
+  chat.turns=[cleanPair]
+  chat.rev++
+  await page.setViewportSize({width:320,height:740})
+  await navigate('/assistant?computer=1')
+  await pick.click()
+  assert.equal(await choices.count(),2)
+  assert.equal(await dialog.locator('input:checked').count(),0)
+  await choices.last().check()
+  await choices.first().check()
+  if(process.argv.includes('--capture'))await dialog.screenshot({path:'.local/web-watch-both.png'})
+  await transfer.click()
+  await checkDraft([video,article])
+  // Cancel during the local recheck, switch workspace, or lose authorization
+  // while the dialog is open. None may still redirect to an investigation.
+  await navigate('/assistant?computer=1')
+  await pick.click()
+  await choices.first().check()
+  const before=liveReads
+  const pending=Promise.withResolvers()
+  holdRead=route=>pending.resolve(route)
+  await transfer.click()
+  const timeout=setTimeout(()=>pending.reject(Error('No local evidence recheck')),6500)
+  const held=await pending.promise.finally(()=>clearTimeout(timeout))
+  holdRead=undefined
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({state:'detached'})
+  await held.fulfill({json:chat}).catch(()=>{})
+  await pick.click()
+  await choices.last().check()
+  session.rev++
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')))
+  await dialog.waitFor({state:'detached'})
+  await pick.click()
+  assert.equal(await dialog.locator('input:checked').count(),0)
+  await choices.first().check()
+  chat.turns=[]
+  chat.expired=true
+  await transfer.click()
+  await page.locator('.nx-expired').waitFor()
+  assert.equal(await dialog.count(),0)
+  assert.equal(await pick.count(),0)
+  assert.equal(liveReads,before)
+  assert.equal(new URL(page.url()).hash,'#/assistant?computer=1')
+  delete chat.expired
+  await page.setViewportSize({width:375,height:812})
+  const restricted=structuredClone(pair)
+  restricted.refs[1].title='请登录后查看原文'
+  await render(restricted)
+  await pick.click()
+  await dialog.getByText(/这两条网址都无法直接转入/).waitFor()
+  assert.equal(await choices.count(),0)
+  assert.equal(await transfer.count(),0)
+  await button('返回对照').click()
   pair.refs[1].quote+='\n'+longText
   await render(pair)
   await more.nth(1).waitFor()
@@ -231,6 +355,7 @@ try{
     const old=page.locator('.nx-turn').first()
     await old.getByText(/无法导出对照单/).waitFor()
     assert.equal(await old.locator('.nx-bottom button').count(),0)
+    assert.equal(await pick.count(),0)
   }
   chat.expired=true
   chat.turns=[]
@@ -263,7 +388,7 @@ try{
   assert.equal(await current.getByRole('button').count(),1)
   await capture('handback')
   assert.deepEqual(errors,[])
-  console.log('PASS  isolated production UI, draft and undo, expired markers, old records, video, verification, handback')
+  console.log('PASS  isolated production UI, draft and undo, expired markers, old records, video, verification, handback, source selection and investigation drafts')
 }finally{
   await Promise.all(browser.contexts().map(c=>c.unrouteAll({behavior:'ignoreErrors'})))
   await browser.close()

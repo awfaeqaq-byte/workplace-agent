@@ -28,11 +28,12 @@ type Props={
   edit:(key:string,value?:string)=>void;save:(turn:Turn,content:string)=>void
   fill:(text:string)=>void;useComputer:()=>void
   webState?:WorkspaceState|null;webReady?:boolean
+  watch?:(turn:Turn)=>void
 }
 
 export function ChatHistory({
   turns,pending,disabled,edits,find,closeFind,computer,browserOnly,chatting,
-  edit,save,fill,useComputer,webState,webReady,
+  edit,save,fill,useComputer,webState,webReady,watch,
 }:Props){
   const list=useRef<HTMLDivElement>(null)
   const pinned=useRef(true)
@@ -121,7 +122,7 @@ export function ChatHistory({
         <div className="nx-center">
           {turns.map(t=><ChatTurn key={t.key} turn={t} disabled={disabled} canSave={latestMail?.key===t.key}
             onEdit={edit} edited={edits.get(t.key)} latest={doc?.key===t.key} reuse={fill}
-            choices={t===last?web:undefined}
+            choices={t===last?web:undefined} watch={watch}
             needle={target===t.key?term:undefined} save={save}/>)}
           {pending&&<ChatTurn turn={pending} key="active" disabled canSave={false} save={save}/>}
           {!pending&&last&&chatting&&!web&&<div className="nx-prompts" aria-label="建议追问">

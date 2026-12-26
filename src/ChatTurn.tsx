@@ -126,8 +126,9 @@ type Props={
   turn:Turn|Live;canSave:boolean;disabled:boolean;save:(t:Turn,content:string)=>void
   onEdit?:(key:string,value?:string)=>void;edited?:string;latest?:boolean;needle?:string
   reuse?:(prompt:string)=>void;choices?:Choices
+  watch?:(turn:Turn)=>void
 }
-export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,edited,latest,needle,reuse,choices}:Props){
+export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,edited,latest,needle,reuse,choices,watch}:Props){
   const done='key' in turn?turn:undefined
   const review=done&&webReview(done)
   const comparison=review&&review!=='legacy'&&review.comparison
@@ -167,7 +168,8 @@ export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,
           {editing&&done&&!done.saved?<textarea className="nx-edit" autoFocus value={text} maxLength={4000}
             aria-label="编辑文稿" rows={Math.min(17,Math.max(6,text.split('\n').length+2))}
             disabled={disabled} onChange={e=>onEdit?.(done.key,e.target.value)}/>:
-            comparison&&turn.refs.length===2&&!needle?<WebComparison pair={comparison} refs={turn.refs} ids={sheet?.ids}/>:
+            comparison&&turn.refs.length===2&&!needle?<WebComparison pair={comparison} refs={turn.refs} ids={sheet?.ids}
+              disabled={disabled} watch={done&&sheet&&watch?()=>watch(done):undefined}/>:
               <Prose text={text} writing={!done} needle={needle}/>}
           {review&&<WebReview review={review} choices={choices} disabled={disabled} reuse={reuse}/>}
           {done&&<div className="nx-bottom">

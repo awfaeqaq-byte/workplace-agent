@@ -9,6 +9,8 @@ import {webTask,type WebTask} from '../shared/web-intent.ts'
 import {Overlay,Confirm} from './ui.tsx'
 import {mark,type Live} from './ChatTurn.tsx'
 import {ChatHistory} from './ChatHistory.tsx'
+import {WebComparisonWatch} from './WebComparisonWatch.tsx'
+import {sameComparison} from './WebComparisonSources.ts'
 import {ChatComposer,pairingPrompt} from './ChatComposer.tsx'
 import {call,ChatIssue,converse,isEngine,readChat} from './chat-client.ts'
 import {draftIssue,keepDraft,readDraft,watchInput,type ChatMode} from './chat-draft.ts'
@@ -104,6 +106,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const [operation,setOperation]=useState<Operation>()
   const [review,setReview]=useState<Review>()
   const [transfer,setTransfer]=useState<Transfer>()
+  const [comparison,setComparison]=useState<Turn>()
   const [reset,setReset]=useState(false)
   const [find,setFind]=useState(false)
   const [notice,setNotice]=useState<Notice|undefined>(()=>restored?.interrupted?
@@ -137,6 +140,9 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const last=view.turns.at(-1)
   const doc=view.turns.findLast(t=>t.kind!=='answer'&&(engine.provider!=='codex'||t.model===engine.model))
   const disabled=!!operation
+  const canWatch=!team&&!view.expired&&!!view.id
+  const candidate=canWatch&&comparison&&view.turns.find(t=>sameComparison(t,comparison))
+  const unsaved=view.turns.some(t=>!t.saved&&edits.has(t.key)&&edits.get(t.key)!==t.output)
   // Only explicit navigation in a local, paired chat can opt into the desk.
   // The visible preview and the request must use the same decision.
   const meeting=mode==='chat'&&!live?chatMeeting(text.trim(),source,computer):null
@@ -232,6 +238,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     })
     if(view.expired||review&&(review.rev!==view.rev||review.id!==view.id))setReview(undefined)
     setTransfer(undefined)
+    setComparison(undefined)
     if(!view.turns.length)setFind(false)
   },[view.expired,view.id,view.rev])
   const edit=useCallback((key:string,value?:string)=>setEdits(prev=>{
@@ -348,7 +355,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     if(watch)offerWatch(watch,sessionRev,actor)
   }
   function leaveWithDraft(plan:Transfer){
-    if(view.turns.some(t=>!t.saved&&edits.has(t.key)&&edits.get(t.key)!==t.output))setTransfer(plan)
+    if(unsaved)setTransfer(plan)
     else openDraft(plan)
   }
   function submit(next:ChatMode,value:string){
@@ -416,6 +423,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
       </div>
     </div>
     {!empty&&<ChatHistory turns={view.turns} pending={pending} edits={edits} edit={edit} save={save}
+      watch={canWatch?setComparison:undefined}
       find={find} closeFind={()=>{setFind(false);findButton.current?.focus()}}
       webState={workspace} webReady={!team&&!workspace?.fileOnly&&engine.provider==='codex'&&engine.state!=='missing'&&mode==='chat'&&(computer||source==='auto')}
       computer={computer} browserOnly={browserOnly} chatting={mode==='chat'}
@@ -451,6 +459,9 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     {reset&&<Confirm title="开始新对话？" copy="将清空当前身份的对话记录和本页未提交的内容。已保存的客户私稿和各工作台进度会保留。" ok="清空并开始" onConfirm={()=>void change('reset')} close={()=>setReset(false)}/>}
     {transfer?.stamp===stamp&&<Confirm title="要离开当前文稿吗？" copy="手动编辑的文稿还没有保存。离开会丢失这些修改。请先取消并复制或下载文稿，或确认放弃修改。"
       ok="放弃修改并继续" onConfirm={()=>openDraft(transfer)} close={()=>setTransfer(undefined)}/>}
+    {candidate&&!disabled&&<WebComparisonWatch turn={candidate} thread={view} actor={actor} rev={sessionRev} owner={owner}
+      unsaved={unsaved||!!text.trim()} close={()=>setComparison(undefined)}
+      stale={()=>{setComparison(undefined);setNotice({message:'对话或授权已变化，未转入网址。请重新核对资料。'});reload()}}/>}
     {review&&!view.expired&&review.id===view.id&&review.rev===view.rev&&<Overlay title={review.turn.proposal?.replaces?'更新客户跟进里的私稿？':'保存到客户跟进？'} close={()=>setReview(undefined)} sub="远川设备 · 林岚的私有草稿箱">
       <p className="confirm-text">{review.turn.proposal?.replaces?'确认后将用以下内容更新现有私稿，并重新标记为待复核。':'确认后以下内容会成为待复核的私稿。'}不会发送给客户。</p>
       <div className="nx-preview">{review.content}</div>

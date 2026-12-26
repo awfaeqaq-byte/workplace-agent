@@ -7,6 +7,7 @@ import {join} from 'node:path'
 import type {ChatEvent,ChatView} from '../shared/chat.ts'
 import type {WorkspaceState} from '../shared/workspace.ts'
 import {comparisonSheet} from '../src/web-comparison-sheet.ts'
+import {comparisonDraft} from '../src/WebComparisonSources.ts'
 
 // Real Chromium, ephemeral PostgreSQL, standard chat/desk APIs and role
 // checks. All web responses and the no-tool CLI are local fixtures.
@@ -149,6 +150,16 @@ console.log(JSON.stringify({type:'turn.completed'}))
       assert.match(sheet.text,/运动方向/)
       assert.doesNotMatch(sheet.text,/https?:|无关导航|巡检要记录轴承温度/)
       assert.deepEqual(await comparisonSheet(pair),sheet)
+      // The streamed turn may have a different JSON property order from
+      // its database copy. Both must denote the same two public originals.
+      const persisted=await read()
+      const shown={...persisted,turns:[...persisted.turns.slice(0,-1),pair]}
+      const urls=['https://example.org/check','https://example.org/motion']
+      const draft=await comparisonDraft(shown,persisted,pair,urls)
+      assert.deepEqual(draft?.urls,urls)
+      assert.equal(draft?.goal,'')
+      assert.equal(draft?.minutes,0)
+      assert.equal(visited.length,4)
       for(const prompt of ['总结这两条','把这两条保存为 对照.txt','分析一下这两个页面']){
         const clarification=await send(prompt)
         assert.equal(clarification.model,'本机浏览器')
@@ -158,8 +169,12 @@ console.log(JSON.stringify({type:'turn.completed'}))
       assert.equal((await view()).files.some(f=>f.name==='对照.txt'),false)
       assert.equal(await readFile(record,'utf8'),input)
       assert.equal(visited.length,4)
-      const {id,rev}=await read()
+      const beforeReset=await read()
+      const {id,rev}=beforeReset
+      const historic=beforeReset.turns.find(t=>t.key===pair.key)!
+      assert.deepEqual((await comparisonDraft(beforeReset,await read(),historic,urls))?.urls,urls)
       assert.equal((await app.inject({method:'POST',url:'/v1/chat/reset',cookies,headers,payload:{id,rev}})).statusCode,200)
+      assert.equal(await comparisonDraft(beforeReset,await read(),historic,urls),undefined)
       assert.match((await send('打开第一条')).output,/上一轮网页已变化/)
       const cleared=await send('对比刚才看的两条')
       assert.deepEqual(cleared.refs,[])

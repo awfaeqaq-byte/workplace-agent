@@ -1,5 +1,5 @@
 import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react'
-import {Columns2,ChevronDown,ChevronUp} from 'lucide-react'
+import {Columns2,ChevronDown,ChevronUp,Radar} from 'lucide-react'
 import type {Ref,Turn} from '../shared/chat.ts'
 import type {ComparisonPair} from '../shared/web-comparison.ts'
 import {comparisonSheet,type ComparisonSheet} from './web-comparison-sheet.ts'
@@ -52,7 +52,9 @@ function Excerpt({text,rank}:{text:string;rank:number}){
   </div>
 }
 
-export function WebComparison({pair,refs,ids}:{pair:ComparisonPair;refs:Ref[];ids?:ComparisonSheet['ids']}){
+export function WebComparison({pair,refs,ids,watch,disabled}:{
+  pair:ComparisonPair;refs:Ref[];ids?:ComparisonSheet['ids'];watch?:()=>void;disabled:boolean
+}){
   if(!Array.isArray(pair)||pair.length!==2||pair.some((entry,i)=>!entry||typeof refs[i]?.quote!=='string'||
     !Number.isInteger(entry.rank)||!['article','video'].includes(entry.kind)||!Number.isSafeInteger(entry.readAt)))
     return <p>两条网页的核对信息不完整，无法展示对照。</p>
@@ -78,5 +80,7 @@ export function WebComparison({pair,refs,ids}:{pair:ComparisonPair;refs:Ref[];id
       </article>
     })}</div>
     <p>仅展示当时可见的片段，未重新访问网页{pair.some(p=>p.kind==='video')?'，未播放或转写视频':''}。</p>
+    {watch&&<button type="button" className="nx-web-watch" aria-haspopup="dialog" disabled={disabled} onClick={watch}>
+      <Radar size={16} aria-hidden="true"/>选择网址继续调查</button>}
   </section>
 }
