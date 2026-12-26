@@ -2,6 +2,8 @@ import {useEffect,useState,type FormEvent} from 'react'
 import {AlertCircle,ArrowLeft,BookOpenCheck,Globe2,LoaderCircle,ScanSearch,ShieldCheck} from 'lucide-react'
 import {people,type Actor} from '../shared/flows.ts'
 import {Workspace,workspaceClient,type WorkspaceTask} from './Workspace.tsx'
+import {reviewEntry} from './workbench-intent.ts'
+import {useOpeningDraft} from './use-opening-draft.ts'
 import './live.css'
 
 function readLink(){
@@ -12,8 +14,8 @@ function readLink(){
 }
 const example='https://www.python.org/downloads/'
 const prompt='核对页面中的关键事实、时间和数字，保留原文依据。'
-function Review({state,busy,offline,submit}:WorkspaceTask){
-  const [address,setAddress]=useState(readLink)
+function Review({state,busy,offline,submit,initial}:WorkspaceTask&{initial?:string}){
+  const [address,setAddress]=useState(()=>readLink()||initial||'')
   const [goal,setGoal]=useState(prompt)
   const [error,setError]=useState('')
   useEffect(()=>{
@@ -78,13 +80,14 @@ function Review({state,busy,offline,submit}:WorkspaceTask){
 }
 
 export function LiveDesk({sessionRev,actor}:{sessionRev:number;actor:Actor}){
+  const entry=useOpeningDraft(reviewEntry)
   return <div className="live-page">
     <div className="page-header">
       <div className="live-with-icon"><h1>网页核阅</h1><span className="live-fine">{people[actor][0]}</span></div>
       <a href="#/live" className="text-button"><ArrowLeft size={16}/>主动管家</a>
     </div>
     <div className="live-desk">
-      <Workspace sessionRev={sessionRev} client={workspaceClient} taskPanel={props=><Review {...props}/>}/>
+      <Workspace sessionRev={sessionRev} client={workspaceClient} taskPanel={props=><Review {...props} initial={entry?.address}/>}/>
     </div>
   </div>
 }

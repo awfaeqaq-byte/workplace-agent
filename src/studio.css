@@ -144,6 +144,8 @@
 .st-watches .st-stack{gap:9px;font-size:12px}
 .st-watches summary svg{color:var(--warm)}
 .st-watches ol{list-style:none;color:var(--dim);padding:0}
+.st-watches .st-observation,.st-watches li[aria-current=true]{color:var(--green);background:var(--accent-soft);padding:6px 9px;border-radius:7px}
+.st-watches li[aria-current=true]{font-weight:600}
 .st-watches .st-grid-result :is(th,td){padding:6px;font-size:12px;min-width:44px}
 .st-item .actions-row{flex-wrap:wrap;gap:11px;justify-content:flex-start}
 .st-consent .st-issue{margin:0}

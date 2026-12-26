@@ -13,10 +13,12 @@ import {ChatComposer} from './ChatComposer.tsx'
 import {call,ChatIssue,converse,isEngine,readChat} from './chat-client.ts'
 import {draftIssue,keepDraft,readDraft,watchInput,type ChatMode} from './chat-draft.ts'
 import {workspaceOwner} from './workspace-intent.ts'
+import {chatEntry,reviewEntry,simpleReviewAddress} from './workbench-intent.ts'
 import {Workspace,workspaceClient as client,type WorkspaceHandle} from './Workspace.tsx'
 import {sendToStudio} from './studio-client.ts'
 import {offerWatch} from './watch-intent.ts'
 import {chatMeeting,meetingEntry} from './meeting-intent.ts'
+import {useOpeningDraft} from './use-opening-draft.ts'
 import {hasMeetingAccess} from '../shared/meeting-links.ts'
 import './chat.css'
 
@@ -27,7 +29,7 @@ const disconnected=(e:unknown)=>e instanceof TypeError||e instanceof SyntaxError
 const errMsg=(e:unknown)=>disconnected(e)?'工作台连接中断，请先核对结果。':e instanceof Error?e.message:'请稍后再试。'
 type Props={team?:boolean;data:ChatView;sessionRev:number;actor:Actor;reload:()=>void}
 type Review={turn:Turn;content:string;rev:number;id:string}
-type Transfer={mode:Exclude<ChatMode,'chat'>;goal:string;minutes?:number;stamp:string}
+type Transfer={mode:Exclude<ChatMode,'chat'>|'review'|'meeting';goal:string;minutes?:number;stamp:string}
 type Operation='save'|'reset'|'send'|'check'
 type Notice={message:string;recover?:string;check?:boolean;undo?:{text:string;minutes?:number}}
 const headings={
@@ -36,7 +38,7 @@ const headings={
   studio:'想把哪件事交给我做？',
 }
 
-function EngineStatus({engine,sending}:{engine:Engine;sending:boolean}){
+function EngineStatus({engine,sending,browsing}:{engine:Engine;sending:boolean;browsing:boolean}){
   const codex=engine.provider==='codex'
   const status=codex?{
     cold:'按需连接',starting:'正在连接',error:'暂不可用',missing:'未配置',
@@ -46,19 +48,23 @@ function EngineStatus({engine,sending}:{engine:Engine;sending:boolean}){
     ready:sending?'本机处理中':'本机就绪',generating:'本机处理中',
   }[engine.state]
   return <div className={'nx-engine '+engine.state+(codex?' nx-cloud':'')} title={engine.model+' · '+engine.detail} role="status">
-    <i/><b>{codex?engine.model:engine.state==='missing'?'本机模型':engine.model.replace(/-Q\d[\w_]*$/,'')}</b><span>{status}</span>
+    <i/><b>{browsing?'本机浏览器':codex?engine.model:engine.state==='missing'?'本机模型':engine.model.replace(/-Q\d[\w_]*$/,'')}</b>
+    <span>{browsing?'正在核对':status}</span>
   </div>
 }
 
-function CodexScope({computer,mode,source,workspace,web}:{computer:boolean;mode:ChatMode;source:Source;workspace:string;web:WebTask|null}){
+function CodexScope({computer,mode,source,workspace,web,localReceipt}:{computer:boolean;mode:ChatMode;source:Source;workspace:string;web:WebTask|null;localReceipt:boolean}){
   const [open,setOpen]=useState(false)
+  const local=!!web&&!web.summarize||localReceipt
+  const Icon=local?Monitor:Cloud
   return <>
-    <p className="nx-foot nx-cloud-foot"><Cloud size={15}/><span>
+    <p className="nx-foot nx-cloud-foot"><Icon size={15}/><span>
       <span id="nx-codex-scope">{mode==='watch'?'持续跟进和定时巡查不会调用 Codex。':
         mode==='studio'?'转交时不发送资料。执行中心可单独选用 Codex。':
-        web?.summarize?'仅将已核对的标题和可见文字交给 Codex 摘要，使用账户额度。':
-        web?'网站会收到访问请求或搜索词，本轮不调用 Codex。':
-        computer?'指令、所需页面和工具结果会发往 Codex，使用账户额度。':
+        web?.summarize?'核对成功后才会将标题和可见文字交给 Codex 摘要，使用账户额度。':
+        web?(web.intent||web.refine||web.result||web.nextResult?'网站可能收到访问请求或搜索词，本轮不调用 Codex。':'本机浏览器处理，本轮不调用 Codex。'):
+        localReceipt?'上一轮由本机浏览器处理，未调用 Codex。输入新指令后可查看发送范围。':
+        computer?'由 Codex 规划时，指令、所需页面和工具结果会发往 Codex，使用账户额度。':
         source==='general'?'消息和本次对话中的通用问答或文稿会发往 Codex，使用账户额度。':
         '消息和获准引用的资料会发往 Codex，使用账户额度。'}</span>
       <button type="button" onClick={()=>setOpen(true)} aria-haspopup="dialog">发送范围</button>
@@ -85,13 +91,14 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const [computer,setComputer]=useState(computerLink)
   const scope=[actor,sessionRev,stamp,computer].join('/')
   const restored=readDraft(owner,scope)
+  const entry=useOpeningDraft(chatEntry)
   const [engine,setEngine]=useState<Engine>(data.engine)
   useLayoutEffect(()=>{setEngine(data.engine)},[data.engine])
   const [retry,setRetry]=useState(0)
   const [retrying,setRetrying]=useState(false)
-  const [text,setText]=useState(restored?.text||restored?.interrupted||'')
-  const [source,setSource]=useState<Source>(restored?.source??'auto')
-  const [mode,setMode]=useState<ChatMode>(restored?.mode??'chat')
+  const [text,setText]=useState(entry?.text||restored?.text||restored?.interrupted||'')
+  const [source,setSource]=useState<Source>(entry?'auto':restored?.source??'auto')
+  const [mode,setMode]=useState<ChatMode>(entry?'chat':restored?.mode??'chat')
   const [minutes,setMinutes]=useState<number|undefined>(restored?.minutes)
   const [live,setLive]=useState<Live&{stamp:string;id:string}>()
   const [operation,setOperation]=useState<Operation>()
@@ -138,7 +145,8 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   // A bare follow-up like “总结一下” belongs to the preceding conversation.
   // It can select the desk only after a browser turn. The server separately
   // validates the exact conversation, workspace, page and result receipt.
-  const web=computer||plan?.intent||last?.workspace&&last.refs.length?plan:null
+  const readAgain=!!plan?.current&&!plan.summarize&&!plan.result&&!plan.scroll&&!plan.file&&last?.model==='本机浏览器'
+  const web=computer||plan?.intent||last?.workspace&&(last.refs.length||readAgain)?plan:null
   const blocked=(computer||!!web)&&(workspace===null?'工作区不可用，请先重新启动。':
     workspace?.state==='closed'?'工作区已销毁，请先重新启动。':
     workspace?.state==='error'?'工作区不可用，请查看工作区状态。':
@@ -305,26 +313,38 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     }
   }
   function openDraft(plan:Transfer){
-    if(plan.stamp!==stamp||active.current)return
-    if(plan.mode==='studio')return sendToStudio(plan.goal,actor,sessionRev)
-    const watch=watchInput(plan.goal,plan.minutes)
-    if(watch)offerWatch(watch,sessionRev,actor)
-  }
-  function submit(next:ChatMode,value:string){
-    const q=value.trim()
-    if(!q||draftIssue(next,q)||active.current)return
-    const entry=next==='chat'&&chatMeeting(q,source,computer)
-    if(entry){
+    if(plan.stamp!==stamp||active.current||workspaceOwner()!==owner)return
+    if(plan.mode==='meeting'){
+      const entry=chatMeeting(plan.goal,source,computer)
+      if(!entry)return
       meetingEntry.offer(entry)
       setText('')
       location.hash='#/meeting-desk'
       return
     }
-    if(next==='chat')return void send(q)
-    if(computer)return
-    const plan={mode:next,goal:q,minutes:mode==='watch'?minutes:undefined,stamp}
+    if(plan.mode==='review'){
+      const address=simpleReviewAddress(plan.goal)
+      if(!address)return
+      reviewEntry.offer({address})
+      location.hash='#/desk'
+      return
+    }
+    if(plan.mode==='studio')return sendToStudio(plan.goal,actor,sessionRev)
+    const watch=watchInput(plan.goal,plan.minutes)
+    if(watch)offerWatch(watch,sessionRev,actor)
+  }
+  function leaveWithDraft(plan:Transfer){
     if(view.turns.some(t=>!t.saved&&edits.has(t.key)&&edits.get(t.key)!==t.output))setTransfer(plan)
     else openDraft(plan)
+  }
+  function submit(next:ChatMode,value:string){
+    const q=value.trim()
+    if(!q||draftIssue(next,q)||active.current)return
+    const entry=next==='chat'&&chatMeeting(q,source,computer)
+    if(entry)return leaveWithDraft({mode:'meeting',goal:q,stamp})
+    if(next==='chat')return void send(q)
+    if(computer)return
+    leaveWithDraft({mode:next,goal:q,minutes:mode==='watch'?minutes:undefined,stamp})
   }
   async function change(type:'reset'|'save'|'check'){
     if(active.current)return
@@ -367,7 +387,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   return <div className={'nx-split'+(computer?' nx-computer':'')+(computer&&pane?' nx-dual':'')}>
   <section className={'nx-chat'+(empty?' nx-empty':'')} aria-label="Nexus 对话">
     <div className="nx-toolbar">
-      <EngineStatus engine={engine} sending={!!live&&!web}/>
+      <EngineStatus engine={engine} sending={!!live&&!web} browsing={!!live&&!!web&&!web.summarize}/>
       <div className="nx-actions">
         {view.turns.length>0&&<button type="button" className="nx-find-button" ref={findButton} aria-label="查找当前对话" aria-pressed={find}
           title="查找当前对话" onClick={()=>setFind(!find)}><TextSearch size={17}/></button>}
@@ -383,6 +403,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     </div>
     {!empty&&<ChatHistory turns={view.turns} pending={pending} edits={edits} edit={edit} save={save}
       find={find} closeFind={()=>{setFind(false);findButton.current?.focus()}}
+      webState={workspace} webReady={!team&&engine.provider==='codex'&&engine.state!=='missing'&&mode==='chat'&&(computer||source==='auto')}
       computer={computer} browserOnly={browserOnly} chatting={mode==='chat'}
       fill={fill} useComputer={()=>toggleComputer(true)} disabled={disabled}/>}
     <div className={empty?'nx-welcome':'nx-dock'}><div className="nx-center">
@@ -402,14 +423,16 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
         browserOnly={browserOnly} disabled={disabled} sending={!!live} engine={engine} last={last} blocked={blocked} input={input}
         update={next=>{setText(next);if(!next.trim())setMinutes(undefined);if(notice?.undo)clearUndo()}} setSource={setSource}
         setMode={next=>{setMode(next);focus()}} setMinutes={setMinutes} toggleComputer={toggleComputer}
-        retrying={retrying} retry={()=>{setRetrying(true);setRetry(n=>n+1)}} stop={()=>void stop()} submit={submit} fill={fill}/>
+        retrying={retrying} retry={()=>{setRetrying(true);setRetry(n=>n+1)}} stop={()=>void stop()} submit={submit} fill={fill}
+        reviewWeb={()=>leaveWithDraft({mode:'review',goal:text,stamp})}/>
     </div></div>
     {meeting||hasMeetingAccess(text)?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">本次在会议管家处理，不会传给聊天模型或搜索引擎。</span></p>:
-      engine.provider==='codex'?<CodexScope computer={computer} mode={mode} source={source} workspace={workspaceLabel} web={web}/>:<p className="nx-foot"><ShieldCheck size={14}/>{computer?
+      engine.provider==='codex'?<CodexScope computer={computer} mode={mode} source={source} workspace={workspaceLabel} web={web}
+        localReceipt={!live&&!pending&&!text.trim()&&mode==='chat'&&(computer||source==='auto')&&!!last?.workspace&&last.model==='本机浏览器'&&last.steps.some(s=>!!s.web)}/>:<p className="nx-foot"><ShieldCheck size={14}/>{computer?
       <span>{workspaceLabel} · 只读访问公网。外部网站会收到访问的网址或搜索词。{persistent?'文件仅在当前身份的工作区保留。':browserOnly?'请勿输入敏感信息。':'收起保留现场，销毁会清除文件。'}</span>:
       team?<span>本机对话 · 仅使用本岗位输入和获准的个人记忆</span>:<span>本机合成资料{actor==='director'?' · 跟进可推进演示时钟':''} · 确认才存私稿，不外发</span>}</p>}
     {reset&&<Confirm title="开始新对话？" copy="将清空当前身份的对话记录和本页未提交的内容。已保存的客户私稿和各工作台进度会保留。" ok="清空并开始" onConfirm={()=>void change('reset')} close={()=>setReset(false)}/>}
-    {transfer?.stamp===stamp&&<Confirm title="要离开当前文稿吗？" copy="手动编辑的文稿还没有保存。离开会丢失这些修改，下一页只会带入输入框的文字。可先取消，复制或下载文稿。"
+    {transfer?.stamp===stamp&&<Confirm title="要离开当前文稿吗？" copy="手动编辑的文稿还没有保存。离开会丢失这些修改。请先取消并复制或下载文稿，或确认放弃修改。"
       ok="放弃修改并继续" onConfirm={()=>openDraft(transfer)} close={()=>setTransfer(undefined)}/>}
     {review&&!view.expired&&review.id===view.id&&review.rev===view.rev&&<Overlay title={review.turn.proposal?.replaces?'更新客户跟进里的私稿？':'保存到客户跟进？'} close={()=>setReview(undefined)} sub="远川设备 · 林岚的私有草稿箱">
       <p className="confirm-text">{review.turn.proposal?.replaces?'确认后将用以下内容更新现有私稿，并重新标记为待复核。':'确认后以下内容会成为待复核的私稿。'}不会发送给客户。</p>

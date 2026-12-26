@@ -5,6 +5,7 @@ import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {ChatEvent,ChatView} from '../shared/chat.ts'
+import type {WorkspaceState} from '../shared/workspace.ts'
 
 // Real Chromium, ephemeral PostgreSQL, standard chat/desk APIs and role
 // checks. All web responses and the no-tool CLI are local fixtures.
@@ -40,8 +41,11 @@ console.log(JSON.stringify({type:'turn.completed'}))
       const respond=(body:string)=>route.fulfill({contentType:'text/html;charset=utf-8',body})
       if(url.hostname==='start.nexus.test')return respond('<title>Start</title><p>Start</p>')
       visited.push(url.href)
-      if(url.hostname==='search.bilibili.com')return respond('<title>机械臂检索</title><h3 class="bili-video-card__info--tit"><a href="https://example.org/check">轴承维护</a></h3>')
+      if(url.hostname==='www.bilibili.com')return respond('<title>哔哩哔哩</title><p>公开首页</p>')
+      if(url.hostname==='search.bilibili.com')return respond('<title>机械臂检索</title><h3 class="bili-video-card__info--tit"><a href="https://example.org/check">轴承维护</a></h3>'+
+        '<h3 class="bili-video-card__info--tit"><a target="_blank" href="https://example.org/motion">机械臂运动控制</a></h3>')
       if(url.href==='https://example.org/check')return respond('<title>设备操作指南</title><nav>无关导航链接</nav><article>先检查联轴器，随后记录轴承温度和检查日期，最后清理操作台。</article>')
+      if(url.href==='https://example.org/motion')return respond('<title>运动控制</title><article>先确认运动方向，再复核控制系统读数。</article>')
       return route.abort()
     })})
     return context
@@ -60,6 +64,7 @@ console.log(JSON.stringify({type:'turn.completed'}))
       const client=randomUUID()
       const headers={'x-session-revision':'1','x-workspace-client':client}
       const read=async()=>(await app.inject({url:'/v1/chat',cookies,headers})).json<ChatView>()
+      const view=async()=>(await app.inject({url:'/v1/workspace/state',cookies,headers})).json<WorkspaceState>()
       const send=async(text:string)=>{
         const {id,rev}=await read()
         const reply=await app.inject({method:'POST',url:'/v1/chat/send',headers,cookies,
@@ -90,28 +95,58 @@ console.log(JSON.stringify({type:'turn.completed'}))
       assert.equal(visited.length,0)
       assert.equal((await read()).turns.length,0)
       await assert.rejects(readFile(record),{code:'ENOENT'})
-      const search=await send('在 B 站搜机械臂')
+      const opened=await send('打开浏览器搜bilibili')
+      assert.match(opened.output,/公开|哔哩哔哩/)
+      const search=await send('在里面搜机械臂')
+      assert.equal(opened.workspace,search.workspace)
       assert.equal(search.model,'本机浏览器')
       assert.match(search.output,/轴承维护/)
+      const marker=search.steps.at(-1)?.web?.marker
+      assert.ok(marker)
+      assert.deepEqual(search.steps.at(-1)?.web?.available,[1,2])
+      assert.equal((await read()).turns.at(-1)?.steps.at(-1)?.web?.marker,marker)
+      assert.equal((await view()).webStep,marker)
       const next=await send('打开第一条，读取标题和正文，保存为 核对.txt')
       assert.equal(next.workspace,search.workspace)
       assert.match(next.output,/已写入并读回 核对.txt/)
       assert.equal(next.refs.length,2)
-      assert.equal(visited.length,2)
+      assert.notEqual((await view()).webStep,marker)
+      assert.equal(next.steps.at(-1)?.web?.canReturn,true)
+      assert.equal(visited.length,3)
       const file=await app.inject({url:'/v1/workspace/file?'+new URLSearchParams({id:next.workspace!,name:'核对.txt'}),headers,cookies})
       assert.equal(file.statusCode,200,file.body)
       assert.match(file.body,/记录轴承温度/)
       assert.doesNotMatch(file.body,/无关导航/)
       await assert.rejects(readFile(record),{code:'ENOENT'})
-      const summary=await send('总结一下')
+      const summary=await send('读完以后总结这个页面')
       assert.match(summary.output,/巡检要记录轴承温度/)
       const input=await readFile(record,'utf8')
       assert.match(input,/记录轴承温度/)
       assert.doesNotMatch(input,/无关导航|核对\.txt|example\.org|bilibili|机械臂检索/)
+      assert.match((await send('返回')).output,/搜索列表/)
+      assert.match((await send('换一个')).output,/第 2 条/)
+      assert.equal(visited.length,3)
+      const second=await send('帮我再看看第二条')
+      assert.equal(second.workspace,search.workspace)
+      assert.equal(second.model,'本机浏览器')
+      assert.match(second.output,/运动方向/)
+      assert.equal(visited.filter(url=>url.includes('search.bilibili.com')).length,1)
+      assert.equal(visited.length,4)
+      assert.equal(await readFile(record,'utf8'),input)
+      assert.equal((await view()).webStep,second.steps.at(-1)?.web?.marker)
       const {id,rev}=await read()
       assert.equal((await app.inject({method:'POST',url:'/v1/chat/reset',cookies,headers,payload:{id,rev}})).statusCode,200)
       assert.match((await send('打开第一条')).output,/上一轮网页已变化/)
-      assert.equal(visited.length,2)
+      const restored=await send('重新读取当前页面')
+      assert.equal(restored.steps.at(-1)?.web?.scope,'page')
+      assert.ok((await view()).webStep)
+      for(const op of ['take','release']){
+        const {id,epoch}=await view()
+        const reply=await app.inject({method:'POST',url:'/v1/workspace/control',headers,cookies,payload:{op,id,epoch}})
+        assert.equal(reply.statusCode,200,reply.body)
+        assert.equal((await view()).webStep,undefined)
+      }
+      assert.equal(visited.length,4)
     }finally{await app.close()}
   }finally{await db.stop()}
 })

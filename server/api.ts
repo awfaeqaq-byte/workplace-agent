@@ -18,6 +18,7 @@ import { changeFlow,flowView,oaRoute } from './flows.ts'
 import { answerProgress } from './progress.ts'
 import {registerCompanion} from './companion/index.ts'
 import {today} from './today.ts'
+import {reviewFeed} from './review-feed.ts'
 import {registerStudio} from './kernel/http.ts'
 import {registerMeetings} from './meetings/http.ts'
 import { registerLive } from './live/http.ts'
@@ -165,6 +166,11 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     if(pending)state.focus.unshift({id:'meeting',title:pending+' 份会议邀请待答复',href:'#/meeting-desk',
       reason:'先审阅邀请范围，同意后才能查看选段',level:'reply',area:'meeting',at:state.at})
     return state
+  })
+  app.get('/v1/today/reviews',async req=>{
+    const user=await auth(req)
+    if(req.headers['x-session-revision']!==String(user.rev))fail(409,'请刷新后查看当前岗位。')
+    return reviewFeed(pool,user)
   })
   app.get('/v1/health',async()=>{
     await pool.query('SELECT 1')

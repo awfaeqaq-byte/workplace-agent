@@ -39,16 +39,26 @@ export function workspaceOwner():object {
   return owner
 }
 export function pendingDraft<T>() {
-  let message: {owner:typeof owner; created:number; value:T} | undefined
+  type Delivery=Readonly<{created:number;value:T}>
+  const store=new WeakMap<object,Delivery>()
+  function peek(){
+    const stored=store.get(owner)
+    if(!stored||owner.expired)return
+    const elapsed=Date.now()-stored.created
+    if(elapsed>=0&&elapsed<=30_000)return stored
+  }
   return {
-    offer(value: T) { message = {owner, created:Date.now(), value} },
-    take() {
-      const stored = message
-      message = undefined
-      const elapsed = stored ? Date.now() - stored.created : -1
-      if (stored && stored.owner === owner && elapsed >= 0 && elapsed <= 30_000) return stored.value
+    offer(value:T){if(!owner.expired)store.set(owner,{created:Date.now(),value})},
+    peek,
+    consume(delivery:Delivery){
+      if(store.get(owner)===delivery)store.delete(owner)
     },
-    clear() { message = undefined }
+    take() {
+      const delivery=peek()
+      store.delete(owner)
+      return delivery?.value
+    },
+    clear(){store.delete(owner)}
   }
 }
 

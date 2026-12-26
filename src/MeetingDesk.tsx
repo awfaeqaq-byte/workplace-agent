@@ -7,6 +7,7 @@ import {dayAt,type RoomNote} from '../shared/meeting-room.ts'
 import {Confirm,Overlay} from './ui.tsx'
 import {MeetingRoom} from './MeetingRoom.tsx'
 import {meetingEntry} from './meeting-intent.ts'
+import {useOpeningDraft} from './use-opening-draft.ts'
 import {MeetingMinutes,MinutesArchive,useMinuteOptions} from './MeetingMinutes.tsx'
 import type {MinuteItem,MinuteRecord} from '../shared/meeting-minutes.ts'
 import {workspaceOwner,workspaceFetch} from './workspace-intent.ts'
@@ -107,7 +108,7 @@ export function MeetingDesk(props:Props){
 function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory:DeskMemory}){
   const key=actor+'-'+sessionRev
   const options=useMinuteOptions(sessionRev)
-  const [entry]=useState(()=>meetingEntry.take())
+  const entry=useOpeningDraft(meetingEntry)
   const [receipts,setReceipts]=useState<Receipt[]>(()=>memory.value?.key===key?memory.receipts??[]:[])
   const [removed,setRemoved]=useState(()=>memory.removed??new Set<string>())
   const [evidence,chooseQuote]=useState<MeetingQuote[]>()

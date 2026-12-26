@@ -8,7 +8,9 @@ import type {LiveCommand,LiveEvidence,LiveInput,LiveJob,LiveMetric,LiveRun,LiveS
 import {people,type Actor} from '../shared/flows.ts'
 import {Loading,Overlay} from './ui.tsx'
 import {acknowledge,badgeChanged,unread} from './live-badges.ts'
-import {takeWatch} from './watch-intent.ts'
+import {watchEntry,type WatchDraft} from './watch-intent.ts'
+import {useOpeningDraft} from './use-opening-draft.ts'
+import {checkedFromLink} from './review-link.ts'
 import {productionSample} from './workspace-samples.ts'
 import {LivePlan} from './LivePlan.tsx'
 import {RecordPreview} from './RecordPreview.tsx'
@@ -83,7 +85,7 @@ function sameSettings(a:LiveJob,b:LiveJob){
     &&a.urls.join('\n')===b.urls.join('\n')&&b.status!=='revoked'&&(a.status==='paused')===(b.status==='paused')
 }
 const dutyDraft=editorMemory<{goal:string;notes:string}>()
-function JobForm({job,submit,busy,cancel,error,conflict,draft,standalone=false}:{standalone?:boolean;draft?:ReturnType<typeof takeWatch>;job?:LiveJob;submit:Submit;busy:boolean;cancel?:()=>void;error:string;conflict?:boolean}){
+function JobForm({job,submit,busy,cancel,error,conflict,draft,standalone=false}:{standalone?:boolean;draft?:WatchDraft;job?:LiveJob;submit:Submit;busy:boolean;cancel?:()=>void;error:string;conflict?:boolean}){
   const [owner]=useState(workspaceOwner)
   const [saved]=useState(()=>!job&&!draft?dutyDraft.read(owner):undefined)
   const [restored,restore]=useState(!!saved)
@@ -524,12 +526,14 @@ function JobCard({job,busy,run,show,submit,sessionRev,actor}:{submit:Submit;sess
 let previous:{owner:object;id:string}|undefined
 const jobFromLink=()=>new URLSearchParams(location.hash.split('?')[1]).get('job')||''
 export function Live({sessionRev,actor}:Props){
-  const [draft,setDraft]=useState(()=>takeWatch(sessionRev,actor))
+  const entry=useOpeningDraft(watchEntry)
+  const [draft,setDraft]=useState(()=>entry?.rev===sessionRev&&entry.actor===actor?entry.draft:undefined)
   const [state,setState]=useState<LiveState>()
   const [requested,setRequested]=useState(jobFromLink)
+  const [checked,selectCheck]=useState(checkedFromLink)
   const [selected,select]=useState(()=>requested||(previous?.owner===workspaceOwner()?previous.id:''))
   const setSelected=(id:string)=>{
-    select(id);setRequested('')
+    select(id);setRequested('');selectCheck('')
     if(location.hash.startsWith('#/live')&&jobFromLink())history.replaceState(history.state,'',id?'#/live?job='+id:'#/live')
   }
   const [busy,setBusy]=useState(false)
@@ -587,6 +591,17 @@ export function Live({sessionRev,actor}:Props){
   useEffect(()=>{badgeChanged()},[signature])
   useEffect(()=>{if(job)previous={owner:workspaceOwner(),id:job.id}},[job?.id])
   useEffect(()=>{
+    if(!checked||!requested||job?.id!==requested||dialog||writer.current)return
+    const match=job.runs.find(item=>item.at===checked)
+    selectCheck('')
+    history.replaceState(history.state,'','#/live?job='+encodeURIComponent(requested))
+    if(!match||job.status==='paused'||job.status==='revoked'){
+      setProblem('这次复查已不在可查看的记录中。下方是职责当前的状态。')
+      return
+    }
+    setDialog({kind:'history',job,run:match})
+  },[checked,requested,job,dialog])
+  useEffect(()=>{
     const change=()=>{
       if(!location.hash.startsWith('#/live')||writer.current)return
       if(dialog||editingFirst){
@@ -594,7 +609,7 @@ export function Live({sessionRev,actor}:Props){
         return
       }
       const id=jobFromLink()
-      setRequested(id);select(id);setProblem('');setNotice('')
+      setRequested(id);select(id);selectCheck(checkedFromLink());setProblem('');setNotice('')
       void load()
     }
     window.addEventListener('hashchange',change)

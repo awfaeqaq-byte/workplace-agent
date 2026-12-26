@@ -16,15 +16,20 @@ const assets=(Array.isArray(result)?result[0]:result).output
 const js=assets.find(f=>f.type==='chunk').code
 const css=assets.find(f=>f.type==='asset'&&f.fileName.endsWith('.css')).source
 const origin='https://nexus.invalid',start='https://start.nexus.test/'
-const browser=await chromium.launch({channel:'chrome',headless:true}).catch(()=>chromium.launch({headless:true}))
+const options={headless:true,args:['--disable-background-networking','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND',
+  '--proxy-server=http://127.0.0.1:0','--proxy-bypass-list=<-loopback>']}
+const browser=await chromium.launch({...options,channel:'chrome'}).catch(()=>chromium.launch(options))
 try{
-  const remote=await browser.newContext({viewport:{width:1120,height:720},serviceWorkers:'block'})
-  const host=await browser.newContext({viewport:{width:1330,height:810},locale:'zh-CN',hasTouch:true,serviceWorkers:'block'})
+  const remote=await browser.newContext({viewport:{width:1120,height:720},serviceWorkers:'block',offline:true})
+  const host=await browser.newContext({viewport:{width:1330,height:810},locale:'zh-CN',hasTouch:true,serviceWorkers:'block',offline:true})
   const errors=[],requests=[],messages=[],queries=[]
   let searchUrl,queryKey
   await remote.route('**/*',route=>{
     const url=new URL(route.request().url())
     if(url.href===start)return route.fulfill({contentType:'text/html;charset=utf-8',body:startPage})
+    if(url.hostname==='search.bilibili.com')return route.fulfill({contentType:'text/html;charset=utf-8',
+      body:'<title>机械臂检索</title><h3 class="bili-video-card__info--tit"><a href="https://example.org/1">机械臂驱动</a></h3>'+
+        '<h3 class="bili-video-card__info--tit"><a href="https://example.org/2">机械臂控制</a></h3>'})
     if(url.origin+url.pathname===searchUrl){
       queries.push(url.searchParams.get(queryKey))
       return route.fulfill({contentType:'text/html',body:'<title>Query</title><p>Local fixture</p>'})
@@ -76,6 +81,12 @@ try{
         turn.model='本机浏览器'
         turn.output='已在B 站搜索「机械臂」。当前可见的结果有\n1. 机械臂驱动\n2. 机械臂控制'
         turn.refs=[{id:'网页 1',title:'机械臂检索',quote:'https://search.bilibili.com/all?keyword=机械臂\n机械臂驱动 · 机械臂控制'}]
+        await target.goto(turn.refs[0].quote.split('\n')[0])
+        await driver.observe()
+        state.webStep=crypto.randomUUID()
+        const available=driver.searchResults.flatMap((result,index)=>result.ref?[index+1]:[])
+        turn.steps=[{title:'已核对网页内容',detail:'机械臂检索',web:{scope:'results',state:'verified',
+          epoch:state.epoch,marker:state.webStep,available}}]
       }
       chat.turns.push(turn)
       chat.rev++

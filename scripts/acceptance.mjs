@@ -24,7 +24,7 @@ const tasks=[
     '--test-coverage-exclude=**/node_modules/**','--test-coverage-exclude=test/**','--test-coverage-lines=80',...files]],
   ['replay',['scripts/replay.mjs','all']],
   ...[
-    'browser','workbench-browser','chat-ui','workspace-ui','live-agency-local','codex-live-check','codex-studio-audit','codex-studio-browser','codex-privacy-audit',
+    'browser','workbench-browser','workbench-routing','review-feed-browser','chat-ui','workspace-ui','local-web-review','live-agency-local','codex-live-check','codex-studio-audit','codex-studio-browser','codex-privacy-audit',
     'codex-deployment-audit','codex-load-audit','codex-recovery-audit','codex-reconnect-audit','codex-live-reconnect','codex-team-audit','codex-ops-audit','codex-watch-audit',
     'codex-research-audit','codex-research-crm-browser','codex-research-policy-pages','codex-research-bid','companion-browser','team-browser',
     'meeting-room-browser','meeting-triage-browser','meeting-minutes-browser','meeting-recovery-browser','meeting-guests-browser','team-handoff-browser','live-policy-browser',

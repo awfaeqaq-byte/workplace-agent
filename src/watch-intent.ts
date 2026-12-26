@@ -12,13 +12,9 @@ export function watchDraft(text:string){
   const minutes=goal.includes('每周')?10080:goal.includes('每天')?1440:60
   return {goal,urls,minutes}
 }
-type Draft=NonNullable<ReturnType<typeof watchDraft>>&{notes?:string;reviewAt?:string}
-const pending=pendingDraft<{rev:number;actor:Actor;draft:Draft}>()
-export function offerWatch(draft:Draft,rev:number,actor:Actor){
-  pending.offer({draft,rev,actor})
+export type WatchDraft=NonNullable<ReturnType<typeof watchDraft>>&{notes?:string;reviewAt?:string}
+export const watchEntry=pendingDraft<{rev:number;actor:Actor;draft:WatchDraft}>()
+export function offerWatch(draft:WatchDraft,rev:number,actor:Actor){
+  watchEntry.offer({draft,rev,actor})
   location.hash='/live'
-}
-export function takeWatch(rev:number,actor:Actor){
-  const offered=pending.take()
-  return offered?.rev===rev&&offered.actor===actor?offered.draft:undefined
 }

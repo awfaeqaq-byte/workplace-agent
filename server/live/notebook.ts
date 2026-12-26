@@ -205,6 +205,7 @@ export function rememberRun(job:LiveJob,run:LiveRun){
     run.trace.push('复查已接受的事项，保留待办直至本人确认完成凭证。')
   }
   if(due||review)run.attention=job.pendingDue
-  if(run.attention?.at===run.at||b.checks===1)record(b,run.at,run.attention?.text||run.summary)
+  run.receipt=run.attention?.at===run.at?'notice':b.checks===1?'initial':'quiet'
+  if(run.receipt!=='quiet')record(b,run.at,run.attention?.text||run.summary)
   else b.silent++
 }

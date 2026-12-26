@@ -1,0 +1,31 @@
+.rv-open {display:flex;align-items:center;gap:8px;min-height:42px;width:100%;font-size:13px;color:var(--green);font-weight:600;border-bottom:1px solid var(--rule)}
+.rv-open:hover {text-decoration:underline}
+.rv-open svg:last-child {margin-left:auto}
+.rv-log {font-size:14px}
+.rv-intro {display:flex;gap:12px;align-items:flex-start;font-size:13px;line-height:1.65;color:var(--muted)}
+.rv-intro .icon {flex:none}
+.rv-filters {display:flex;gap:4px;margin:15px 0 4px;border-bottom:1px solid var(--rule)}
+.rv-filters button {position:relative;flex:1;min-height:44px;padding:6px 0;font-size:13px;color:var(--muted)}
+.rv-filters button:hover,.rv-filters button[aria-pressed=true] {color:var(--accent)}
+.rv-filters button[aria-pressed=true] {font-weight:650}
+.rv-filters button[aria-pressed=true]:after {content:'';position:absolute;bottom:-1px;height:2px;left:8px;right:8px;background:var(--accent)}
+.rv-log ol {padding:0;margin:0;list-style:none}
+.rv-log li+li {border-top:1px solid var(--rule)}
+.rv-entry {display:grid;grid-template-columns:32px minmax(0,1fr) 16px;align-items:center;gap:12px;padding:16px 4px;color:var(--muted)}
+.rv-entry:hover {background:var(--surface-soft)}
+.rv-dot {width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--surface-soft);align-self:start;margin-top:2px}
+.rv-notice .rv-dot,.rv-due .rv-dot {color:var(--green);background:var(--accent-soft)}
+.rv-stamp,.rv-result,.rv-result span {display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:12px}
+.rv-stamp {justify-content:space-between;font-variant-numeric:tabular-nums}
+.rv-entry strong {display:block;overflow-wrap:anywhere;margin:5px 0 7px;font-size:14px;font-weight:600;color:var(--ink);line-height:1.55}
+.rv-notice .rv-result span:first-child,.rv-due .rv-result span:first-child {color:var(--accent)}
+.rv-result span+span:before {content:"·";padding-inline:2px;color:var(--muted)}
+.rv-limited {color:#95411b}
+.rv-feedback {font-size:14px;color:var(--muted);text-align:center;padding:38px 6px}
+.rv-feedback button {margin:16px auto 0}
+@media(max-width:440px) {
+  .rv-entry {grid-template-columns:minmax(0,1fr) 16px;gap:6px;padding-inline:0}
+  .rv-dot {display:none}
+  .rv-filters {gap:0}
+  .rv-filters button {font-size:12px}
+}

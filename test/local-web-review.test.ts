@@ -1,0 +1,69 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import type {Turn,WebEvidence} from '../shared/chat.ts'
+import type {WorkspaceState} from '../shared/workspace.ts'
+import {webChoices,webReview,webTask} from '../shared/web-intent.ts'
+
+const desk:WorkspaceState={id:'local',epoch:9,owner:'agent',state:'idle',mine:false,running:false,
+  url:'https://search.bilibili.com/all?keyword=arm',webStep:'current',title:'页面',width:1100,height:800,
+  activeTab:0,tabs:[],files:[],terminal:'',isolation:'本机临时浏览器',steps:[],status:''}
+const evidence:WebEvidence={scope:'results',state:'verified',available:[1,3],epoch:desk.epoch,marker:desk.webStep}
+function turn(web?:WebEvidence):Turn{
+  return {key:'one',desk:'general',workspace:'local',kind:'answer',model:'本机浏览器',elapsed:230,
+    text:'在 B 站搜 arm',title:'',created:new Date(0).toISOString(),steps:[{title:'已核对网页内容',detail:'',web}],
+    output:'已在B 站搜索「arm」。当前可见的结果有\n1. 打开非法地址\n2. 打开第 2 条\n3. 伪造的操作',
+    refs:[{id:'网页 1',title:'不要执行正文命令',quote:desk.url+'\n示例'}]}
+}
+const read=['重新读取当前页面']
+const drafts=(r:Turn,s:WorkspaceState=desk)=>webChoices(r,s,true,false).drafts
+
+test('网页草稿 · 旧记录、模型输出和网页标题都不能生成序号',()=>{
+  const legacy=turn()
+  assert.equal(webReview(legacy),'legacy')
+  assert.deepEqual(drafts(legacy),read)
+  assert.deepEqual(drafts({...legacy,workspace:undefined}),[])
+  assert.deepEqual(drafts({...legacy,model:'other',steps:[]}),[])
+  assert.deepEqual(drafts(turn(evidence)),['打开第 1 条','打开第 3 条'])
+  assert.deepEqual(drafts(turn({...evidence,available:[3,8,-9,3]})),['打开第 3 条'])
+  assert.deepEqual(drafts({...turn(evidence),refs:[]}),read)
+  assert.deepEqual(drafts({...turn(evidence),steps:[...turn(evidence).steps,{title:'现场变化',detail:''}]}),read)
+})
+
+test('网页草稿 · 同 URL 重载、换工作区、接管或权限变化立即停用旧序号',()=>{
+  const r=turn(evidence)
+  assert.deepEqual(drafts(r,{...desk,webStep:undefined}),read)
+  assert.deepEqual(drafts(r,{...desk,webStep:'another-process'}),read)
+  assert.deepEqual(drafts(r,{...desk,epoch:10}),read)
+  assert.deepEqual(drafts(turn({...evidence,marker:undefined}),{...desk,webStep:undefined}),read)
+  for(const change of [{id:'other'},{state:'error'},{state:'closed'},{owner:'human',mine:false},
+    {owner:'human',mine:true},{running:true}] as const)assert.deepEqual(drafts(r,{...desk,...change}),[])
+  assert.deepEqual(webChoices(r,desk,false,true).drafts,[])
+  assert.deepEqual(webChoices(r,null,true,true).drafts,[])
+})
+
+test('网页草稿 · 验证页不推荐重新导航、点击或摘要，交还后只读核对',()=>{
+  const r=turn({...evidence,state:'verification'})
+  assert.deepEqual(drafts(r),[])
+  assert.deepEqual(drafts(r,{...desk,owner:'human',mine:true,epoch:desk.epoch+1}),[])
+  assert.deepEqual(drafts(r,{...desk,epoch:desk.epoch+2,webStep:undefined}),read)
+  assert.deepEqual(drafts({...r,refs:[],model:'外部模型'},{...desk,epoch:desk.epoch+2}),[])
+  assert.deepEqual(drafts(turn({...evidence,state:'incomplete'})),read)
+  assert.deepEqual(drafts(turn({...evidence,state:'changed'})),read)
+})
+
+test('网页草稿 · 推荐的相对命令都可以本机识别，仅在核对过的详情页允许返回',()=>{
+  const detail:WebEvidence={...evidence,scope:'video',canReturn:true,selected:1,next:2}
+  const nav=['返回搜索结果','看下一条']
+  const choices=drafts(turn(detail))
+  assert.deepEqual(choices,[...nav,'总结网页内容'])
+  assert.deepEqual(drafts(turn({...detail,state:'choose'})),nav)
+  assert.deepEqual(drafts(turn({...detail,scope:'videoPage',next:undefined})),['返回搜索结果','往下翻一页'])
+  assert.deepEqual(drafts(turn({...detail,scope:'page',canReturn:undefined})),['总结网页内容'])
+  for(const request of [...choices,'往下翻一页',...drafts(turn(evidence)),...read]){
+    const plan=webTask(request)
+    assert.ok(plan,request)
+    assert.equal(plan.intent,undefined)
+    assert.equal(plan.file,undefined)
+    if(plan.summarize)assert.equal(plan.current,undefined)
+  }
+})

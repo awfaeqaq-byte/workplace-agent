@@ -1,5 +1,5 @@
 import {setTimeout as wait} from 'node:timers/promises'
-import type {Ref} from '../../shared/chat.ts'
+import type {Ref,WebEvidence} from '../../shared/chat.ts'
 import {localSearchSite,type WebIntent,type WebTask} from '../../shared/web-intent.ts'
 import {sensitive} from '../chat/content.ts'
 import {Workspace,localMessage,plain} from './workspace.ts'
@@ -67,6 +67,9 @@ async function visit(desk:Workspace,intent:WebIntent,lease:Lease,verify:()=>Prom
   try{
     await check()
     const target=intent.kind==='open'?publicAddress(intent.target):intent.target
+    // An explicitly pasted search URL is still a search. Navigate to the
+    // exact requested URL, but mere body text cannot certify result titles.
+    const expected=intent.kind==='open'?searchAt(target)??intent:intent
     await desk.act({tool:intent.kind,target,value:''},lease.epoch,lease.signal,verify)
     let answer=stopped('网页尚未加载完成，请查看本机浏览器。')
     let snapshot=''
@@ -82,7 +85,7 @@ async function visit(desk:Workspace,intent:WebIntent,lease:Lease,verify:()=>Prom
       const observed=desk.pageVersion
       await check()
       if(observed!==desk.pageVersion)continue
-      answer=navigationResult(intent,snapshot)
+      answer=navigationResult(expected,snapshot)
       if(!answer.question||pageIssue(snapshot))break
       if(intent.kind==='search'&&(ms===580||ms===760)){
         const raw=snapshot.match(/^网址 (https?:\/\/\S+)$/m)?.[1]
@@ -93,26 +96,47 @@ async function visit(desk:Workspace,intent:WebIntent,lease:Lease,verify:()=>Prom
         }
       }
     }
-    desk.note(answer.question?'未能核对页面':'已核对当前网页',answer.refs[0]?.title??answer.text)
     return {answer,snapshot}
   }catch(e){
     lease.signal.throwIfAborted()
     if((e as {statusCode?:number}).statusCode)throw e
     const reason=localMessage(e)
-    desk.note('网页操作未完成',reason)
     return {answer:stopped('网页操作未完成。'+reason),snapshot:''}
   }
 }
 
 type Lease=Awaited<ReturnType<Workspace['acquire']>>
 export async function navigateLocal(desk:Workspace,intent:WebIntent,signal:AbortSignal,verify:()=>Promise<void>){
-  return (await visit(desk,intent,await desk.acquire(signal),verify)).answer
+  const {answer}=await visit(desk,intent,await desk.acquire(signal),verify)
+  desk.note(answer.question?'未能核对页面':'已核对当前网页',answer.refs[0]?.title??answer.text)
+  return answer
 }
 
 type ThreadStamp={id:string;previous?:string;turn:string}
+type SearchList={
+  source:symbol;url:string;selected?:number
+  results:{title:string;href:string}[];available:number[]
+}
 type Receipt={
-  thread:string;turn:string;epoch:number;pageVersion:number;url:string
-  results:{title:string;href:string}[]
+  thread:string;turn:string;epoch:number;pageVersion:number;url:string;list?:SearchList
+}
+const visibleResults=(desk:Workspace)=>desk.searchResults.slice(0,3).map(({title,href})=>({title,href}))
+function availableResults(desk:Workspace){
+  return desk.searchResults.slice(0,3).flatMap(({ref,href},i)=>{
+    if(!ref||!href||href===home)return []
+    try{publicAddress(href);return [i+1]}catch{return []}
+  })
+}
+function pageScope(desk:Workspace,url:string):WebEvidence['scope']{
+  const page=new URL(url)
+  if(page.origin!=='https://www.bilibili.com'||!page.pathname.startsWith('/video/'))return 'page'
+  const text=desk.pageExcerpt
+  return text&&text!=='（敏感内容已隐藏）'&&!sensitive(text)?'video':'videoPage'
+}
+function matchesList(list:SearchList|undefined,desk:Workspace,url:string){
+  if(!list||list.source!==desk.documentKey||list.url!==url)return false
+  const fresh=visibleResults(desk)
+  return fresh.length===list.results.length&&fresh.every((r,i)=>r.title===list.results[i].title&&r.href===list.results[i].href)
 }
 type Summarize=(evidence:{title:string;text:string},signal:AbortSignal)=>Promise<string>
 // The browser context, its handles and the addresses of unselected results
@@ -150,15 +174,34 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
   receipts.delete(desk)
   const lease=await desk.acquire(signal)
   let snapshot='',refs:Ref[]=[],answer=''
+  let list:SearchList|undefined,result=task.result
   let scene:number|undefined
+  let scope:WebEvidence['scope']='unread'
+  // Choices are advisory. The next turn must still pass the original tab,
+  // document, result order, URL and account checks before any navigation.
+  const evidence=(state:WebEvidence['state']):WebEvidence=>{
+    const web:WebEvidence={state,scope}
+    if(!list||!['verified','choose'].includes(state))return web
+    if(scope==='results'&&list.source===desk.documentKey)web.available=availableResults(desk)
+    else if(list.selected&&list.source!==desk.documentKey){
+      web.canReturn=true
+      if(list.available.includes(list.selected+1))web.next=list.selected+1
+    }
+    if(list.selected)web.selected=list.selected
+    return web
+  }
+  const remember=(url:string)=>{
+    if(scene!==undefined)receipts.set(desk,{thread:thread.id,turn:thread.turn,epoch:lease.epoch,pageVersion:scene,url,list})
+  }
   const review=async()=>{
     lease.signal.throwIfAborted()
     await verify()
     lease.signal.throwIfAborted()
     if(scene!==undefined&&scene!==desk.pageVersion)throw Error(stale)
   }
-  const pause=(reason:string):Navigation=>{
-    desk.note('需要核对网页',reason)
+  const pause=(reason:string,state:WebEvidence['state']='incomplete'):Navigation=>{
+    const status=reason.includes(verificationNotice)?'verification':reason===stale?'changed':state
+    desk.note('需要核对网页',reason,evidence(status))
     return {text:reason,refs,question:true}
   }
   const read=async()=>{
@@ -172,27 +215,63 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
     await review()
     let navigation=task.intent
     if(!navigation){
-      if(!task.current&&(!prior||prior.thread!==thread.id||prior.turn!==thread.previous||prior.epoch!==lease.epoch||
-        prior.pageVersion!==desk.pageVersion))return pause(stale)
+      const valid=prior&&prior.thread===thread.id&&prior.turn===thread.previous&&prior.epoch===lease.epoch&&prior.pageVersion===desk.pageVersion
+      if(!task.current&&!valid)return pause(stale)
       scene=desk.pageVersion
       await read()
       if(pageIssue(snapshot))return pause(pageIssue(snapshot))
       const current=pageData(snapshot)
       if(!task.current&&(!prior||current?.url!==prior.url))return pause(stale)
+      if(valid&&current?.url===prior.url)list=prior.list
       if(task.refine){
         const site=current&&localSearchSite(current.url)
         if(!site)return pause('当前站点不支持直接续搜。请明确说「在 B 站搜…」或「用百度搜…」。')
+        list=undefined
         navigation=site==='B 站'?{kind:'open',target:'https://search.bilibili.com/all?keyword='+encodeURIComponent(task.refine)}:
           {kind:'search',target:task.refine}
+      }else if(task.chooseAnother||task.nextResult||task.returnResults||result){
+        if(!list||!current)return pause('上一轮没有可以返回的搜索列表。请先搜索，再指定第几条。')
+        const onList=desk.documentKey===list.source
+        if(onList&&!matchesList(list,desk,current.url))return pause(stale)
+        const selected=list.selected
+        if(task.chooseAnother||task.nextResult){
+          if(!selected||selected>=list.results.length||task.chooseAnother){
+            // A clarification is not permission to click. Retain the last
+            // selection only across this verified, read-only turn.
+            remember(current.url)
+            refs=[{id:'网页 1',title:current.title,quote:current.url+'\n'+plain(current.text,220)}]
+            scope=onList?'results':pageScope(desk,current.url)
+            if(!selected)return pause('要查看哪一条？请明确说「打开第一条」或其他可见序号。','choose')
+            if(selected>=list.results.length)return pause('已是上次列表中最后一条可选结果。可以说「返回搜索结果」或重新搜索。','choose')
+            return pause('刚才查看的是第 '+selected+' 条。要打开第 '+(selected+1)+' 条吗？请说「看下一条」，也可以指定其他序号。','choose')
+          }
+          result=selected+1
+        }
+        if(!onList){
+          if(result===selected&&result&&!task.returnResults){
+            // The requested page is already in front. Read it in place.
+            result=undefined
+          }else{
+            await review()
+            await desk.act({tool:'back',target:'',value:'',resultSource:list.source},lease.epoch,lease.signal,review)
+            scene=desk.pageVersion
+            await read()
+            if(pageIssue(snapshot))return pause(pageIssue(snapshot))
+            const returned=pageData(snapshot)
+            if(!returned||!matchesList(list,desk,returned.url))return pause(stale)
+            desk.note('已回到原搜索列表','已核对可见标题、链接和顺序，没有重新提交查询。')
+          }
+        }
       }
     }
     if(navigation){
       const visitResult=await visit(desk,navigation,lease,verify)
-      if(visitResult.answer.question)return visitResult.answer
+      if(visitResult.answer.question)return pause(visitResult.answer.text)
       snapshot=visitResult.snapshot
       refs=visitResult.answer.refs
       answer=visitResult.answer.text
       scene=desk.pageVersion
+      if(task.result||task.scroll)desk.note('已核对当前网页',refs[0]?.title)
     }
     const issue=pageIssue(snapshot)
     if(issue)return pause(issue)
@@ -208,24 +287,29 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
     let page=pageData(snapshot)
     if(!page)return pause(unconfirmed)
     const search=searchAt(page.url)
-    if(!answer&&search){
+    if(search&&(!answer||navigation?.kind==='open'&&!searchAt(navigation.target))){
       const found=navigationResult(search,snapshot)
-      if(found.question)return pause(found.text)
+      if(found.question){refs=[];return pause(found.text)}
       refs=found.refs
       answer=found.text.replace(/^已在.+?搜索「.+?」。/,'')
     }
     if(task.view==='results'&&!search)return pause('当前页面没有可核对的搜索结果。请先指定站点和搜索词。')
-    if(task.result){
+    if(search&&desk.documentKey){
+      const selected=matchesList(list,desk,page.url)?list?.selected:undefined
+      list={source:desk.documentKey,url:page.url,results:visibleResults(desk),selected,available:availableResults(desk)}
+      scope='results'
+      if(task.returnResults&&!result)answer='已核对刚才的搜索列表。\n'+answer
+    }
+    if(result){
       if(!search)return pause('当前不是已核对的搜索结果页。请先搜索，再选择结果。')
-      const index=task.result-1
+      const index=result-1
       const link=desk.searchResults[index]
-      if(!link?.ref||!link.href)return pause('未找到第 '+task.result+' 条结果对应的可用公开链接。请查看当前结果，或接管后选择。')
-      if(!navigation&&(!prior||prior.results[index]?.title!==link.title||prior.results[index]?.href!==link.href))
-        return pause(stale)
+      if(!link?.ref||!link.href)return pause('未找到第 '+result+' 条结果对应的可用公开链接。请查看当前结果，或接管后选择。')
+      if(!list||!matchesList(list,desk,page.url))return pause(stale)
       const destination=publicAddress(link.href)
       await review()
-      desk.note('核对第 '+task.result+' 条结果',link.title)
-      await desk.act({tool:'click',target:link.ref,value:''},lease.epoch,lease.signal,verify)
+      desk.note('核对第 '+result+' 条结果',link.title)
+      await desk.act({tool:'click',target:link.ref,value:'',resultSource:list.source},lease.epoch,lease.signal,review)
       // A popup can still be committing its document. Only observe during
       // this grace period. Never repeat the click or infer success from it.
       scene=undefined
@@ -248,52 +332,55 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
           if(!(e instanceof Error&&e.message==='暂时无法读取页面，请等待网页载入。'))throw e
           continue
         }
-        if(pageIssue(snapshot))return pause('已核对第 '+task.result+' 条搜索结果，目标页面暂时无法读取。'+pageIssue(snapshot))
+        if(pageIssue(snapshot))return pause('已核对第 '+result+' 条搜索结果，目标页面暂时无法读取。'+pageIssue(snapshot))
         const next=pageData(snapshot)
         if(!next||next.url===source)continue
         if(!matchesDestination(destination,next.url))return pause('链接跳转到了其他页面，已暂停。请确认浏览器中的目标地址。')
         page=next
         break
       }
-      if(!page)return pause('已尝试打开第 '+task.result+' 条结果，但没有核对到新的页面。请查看浏览器画面。')
+      if(!page)return pause('已尝试打开第 '+result+' 条结果，但没有核对到新的页面。请查看浏览器画面。')
       scene=desk.pageVersion
-      answer='已打开第 '+task.result+' 条「'+link.title+'」。'
+      list.selected=result
+      answer='已打开第 '+result+' 条「'+link.title+'」。'
       desk.note('已核对结果页面',page.title)
     }
     await review()
-    if(desk.pageExcerpt&&(!search||task.result)){
+    if(desk.pageExcerpt&&(!search||result)){
       page.text=plain(desk.pageExcerpt,1900)
       const reference=refs.find(ref=>ref.quote.startsWith(page!.url+'\n'))
       if(reference)reference.quote=page.url+'\n'+plain(page.text,260)
     }
-    if(!refs.some(ref=>ref.quote.startsWith(page.url+'\n'))&&(!search||task.result)){
+    if(!refs.some(ref=>ref.quote.startsWith(page.url+'\n'))&&(!search||result)){
       refs.push({id:'网页 '+(refs.length+1),title:page.title,quote:page.url+'\n'+plain(page.text,260)})
     }
-    const list=search&&!task.result
-    const text=list?desk.searchResults.map((r,i)=>(i+1)+'. '+r.title).join('\n'):page.text
+    const listing=search&&!result
+    scope=listing?'results':pageScope(desk,page.url)
+    const text=listing?visibleResults(desk).map((r,i)=>(i+1)+'. '+r.title).join('\n'):page.text
     const detail='标题　'+page.title+'\n当前可见内容\n'+text
     if(task.view==='title')answer='标题　'+page.title
-    else if(!list&&(!answer||task.view==='text'||task.scroll||task.result))
-      answer=(task.result?answer+'\n':'')+detail
+    else if(!listing&&(!answer||task.view==='text'||task.scroll||result))
+      answer=(result?answer+'\n':'')+detail
     if(task.summarize){
+      if(scope==='videoPage')return pause('已核对视频页，未读到可用的简介。请先让简介出现在画面内，再读取当前页面。没有播放或转写视频。')
       if(!summarize)return pause('已经读取页面，暂时无法生成摘要。')
       desk.note('整理当前可见内容','仅使用已核对的标题和可见文字。')
       const summary=await summarize({title:page.title,text},lease.signal).then(value=>value.trim(),()=>undefined)
       await review()
       if(!summary||sensitive(summary))return pause('已读取页面，暂时无法生成可核对的摘要。可查看下方网页依据，或稍后重新总结当前页。')
-      answer=(list?'根据当前可见的搜索标题整理':'根据「'+page.title+'」当前可见内容整理')+'\n'+summary.slice(0,2400).toWellFormed()
+      answer=(listing?'根据当前可见的搜索标题整理':scope==='video'?'根据当前可见的视频简介整理，未播放或转写视频':
+        '根据「'+page.title+'」当前可见内容整理')+'\n'+summary.slice(0,2400).toWellFormed()
     }
     if(task.file){
       if(desk.browserOnly)return pause('页面已读取。本机临时浏览器不支持新建文件，未保存。')
-      const output=(task.summarize||list||task.view==='title'?answer:detail)+'\n\n来源　'+page.url
+      const output=(task.summarize||listing||task.view==='title'?answer:detail)+'\n\n来源　'+page.url
       await review()
       const written=await desk.act({tool:'write_file',target:task.file,value:output},lease.epoch,lease.signal,verify)
       await review()
       answer+='\n\n'+written
     }
-    if(scene!==undefined)receipts.set(desk,{thread:thread.id,turn:thread.turn,epoch:lease.epoch,pageVersion:scene,
-      url:page.url,results:list?desk.searchResults.map(({title,href})=>({title,href})):[]})
-    if(!task.intent||task.view||task.summarize||task.file)desk.note('已核对网页内容',page.title)
+    remember(page.url)
+    desk.note('已核对网页内容',page.title,evidence('verified'))
     return {text:answer,refs,question:false}
   }catch(e){
     signal.throwIfAborted()
@@ -318,15 +405,15 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
           const page=pageData(visible)
           if(page){
             const body=plain(desk.pageExcerpt||page.text,1900)
-            receipts.set(desk,{thread:thread.id,turn:thread.turn,epoch:renewed.epoch,pageVersion,url:page.url,results:[]})
-            desk.note('已重新读取你交还的目标网页',page.title)
+            receipts.set(desk,{thread:thread.id,turn:thread.turn,epoch:renewed.epoch,pageVersion,url:page.url})
+            desk.note('已重新读取你交还的目标网页',page.title,{scope:pageScope(desk,page.url),state:'verified'})
             return {text:'已核对你交还的目标页面「'+page.title+'」。'+(task.view==='text'?'\n当前可见内容\n'+body:''),
               refs:[{id:'网页 1',title:page.title,quote:page.url+'\n'+plain(body,260)}],question:false}
           }
         }
       }
       return pause('你接管后已交还。'+(issue||(!visible?'当前页面暂时无法读取。':'已重新读取当前页面。'))+
-        '剩余步骤已暂停。请核对现场后再继续，已经发出的操作不会自动重复。')
+        '剩余步骤已暂停。请核对现场后再继续，已经发出的操作不会自动重复。','changed')
     }
     if((e as {statusCode?:number}).statusCode)throw e
     return pause('网页任务未完成。'+localMessage(e))

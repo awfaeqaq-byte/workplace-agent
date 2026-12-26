@@ -243,6 +243,11 @@ export class DeskBrowser{
   private readonly context:BrowserContext
   private readonly hooks:Hooks
   private page?:Page
+  // A local result click may keep the current document available for a
+  // subsequent turn. Unlike a tab index, this handle dies on every reload,
+  // including reloads of a background tab at exactly the same URL.
+  private documents=new WeakMap<Page,symbol>()
+  get documentKey(){return this.page&&this.documents.get(this.page)}
   private epoch=0
   // A fresh observation expires numbered handles, but does not itself
   // invalidate a previous turn's view. Reload, tab switch and input do.
@@ -307,8 +312,11 @@ export class DeskBrowser{
     }
     this.invalidate()
     this.page=page
+    this.documents.set(page,Symbol())
     page.on('framenavigated',frame=>{
-      if(page===this.page&&frame===page.mainFrame())this.invalidate()
+      if(frame!==page.mainFrame())return
+      this.documents.set(page,Symbol())
+      if(page===this.page)this.invalidate()
     })
     page.on('filechooser',()=>{
       // Interception suppresses the native picker. No local file path is supplied.
@@ -399,9 +407,10 @@ export class DeskBrowser{
     if(!this.page)await this.context.newPage()
     if(url&&url!=='about:blank')await this.navigate(url)
   }
-  private async navigate(url:string,signal?:AbortSignal){
+  private async navigate(url:string,signal?:AbortSignal,expected?:Page){
     const dest=checkWebAddress(await this.hooks.validateUrl(checkWebAddress(url)))
     signal?.throwIfAborted()
+    if(expected&&expected!==this.current())return expired()
     this.invalidate()
     const n=this.received
     let status=0
@@ -550,7 +559,7 @@ export class DeskBrowser{
     this.inspected={target,detail,epoch,box:entry?d?.box:undefined}
     return detail
   }
-  async act(a:WebAction,signal:AbortSignal):Promise<string>{
+  async act(a:WebAction&{resultSource?:symbol},signal:AbortSignal):Promise<string>{
     signal.throwIfAborted()
     if(this.inAction)throw Error('上一条网页操作尚未结束。')
     this.inAction=true
@@ -564,6 +573,15 @@ export class DeskBrowser{
       if(a.tool==='open'){
         await this.navigate(a.target,signal)
         result='已打开页面。'
+      }else if(a.tool==='back'&&a.resultSource){
+        const source=this.context.pages().find(tab=>this.documents.get(tab)===a.resultSource)
+        if(!source||source===p||source.isClosed())return expired()
+        this.invalidate()
+        this.page=source
+        await source.bringToFront()
+        signal.throwIfAborted()
+        if(this.documentKey!==a.resultSource)return expired()
+        result='已回到刚才的搜索结果标签页。'
       }else if(a.tool==='back'){
         this.invalidate()
         await p.goBack({timeout:12_000,waitUntil:'domcontentloaded',signal})
@@ -591,7 +609,22 @@ export class DeskBrowser{
         }else{
           if(!entry||!d)return expired()
           if(a.tool==='click'){
-            await entry.node.click(options)
+            if(a.resultSource){
+              if(!entry.result||a.resultSource!==this.documentKey||d.download)return expired()
+              if(this.context.pages().length>=8)throw Error('请先接管并关闭不用的标签页，已达到 8 个标签页上限。')
+              // Check normal click actionability without dispatching an
+              // event. Follow only this exact public anchor in a managed
+              // tab through the usual navigation and network policies.
+              await entry.node.click({...options,trial:true})
+              const checked=await this.inspect(a.target)
+              signal.throwIfAborted()
+              if(!sameCapturedTab(before,this.stamp())||checked.entry!==entry||
+                !d.href||d.href!==entry.result.href||checked.d?.href!==d.href)return expired()
+              const tab=await this.context.newPage()
+              signal.throwIfAborted()
+              if(p.isClosed()||this.documents.get(p)!==a.resultSource||tab!==this.current())return expired()
+              await this.navigate(d.href,signal,tab)
+            }else await entry.node.click(options)
             result='已点击 '+entry.label+'。'
           }else{
             if(!d.field||typeof a.value!=='string'||a.value.length>4000||!a.value.isWellFormed()||a.value.includes('\0'))

@@ -56,8 +56,16 @@
 .nx-modes button{font-size:13px;border-radius:9px;min-height:34px;padding:6px 11px;gap:6px;color:var(--nx-muted);justify-content:center;white-space:nowrap}
 .nx-modes button[aria-pressed=true]{background:var(--nx-pale);color:var(--nx-primary);font-weight:630}
 .nx-modes button:hover:not(:disabled):not([aria-pressed=true]){background:var(--nx-soft);color:var(--ink)}
+.nx-modes .nx-shortcuts-open{margin-left:auto;padding-inline:9px}
+.nx-modes .nx-shortcuts-open[aria-expanded=true]{background:var(--nx-soft);color:var(--nx-primary)}
+.nx-shortcuts{display:flex;flex-wrap:wrap;align-items:center;gap:7px;max-height:min(175px,29dvh);overflow:auto;margin:0 0 12px;padding:11px 0;border-block:1px solid var(--nx-line)}
+.nx-shortcuts button{color:var(--text);background:#f1f6f4;padding:8px 11px;min-height:36px;border-radius:8px;font-size:13px}
+.nx-shortcuts button svg{color:var(--nx-primary);flex:none}
+.nx-shortcuts button:hover:not(:disabled){background:var(--nx-pale);color:var(--nx-on)}
+.nx-shortcuts small{font-size:12px;margin-inline:4px;color:var(--nx-muted)}
+.nx-shortcuts button:focus-visible{outline-offset:-2px}
 .nx-box textarea{display:block;width:100%;min-height:34px;max-height:min(25dvh,184px);padding:2px 5px;font-size:16px;line-height:1.72;border:none;border-radius:0;resize:none;overflow-y:auto;outline:none;color:var(--ink)}
-.nx-box textarea::placeholder{color:#6b7c78}
+.nx-box textarea::placeholder{color:#5e706b}
 .nx-empty .nx-box textarea{min-height:78px}
 .nx-controls{justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:12px}
 .nx-chat-source,.nx-context,.nx-chat .nx-mode{position:relative;border-radius:9px;color:var(--text);font-size:13px;gap:7px;min-height:35px;white-space:nowrap;padding:6px 10px}
@@ -235,6 +243,11 @@
   .nx-shortcut{display:none}
 }
 @container(max-width:530px){
+  .nx-modes .nx-shortcuts-open span{display:none}
+  .nx-modes .nx-shortcuts-open{padding:6px;min-width:32px}
+  .nx-shortcuts{gap:6px}
+  .nx-shortcuts small{width:100%}
+  .nx-shortcuts button{font-size:12.5px;min-height:40px;padding-inline:9px}
   .nx-actions{gap:5px}
   .nx-toolbar{min-height:53px;padding:7px var(--nx-gutter)}
   .nx-toolbar .nx-engine{gap:7px}
@@ -280,6 +293,7 @@
   .nx-dock{padding-top:3px}
 }
 @container(max-width:374px){
+  .nx-modes .nx-shortcuts-open{padding:4px;min-width:30px}
   .nx-toolbar .nx-cloud~.nx-actions .nx-computer-toggle span{display:none}
   .nx-hello h1{font-size:19px}
   .nx-hello img{width:28px;height:28px}
@@ -295,6 +309,10 @@
   .nx-model-issue{gap:5px}
   .nx-model-issue a,.nx-model-issue button{gap:3px}
   .nx-alert span{flex-basis:100%}
+}
+@container(max-width:333px){
+  .nx-modes button:not(.nx-shortcuts-open)>svg{display:none}
+  .nx-modes button:not(.nx-shortcuts-open){padding-inline:7px}
 }
 @media(max-height:850px){
   .nx-toolbar{min-height:54px}

@@ -1,6 +1,8 @@
 import {memo,useEffect,useRef,useState,type ReactNode} from 'react'
-import {CircleAlert,ArrowUpRight,BookOpen,Check,CheckCheck,ChevronDown,Copy,Download,FileText,LoaderCircle,Mail,PenLine,Save,CornerDownLeft} from 'lucide-react'
+import {CircleAlert,ArrowUpRight,BookOpen,Check,CheckCheck,ChevronDown,Copy,Download,FileText,LoaderCircle,Mail,PenLine,Save,CornerDownLeft,Globe,ShieldAlert} from 'lucide-react'
 import {sources,type Turn,type Artifact,type Ref,type Step} from '../shared/chat.ts'
+import {webReview,webTask,type webChoices} from '../shared/web-intent.ts'
+import './chat-web-review.css'
 export type Live={text:string;steps:Step[];refs:Ref[];output:string;kind:Artifact;title:string;computer?:boolean}
 export const mark=(size:number)=><img className="nx-mark" src="/nexus.svg" alt="" width={size} height={size}/>
 function Notes({steps,refs,elapsed}:{steps:Step[];refs:Ref[];elapsed?:number}){
@@ -20,6 +22,33 @@ function Notes({steps,refs,elapsed}:{steps:Step[];refs:Ref[];elapsed?:number}){
       <div>{refs.map((r,i)=><section key={i}><strong><code>{r.id}</code>{r.title}</strong><p>{r.quote}</p></section>)}</div>
     </details>}
   </div>
+}
+
+type Choices=ReturnType<typeof webChoices>
+function WebReview({review,choices,reuse,disabled}:{
+  review:NonNullable<ReturnType<typeof webReview>>;choices?:Choices;reuse?:(prompt:string)=>void;disabled:boolean
+}){
+  const scope=review==='legacy'?undefined:review.scope
+  const state=review==='legacy'?'legacy':review.state
+  const paused=state!=='verified'&&state!=='choose'
+  const blocked=state==='verification'
+  const label=scope?{results:'搜索标题',page:'网页可见文字',video:'视频简介',videoPage:'视频页文字',unread:'未核对正文'}[scope]:'旧网页记录'
+  const primary=blocked?'网站验证，已暂停':label
+  const limits=blocked?(scope==='results'?'仅核对了搜索标题。':'未核对目标页正文。'):
+    scope==='video'?'仅依据可见简介，未播放或转写视频。':scope==='videoPage'?'未读到简介，也未分析视频内容。':''
+  const Icon=blocked?ShieldAlert:paused?CircleAlert:Globe
+  return <section className="nx-web-review" data-paused={paused||undefined} data-history={!choices||undefined}
+    aria-label={choices?'网页核对与后续操作':'当时核对的网页内容'}>
+    <div className="nx-web-status">
+      <strong><Icon size={15} aria-hidden="true"/>{primary}</strong>
+      {limits&&<span>{limits}</span>}
+      {choices?.hint&&<span>{choices.hint}</span>}
+    </div>
+    {choices&&choices.drafts.length>0&&reuse&&<div className="nx-web-drafts" role="group" aria-label="填入草稿，不会发送">
+      {choices.drafts.map(draft=><button type="button" key={draft} disabled={disabled} onClick={()=>reuse(draft)}>{draft}</button>)}
+      <small>仅填入草稿</small>
+    </div>}
+  </section>
 }
 
 function highlight(text:string,needle?:string){
@@ -79,10 +108,15 @@ const stamp=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:
 type Props={
   turn:Turn|Live;canSave:boolean;disabled:boolean;save:(t:Turn,content:string)=>void
   onEdit?:(key:string,value?:string)=>void;edited?:string;latest?:boolean;needle?:string
-  reuse?:(prompt:string)=>void
+  reuse?:(prompt:string)=>void;choices?:Choices
 }
-export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,edited,latest,needle,reuse}:Props){
+export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,edited,latest,needle,reuse,choices}:Props){
   const done='key' in turn?turn:undefined
+  const review=done&&webReview(done)
+  const plan=done?.workspace&&webTask(done.text)
+  // An old number or relative command must never become a fresh selection.
+  const canReuse=!review&&!plan||plan&&plan.intent&&!plan.result&&!plan.file&&
+    review&&review!=='legacy'&&review.state!=='verification'&&!!choices?.drafts.length
   const computer='key' in turn?!!turn.workspace:turn.computer
   const [editing,setEditing]=useState(false)
   const original=done?.saved?.content??turn.output
@@ -93,7 +127,7 @@ export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,
   const at=done?Date.parse(done.created):NaN
   return <article className="nx-turn" data-current-hit={needle?true:undefined}>
     <div className="nx-question">
-      {done&&reuse&&<button type="button" onClick={()=>reuse(turn.text)} disabled={disabled} className="nx-reuse" title="将这条提问填入输入框" aria-label="重新编辑这条提问"><CornerDownLeft size={15}/></button>}
+      {done&&reuse&&canReuse&&<button type="button" onClick={()=>reuse(turn.text)} disabled={disabled} className="nx-reuse" title="将这条提问填入输入框" aria-label="重新编辑这条提问"><CornerDownLeft size={15}/></button>}
       <div className="nx-human">{highlight(turn.text,needle)}</div>
     </div>
     <div className="nx-bot">
@@ -113,6 +147,7 @@ export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,
           {editing&&done&&!done.saved?<textarea className="nx-edit" autoFocus value={text} maxLength={4000}
             aria-label="编辑文稿" rows={Math.min(17,Math.max(6,text.split('\n').length+2))}
             disabled={disabled} onChange={e=>onEdit?.(done.key,e.target.value)}/>:<Prose text={text} writing={!done} needle={needle}/>}
+          {review&&<WebReview review={review} choices={choices} disabled={disabled} reuse={reuse}/>}
           {done&&<div className="nx-bottom">
             {editing&&!done.saved?<div className="nx-tools">
               <button disabled={disabled} onClick={()=>{setEditing(false);onEdit?.(done.key)}}>还原</button>

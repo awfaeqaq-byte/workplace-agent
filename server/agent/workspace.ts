@@ -46,6 +46,7 @@ export class Workspace {
   private human?:string
   private epoch=1
   private serial=0
+  private webStep?:{marker:string;epoch:number;pageVersion:number}
   private loading=true
   private error=''
   private status=localBrowserMode?'启动本机工作区':'启动 Linux 工作区'
@@ -104,6 +105,7 @@ export class Workspace {
   get documents(){return this.files.slice()}
   get visible(){return this.lastView}
   get pageVersion(){return this.browser?.pageVersion}
+  get documentKey(){return this.browser?.documentKey}
   get pageExcerpt(){return this.browser?.pageExcerpt}
   get searchResults(){return this.browser?.searchResults??[]}
   get idle(){return Date.now()-this.lastActivity}
@@ -199,12 +201,17 @@ export class Workspace {
   private permit(){
     if(this.closed||this.error||this.loading)fail(409,this.error||'工作区尚未就绪。')
   }
-  private record(title:string,detail=''){
+  private record(title:string,detail='',web?:Step['web']){
     if(this.closed)return
     const step={id:++this.serial,title,detail,at:Date.now()}
     this.steps=[...this.steps.slice(-65),step]
     this.status=title
-    if(!this.job?.signal.aborted)this.job?.emit({title,detail})
+    // Correlate a rendered turn with this exact live view, including a reload
+    // at the same URL. Do not expose browser handles or reuse process counters.
+    const epoch=this.epoch,pageVersion=this.pageVersion
+    this.webStep=web&&pageVersion!==undefined?{marker:randomUUID(),epoch,pageVersion}:undefined
+    if(!this.job?.signal.aborted)this.job?.emit(web?
+      {title,detail,web:{...web,epoch,marker:this.webStep?.marker}}:{title,detail})
     this.touch()
   }
   private cut(){
@@ -385,6 +392,7 @@ export class Workspace {
   snapshot(client:string):ComputerState{
     const state=this.closed?'closed':this.error?'error':this.loading?'starting':this.human?'paused':this.job?'working':'idle'
     return {...this.lastView,id:this.id,epoch:this.epoch,state,owner:this.human?'human':'agent',
+      webStep:state==='idle'&&this.webStep?.epoch===this.epoch&&this.webStep.pageVersion===this.pageVersion?this.webStep.marker:undefined,
       mine:this.human===client,running:!!this.job,status:this.error||this.status,steps:this.steps,files:this.files,
       persistent:this.persistent,fileOnly:this.fileOnly,terminal:this.terminal,
       form:!this.closed&&!this.fileOnly?this.forms?.view(client):undefined,
@@ -459,7 +467,7 @@ export class Workspace {
   thinking(){
     if(!this.human)this.status='管家正在规划下一步'
   }
-  note(title:string,detail=''){this.record(title,detail)}
+  note(title:string,detail='',web?:Step['web']){this.record(title,detail,web)}
   expiredReport(client:string,id:string){
     if(!this.forms||this.forms.view(client).preview?.id!==id)return
     this.forms.reset()
@@ -533,7 +541,7 @@ export class Workspace {
       }
     }).catch(()=>{})
   }
-  async act(a:Action,epoch:number,signal:AbortSignal,verify:()=>Promise<void>,complete=false,form?:FormHost){
+  async act(a:Action&{resultSource?:symbol},epoch:number,signal:AbortSignal,verify:()=>Promise<void>,complete=false,form?:FormHost){
     const check=()=>{
       signal.throwIfAborted()
       this.job?.signal.throwIfAborted()

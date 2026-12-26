@@ -44,6 +44,8 @@ export type LiveTool = {
   rules:string[]; checks:string[]; fields:string[]
 }
 export type LiveRun = {
+  // Persist the outcome before a later acknowledgement clears attention.
+  receipt?:'initial'|'notice'|'quiet'
   bid?:BidReport
   cycleChanges?:AlertCycle[]
   policy?:PolicyReport

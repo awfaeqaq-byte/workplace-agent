@@ -1,14 +1,15 @@
-import {useLayoutEffect,useRef,type RefObject} from 'react'
+import {useLayoutEffect,useRef,useState,type RefObject} from 'react'
 import {
   ArrowRight,ArrowUp,ArrowUpRight,ChartNoAxesCombined,ChevronDown,Clock3,
   Database,FileCheck2,Globe2,ListChecks,Mail,MessagesSquare,Monitor,Radar,
-  RefreshCw,Search,Square,Terminal,TrendingUp,Workflow,Wrench,X,
+  RefreshCw,Search,Square,Terminal,TrendingUp,Workflow,Wrench,X,FileAudio,Video,Plus,
 } from 'lucide-react'
 import {sources,type Engine,type Source,type Turn} from '../shared/chat.ts'
 import {localSearchSite,type WebTask} from '../shared/web-intent.ts'
 import {draftIssue,limits,watchInput,type ChatMode} from './chat-draft.ts'
 import {watchDraft} from './watch-intent.ts'
 import {chatMeeting} from './meeting-intent.ts'
+import {simpleReviewAddress} from './workbench-intent.ts'
 
 const suggestions=[
   {icon:Mail,title:'跟进老客户',label:'查历史询价，起草回访邮件',prompt:'查一下远川设备二号线的历史询价，帮我写一封简短的回访邮件。'},
@@ -29,6 +30,15 @@ const execution=[
   {icon:ChartNoAxesCombined,title:'汇总停机时长',label:'按产线统计停机分钟',prompt:'按产线汇总停机分钟'},
   {icon:Workflow,title:'试算加权合格率',label:'合并各批次的产量和合格数',prompt:'根据各批次的实际产量计算整体合格率'},
   {icon:ListChecks,title:'核对交付承诺',label:'区分已确认和待核实的事项',prompt:'哪些事项已经确认，哪些还要核实？'},
+]
+const quickWork=[
+  {icon:Globe2,title:'打开公开网页',label:'核对哔哩哔哩官网',prompt:'开网页搜bilibili'},
+  {icon:FileAudio,title:'从录音整理纪要',label:'转写并核对会后事项',prompt:'帮我把录音转成会议纪要'},
+  {icon:Radar,title:'跟进设备报价',label:'定期检查报价变化',prompt:'每天跟进机械臂最新报价，价格变化时提醒我。'},
+]
+const meetingShortcuts=[
+  {icon:Video,title:'参加会议',prompt:'请参加会议'},
+  {icon:ListChecks,title:'整理会议文字',prompt:'整理会议纪要'},
 ]
 const tasks=[
   {icon:Globe2,title:'打开网页并保存',label:'将网页标题和正文保存为文件',prompt:'打开 https://example.com，读取网页标题和正文，保存为 example.txt'},
@@ -56,7 +66,7 @@ type Props={
   update:(text:string)=>void;setSource:(source:Source)=>void;setMode:(mode:ChatMode)=>void
   setMinutes:(minutes:number)=>void;toggleComputer:(on:boolean)=>void
   retry:()=>void;retrying:boolean;stop:()=>void;submit:(mode:ChatMode,goal:string)=>void
-  fill:(s:string)=>void
+  fill:(s:string)=>void;reviewWeb:()=>void
 }
 const placeholder=(mode:ChatMode,empty:boolean,computer:boolean,browserOnly:boolean)=>{
   if(computer)return browserOnly?'输入公开网址，或告诉我你想查什么…':'告诉我想访问的网页、要查的内容或要处理的文件…'
@@ -68,7 +78,10 @@ const placeholder=(mode:ChatMode,empty:boolean,computer:boolean,browserOnly:bool
 function webPreview(task:WebTask,last?:Turn){
   const {intent,result,view,scroll,summarize,file}=task
   const steps:string[]=[]
-  if(task.refine){
+  if(task.chooseAnother)steps.push('先确认要换哪一条，不自动打开')
+  else if(task.returnResults)steps.push('回到刚才的搜索列表，不重新搜索')
+  else if(task.nextResult)steps.push('核对刚才的列表，打开上次所选结果的下一条')
+  else if(task.refine){
     const site=localSearchSite(last?.refs.at(-1)?.quote.split('\n')[0]??'')
     steps.push(site?'在'+site+'继续搜索「'+task.refine+'」':'先核对上次访问的站点，再站内搜索「'+task.refine+'」')
   }else if(intent?.kind==='search')steps.push('通过百度搜索「'+intent.target+'」')
@@ -78,7 +91,8 @@ function webPreview(task:WebTask,last?:Turn){
     else if(url.origin==='https://search.bilibili.com'&&url.pathname==='/all'&&url.searchParams.get('keyword'))
       steps.push('在 B 站搜索「'+url.searchParams.get('keyword')+'」')
     else steps.push('打开 '+url.hostname)
-  }else if(!result&&!scroll)steps.push('核对当前页')
+  }else if(result)steps.push('核对上次的搜索列表')
+  else if(!scroll)steps.push('核对当前页')
   if(result)steps.push('打开第 '+result+' 条结果')
   if(scroll)steps.push('向'+(scroll==='down'?'下':'上')+'滚动一屏')
   if(view)steps.push(view==='title'?'读取标题':view==='results'?'列出可见结果':'读取可见内容')
@@ -107,9 +121,11 @@ function resize(el:HTMLTextAreaElement){
 
 export function ChatComposer({
   text,source,mode,minutes,team,empty,computer,web,browserOnly,disabled,sending,engine,last,blocked,input,
-  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,
+  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewWeb,
 }:Props){
   const composing=useRef(false)
+  const [shortcuts,showShortcuts]=useState(false)
+  const shortcutButton=useRef<HTMLButtonElement>(null)
   const q=text.trim()
   const chatting=mode==='chat'
   const meeting=chatting?chatMeeting(q,source,computer):null
@@ -120,16 +136,23 @@ export function ChatComposer({
   // A previous model error must not block independent browser navigation.
   // Missing also covers an unpaired browser, which cannot send any action.
   const localWeb=!!web&&!web.summarize
+  const review=chatting&&!computer&&!disabled&&!meeting&&!issue&&source==='auto'&&!blocked&&
+    (missing||!codex)&&simpleReviewAddress(q)
   const cannotSubmit=disabled||!q||!!issue||!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
   const watch=chatting&&!meeting&&!issue&&!computer&&!disabled?watchDraft(text||last?.text||''):undefined
   const nextStep=watch||chatting&&!issue&&!computer&&!disabled&&source!=='general'&&mayNeedComputer(text)
   const canTransfer=chatting&&!issue&&!meeting&&!computer&&!disabled&&q.length>=2&&q.length<=limits.studio&&!nextStep
-  const examples=computer?(browserOnly?browserTasks:tasks):mode==='watch'?monitoring:mode==='studio'?execution:team?personal:suggestions
+  const auto=chatting&&!computer&&source==='auto'
+  const localChoices=auto&&(missing||engine.state==='error')
+  const examples=computer?(browserOnly?browserTasks:tasks):mode==='watch'?monitoring:mode==='studio'?execution:
+    localChoices?quickWork:team?personal:suggestions
   const cadence=mode==='watch'?(minutes??watchInput(text)?.minutes??1440):undefined
-  const needsModel=chatting&&!meeting&&(missing||engine.state==='error'&&!localWeb)
+  const needsModel=chatting&&!meeting&&!review&&!watch&&(missing||engine.state==='error'&&!localWeb)
   const description=[issue&&'nx-input-issue',needsModel&&'nx-model-issue',codex&&'nx-codex-scope'].filter(Boolean).join(' ')
-  const hint=missing&&chatting&&!computer?'对话模型未配置，可先选择「持续跟进」或「执行任务」。':
+  const hint=localChoices?'可以先核阅网页、整理会议或设置长期跟进。':
     placeholder(mode,empty,computer,browserOnly)
+
+  useLayoutEffect(()=>{if(!auto||disabled)showShortcuts(false)},[auto,disabled])
 
   useLayoutEffect(()=>{if(input.current)resize(input.current)},[input,text,empty,computer,mode,hint])
   useLayoutEffect(()=>{
@@ -147,7 +170,11 @@ export function ChatComposer({
   return <>
     <div className="nx-editor">
       {needsModel&&<ModelIssue engine={engine} retry={retry} retrying={retrying}/>}
-      {meeting&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
+      {review?<div className="nx-switch-tip nx-web-intent" role="status">
+        <Globe2 size={16} aria-hidden="true"/>
+        <span>可在本机核阅 {new URL(review).hostname}，核对网址后再打开。</span>
+        <button type="button" onClick={reviewWeb}>转到网页核阅<ArrowUpRight size={15}/></button>
+      </div>:meeting&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
         <ListChecks size={16}/><span>{meeting.preferred==='file'?'前往会议管家，本机转写录音':meeting.mode==='listen'?'前往会议管家，确认入会与声音授权':'前往会议管家，在本机提炼纪要'} · 不发送给模型</span>
         {!meeting.url&&!computer&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
       </div>:web&&!disabled&&!blocked?<div className="nx-switch-tip nx-web-intent" role="status">
@@ -162,18 +189,34 @@ export function ChatComposer({
           <><span>普通对话不会操作电脑。</span>
             <button type="button" onClick={()=>toggleComputer(true)}>切换到电脑模式<ArrowUpRight size={15}/></button></>}
       </div>}
-      <form className="nx-box" onSubmit={e=>{
+      <form className="nx-box" onKeyDown={e=>{
+        if(shortcuts&&e.key==='Escape'&&!e.nativeEvent.isComposing){
+          e.preventDefault();e.stopPropagation();showShortcuts(false);shortcutButton.current?.focus()
+        }
+      }} onSubmit={e=>{
         e.preventDefault()
         if(!cannotSubmit&&!composing.current)submit(mode,q)
       }}>
         {!computer&&<div className="nx-modes" role="group" aria-label="选择工作方式">
           {modes.map(({id,name,icon:Icon})=>
             <button key={id} type="button" disabled={disabled} aria-pressed={id===mode} onClick={()=>setMode(id)}><Icon size={15}/>{name}</button>)}
+          {auto&&<button type="button" ref={shortcutButton} className="nx-shortcuts-open" aria-label="快捷操作"
+            disabled={disabled} aria-expanded={shortcuts} aria-controls={shortcuts?'nx-shortcuts':undefined}
+            onClick={()=>showShortcuts(v=>!v)} title="快捷操作">
+            {shortcuts?<X size={16}/>:<Plus size={17}/>}<span>快捷操作</span>
+          </button>}
+        </div>}
+        {auto&&shortcuts&&<div className="nx-shortcuts" id="nx-shortcuts" role="group" aria-label="选择要填入的指令">
+          {[...quickWork,...meetingShortcuts].map(({title,prompt,icon:Icon})=>
+            <button key={title} type="button" disabled={disabled} onClick={()=>{showShortcuts(false);fill(prompt)}}>
+              <Icon size={15}/>{title}
+            </button>)}
+          <small>先填入指令，等你确认。</small>
         </div>}
         <textarea aria-label={chatting?'给管家发消息':mode==='watch'?'填写跟进目标':'填写执行任务'}
           aria-invalid={!!issue} aria-describedby={description||undefined}
           placeholder={hint} ref={input} rows={1} readOnly={disabled&&!sending}
-          value={text} onChange={e=>update(e.target.value)}
+          value={text} onChange={e=>{showShortcuts(false);update(e.target.value)}}
           onCompositionStart={()=>{composing.current=true}} onCompositionEnd={()=>{composing.current=false}}
           onKeyDown={e=>{
             if(e.key!=='Enter'||e.nativeEvent.isComposing||composing.current||e.nativeEvent.keyCode===229)return
@@ -214,7 +257,7 @@ export function ChatComposer({
         <span>不会带入对话记录。</span>
       </p>}
     </div>
-    {empty&&<div className="nx-examples" aria-label="任务示例">
+    {empty&&!shortcuts&&<div className="nx-examples" aria-label="任务示例">
       {examples.map(({icon:Icon,prompt,label,title})=>
         <button key={title} type="button" disabled={disabled} onClick={()=>fill(prompt)} title="填入输入框，可编辑后再提交">
           <span className="nx-example-icon"><Icon size={18}/></span>

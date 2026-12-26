@@ -10,6 +10,7 @@ import {searchEngine} from '../server/agent/start-page.ts'
 import {publicAddress} from '../server/agent/network.ts'
 import type {Workspace} from '../server/agent/workspace.ts'
 import type {Action,WebAction} from '../shared/workspace.ts'
+import type {Step} from '../shared/chat.ts'
 
 test('连续网页 · 整条中文指令匹配，限定步骤且保留站点与原词',()=>{
   const site=webIntent('在 B 站搜 机械臂')!
@@ -46,10 +47,14 @@ test('连续网页 · 不从转述、否定、机密、残缺意图或不支持�
 })
 
 let browser:Browser
-before(async()=>{browser=await chromium.launch({headless:true}).catch(()=>chromium.launch({channel:'chrome',headless:true}))})
+before(async()=>{
+  const options={headless:true,args:['--disable-background-networking','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND',
+    '--proxy-server=http://127.0.0.1:0','--proxy-bypass-list=<-loopback>']}
+  browser=await chromium.launch(options).catch(()=>chromium.launch({...options,channel:'chrome'}))
+})
 after(async()=>{await browser?.close()})
 
-async function setup(t:TestContext,delay=0,includeForms=false){
+async function setup(t:TestContext,delay=0,includeForms=false,sameTab=false){
   const context=await browser.newContext({viewport:{width:1120,height:720},offline:true,javaScriptEnabled:false,serviceWorkers:'block'})
   t.after(()=>context.close())
   const requests:string[]=[]
@@ -58,8 +63,9 @@ async function setup(t:TestContext,delay=0,includeForms=false){
     const u=new URL(route.request().url())
     requests.push(u.href)
     const titles=['机械臂维护手册','三维仿真','行业观察']
-    const cards=titles.map((title,i)=>'<div class="result"><h3 class="bili-video-card__info--tit"><a target="_blank" href="https://example.org/p'+i+'"><span>'+title+'</span></a></h3></div>').join('')
+    const cards=titles.map((title,i)=>'<div class="result"><h3 class="bili-video-card__info--tit"><a '+(sameTab?'':'target="_blank" ')+'href="https://example.org/p'+i+'"><span>'+title+'</span></a></h3></div>').join('')
     const search=u.origin+u.pathname===searchEngine.url||u.hostname==='search.bilibili.com'
+    if(u.href==='https://www.bilibili.com/')return route.fulfill({contentType:'text/html;charset=utf-8',body:'<title>哔哩哔哩</title><p>公开首页</p>'})
     if(!search&&u.hostname!=='example.org')return route.abort()
     const html=search?'<title>机械臂 - 检索</title><a href="https://example.org/wrong">导航菜单</a><div id="content_left">'+cards+'</div>':
       gate?'<title>安全验证</title><p>请完成以下验证</p>':
@@ -76,10 +82,11 @@ async function setup(t:TestContext,delay=0,includeForms=false){
   }
   const driver=new DeskBrowser(context,{validateUrl:async url=>publicAddress(url),status:()=>{},download:async()=>{throw Error('不允许下载')}})
   await driver.init('about:blank')
-  const calls:Action[]=[],notes:string[]=[],stop=new AbortController()
+  const calls:Action[]=[],notes:string[]=[],steps:Step[]=[],stop=new AbortController()
   let version=1,lease=new AbortController()
   const desk={
     get version(){return version},
+    get documentKey(){return driver.documentKey},
     get pageVersion(){return driver.pageVersion},
     get pageExcerpt(){return driver.pageExcerpt},
     get searchResults(){return driver.searchResults},
@@ -92,7 +99,7 @@ async function setup(t:TestContext,delay=0,includeForms=false){
       return driver.act(a.tool==='search'?{tool:'open',target:searchEngine.url+'?'+searchEngine.param+'='+encodeURIComponent(a.target),value:''}:a as WebAction,signal)
     },
     inspect:async()=>driver.observe(),
-    note:(s:string)=>notes.push(s),
+    note:(title:string,detail='',web?:Step['web'])=>{notes.push(title);steps.push({title,detail,web})},
   } as unknown as Workspace
   let previous:string|undefined
   let counter=0
@@ -105,8 +112,82 @@ async function setup(t:TestContext,delay=0,includeForms=false){
     return answer
   }
   const handoff=()=>{version++;lease.abort();lease=new AbortController()}
-  return {run,context,driver,requests,calls,notes,stop,handoff,showGate:()=>{gate=true}}
+  return {run,context,driver,desk,requests,calls,notes,steps,stop,handoff,showGate:()=>{gate=true}}
 }
+test('网页回执 · 只保留实际核对的范围和有公开链接的序号，换页后先复核',async t=>{
+  const {run,steps,handoff,calls}=await setup(t)
+  const current=()=>steps.at(-1)?.web
+  await run('在 B 站搜机械臂')
+  assert.equal(current()?.scope,'results')
+  assert.equal(current()?.state,'verified')
+  assert.deepEqual(current()?.available,[1,2,3])
+  assert.doesNotMatch(JSON.stringify(current()),/https:|机械臂|bilibili|维护手册/)
+  await run('换一个')
+  assert.equal(current()?.state,'choose')
+  assert.deepEqual(current()?.available,[1,2,3])
+  await run('打开第一条')
+  assert.equal(current()?.scope,'page')
+  assert.equal(current()?.canReturn,true)
+  assert.equal(current()?.selected,1)
+  assert.equal(current()?.available,undefined)
+  await run('换一个')
+  assert.equal(current()?.state,'choose')
+  assert.equal(current()?.canReturn,true)
+  handoff()
+  await run('看下一条')
+  assert.equal(current()?.state,'changed')
+  assert.equal(current()?.available,undefined)
+  assert.equal(current()?.canReturn,undefined)
+  assert.equal(calls.filter(c=>c.tool==='click').length,1)
+  await run('重新读取当前页面')
+  handoff()
+  let summarized=false
+  const stopped=await run('总结网页内容','thread',async()=>{summarized=true;return '不应生成摘要'})
+  assert.ok(stopped.question)
+  assert.equal(current()?.state,'changed')
+  assert.equal(summarized,false)
+})
+test('网页回执 · 直接打开搜索网址时也要核对真实标题，空列表不能送去总结',async t=>{
+  const {run,steps,context}=await setup(t)
+  const url=searchEngine.url+'?'+searchEngine.param+'=arm'
+  const direct=await run('打开 '+url)
+  assert.equal(direct.question,false,direct.text)
+  assert.match(direct.text,/1\. 机械臂维护手册/)
+  assert.deepEqual(steps.map(s=>s.title),['已核对网页内容'])
+  await context.route(url,route=>route.fulfill({contentType:'text/html;charset=utf-8',body:'<title>arm 检索</title><nav>菜单</nav>'}))
+  let sent=false
+  const result=await run('打开 '+url+'，然后总结','thread',async()=>{sent=true;return '不应生成摘要'})
+  assert.equal(result.question,true)
+  assert.match(result.text,/没有可核对的结果标题/)
+  assert.deepEqual(steps.slice(1).map(s=>s.title),['需要核对网页'])
+  assert.equal(steps.at(-1)?.web?.scope,'unread')
+  assert.equal(sent,false)
+})
+test('网页回执 · 视频页存在并不代表读到了简介',async t=>{
+  const {run,steps,context}=await setup(t)
+  await context.route('https://www.bilibili.com/video/**',route=>{
+    const desc=route.request().url().includes('with-desc')?'<div id="v_desc">这段视频简介介绍了机械臂轴承检测和日常维护的详细操作。</div>':''
+    return route.fulfill({contentType:'text/html;charset=utf-8',body:'<title>维护演示</title><nav>无关推荐链接</nav>'+desc})
+  })
+  const plain=await run('打开 https://www.bilibili.com/video/empty')
+  assert.equal(plain.question,false,plain.text)
+  assert.equal(steps.at(-1)?.web?.scope,'videoPage')
+  let sent=false
+  const stopped=await run('总结当前页面','thread',async()=>{sent=true;return '伪摘要'})
+  assert.ok(stopped.question)
+  assert.match(stopped.text,/未读到可用的简介/)
+  assert.equal(sent,false)
+  const detail=await run('打开 https://www.bilibili.com/video/with-desc，读取正文')
+  assert.match(detail.text,/日常维护/)
+  assert.doesNotMatch(detail.text,/无关推荐/)
+  assert.equal(steps.at(-1)?.web?.scope,'video')
+  const summary=await run('总结当前页面','thread',async({text})=>{
+    assert.match(text,/日常维护/)
+    assert.doesNotMatch(text,/无关推荐/)
+    return '核对轴承。'
+  })
+  assert.match(summary.text,/视频简介.*未播放或转写/)
+})
 test('连续网页 · 带工单的工作区也能打开新标签，已授权表单之外的链接仍经公开网络校验',async t=>{
   const {run,calls,requests}=await setup(t,0,true)
   const next=await run('在 B 站搜机械臂，打开第一条并读取正文')
@@ -183,11 +264,14 @@ test('连续网页 · 交接后仅核对当前页面，阻止重复步骤和额�
   assert.deepEqual(calls.map(a=>a.tool),['open'])
 })
 test('连续网页 · 验证页停下，只报告已核对的搜索结果，不触发摘要或保存',async t=>{
-  const {run,calls,showGate}=await setup(t)
+  const {run,calls,showGate,steps}=await setup(t)
   showGate()
   const answer=await run('在 B 站搜机械臂，打开第一个，概括并保存为 备注.txt')
   assert.ok(answer.question)
   assert.match(answer.text,/验证/)
+  assert.equal(steps.at(-1)?.web?.state,'verification')
+  assert.equal(steps.at(-1)?.web?.scope,'results')
+  assert.equal(steps.at(-1)?.web?.available,undefined)
   assert.deepEqual(calls.map(a=>a.tool),['open','click'])
 })
 
@@ -213,12 +297,15 @@ test('连续网页 · 站内追搜仅从上一轮已核对的站点发起，不�
   assert.equal(calls.length,4)
 })
 test('连续网页 · 站点拦截、无链接与摘要失败均保留前一步证据',async t=>{
-  const {run,context,calls}=await setup(t)
+  const {run,context,calls,steps}=await setup(t)
   assert.equal((await run('在 B 站搜机械臂')).question,false)
   const missing=await run('打开第三条并总结','thread',async()=>{throw Error('模型本次未返回摘要。')})
   assert.ok(missing.question)
   assert.match(missing.text,/模型|摘要/)
   assert.ok(missing.refs.some(r=>r.title==='文章 /p2'))
+  assert.equal(steps.at(-1)?.web?.state,'incomplete')
+  assert.equal(steps.at(-1)?.web?.scope,'page')
+  assert.equal(steps.at(-1)?.web?.canReturn,undefined)
   assert.equal((await run('在 B 站搜机械臂')).question,false)
   await context.pages().at(-1)!.locator('h3 a').first().evaluate(a=>a.removeAttribute('href'))
   const unavailable=await run('点开第一条')
@@ -256,4 +343,96 @@ test('连续网页 · 交还时本人已打开指定网址，直接读取现场�
   assert.match(answer.text,/轴承/)
   assert.deepEqual(calls.map(c=>c.tool),['open'])
   assert.match((await run('读取标题')).text,/文章 \/p1/)
+})
+
+for(const sameTab of [false,true])test('连续网页 · 口语追搜、返回、换一条和摘要，保持原列表且不重复查询 '+(sameTab?'普通链接':'弹窗链接'),async t=>{
+  const {run,context,calls,requests}=await setup(t,0,false,sameTab)
+  const home=await run('打开浏览器搜bilibili')
+  assert.equal(home.question,false,home.text)
+  const search=await run('在里面搜机械臂')
+  assert.match(search.text,/2. 三维仿真/)
+  const second=await run('帮我再看看第二条')
+  assert.equal(second.question,false,second.text)
+  assert.match(second.text,/文章 \/p1/)
+  assert.equal(context.pages().length,2)
+  const repeated=await run('再看一下第二条')
+  assert.match(repeated.text,/文章 \/p1/)
+  const answer=await run('读完以后总结这个页面','thread',async({title,text})=>{
+    assert.match(title,/文章 \/p1/)
+    assert.match(text,/轴承/)
+    assert.doesNotMatch(text,/三维仿真|导航栏|example\.org|搜索结果/)
+    return '检查轴承。'
+  })
+  assert.equal(answer.question,false,answer.text)
+  const returned=await run('返回')
+  assert.match(returned.text,/搜索列表/)
+  assert.match(returned.text,/3. 行业观察/)
+  const clarify=await run('换一个')
+  assert.equal(clarify.question,true)
+  assert.match(clarify.text,/第 3 条/)
+  assert.equal(calls.filter(a=>a.tool==='click').length,1)
+  const third=await run('看下一条')
+  assert.equal(third.question,false,third.text)
+  assert.match(third.text,/文章 \/p2/)
+  assert.match((await run('换下一个视频')).text,/最后一条/)
+  assert.match((await run('帮我再看看第一条')).text,/文章 \/p0/)
+  assert.equal(calls.filter(a=>a.tool==='click').length,3)
+  assert.equal(requests.filter(url=>url.includes('search.bilibili.com')).length,1)
+  assert.deepEqual(requests.filter(url=>url.includes('example.org')),['https://example.org/p1','https://example.org/p2','https://example.org/p0'])
+})
+
+test('连续网页 · 没有授权、来源或连续收据时不浏览历史、不外发检索和摘要',async t=>{
+  const {run,desk,calls,requests}=await setup(t)
+  for(const line of ['在里面搜机械臂','返回','换一个','看下一条','帮我再看看第二条']){
+    const answer=await run(line)
+    assert.ok(answer.question,line)
+  }
+  let callsToSummary=0
+  for(const line of ['打开浏览器搜bilibili','在里面搜机械臂','帮我再看看第二条','读完以后总结这个页面','返回','换一个']){
+    const denied=Object.assign(Error('没有访问权限'),{statusCode:403})
+    await assert.rejects(browseLocal(desk,webTask(line)!,new AbortController().signal,
+      async()=>{throw denied},{id:'forbidden',turn:'no-access'},async()=>{callsToSummary++;return '不应调用'}),{statusCode:403})
+  }
+  assert.equal(callsToSummary,0)
+  assert.equal(calls.length,0)
+  assert.equal(requests.length,0)
+  await run('打开 https://example.org/p0')
+  assert.ok((await run('返回')).question)
+  assert.deepEqual(calls.map(x=>x.tool),['open'])
+})
+for(const change of ['reload','closed','reordered','hidden-url','handoff','thread']){
+  test('连续网页 · 结果页关联失效时终止，不能沿用旧列表打开下一条 '+change,async t=>{
+    const {run,context,calls,requests,handoff,notes}=await setup(t)
+    assert.equal((await run('在 B 站搜机械臂，打开第一条')).question,false)
+    const [source]=context.pages()
+    if(change==='reload')await source.reload()
+    if(change==='closed')await source.close()
+    if(change==='reordered')await source.locator('h3 a').last().evaluate(a=>{a.textContent='已经替换了标题'})
+    if(change==='hidden-url')await source.locator('h3 a').first().evaluate(a=>a.setAttribute('href','https://meeting.tencent.com/dm/demo?pwd=NeverShare'))
+    if(change==='handoff')handoff()
+    let summarized=false
+    const seen=requests.length
+    const answer=await run('看下一条并总结，保存为 摘要.txt',change==='thread'?'other':'thread',async()=>{summarized=true;return '不可发送'})
+    assert.equal(answer.question,true,answer.text)
+    assert.doesNotMatch(JSON.stringify({answer,notes}),/NeverShare|meeting\.tencent|不可发送/)
+    assert.equal(summarized,false)
+    assert.equal(calls.filter(x=>x.tool==='click').length,1)
+    assert.equal(calls.filter(x=>x.tool==='write_file').length,0)
+    assert.equal(requests.length,seen)
+  })
+}
+test('连续网页 · 返回列表时交由本人控制，交还后不重放下一次点击',async t=>{
+  const {run,desk,calls,requests,handoff}=await setup(t)
+  await run('在 B 站搜机械臂，打开第一条')
+  const act=desk.act.bind(desk)
+  t.mock.method(desk,'act',async(...args:Parameters<Workspace['act']>)=>{
+    const value=await act(...args)
+    if(args[0].tool==='back')handoff()
+    return value
+  })
+  const answer=await run('看下一条')
+  assert.equal(answer.question,true)
+  assert.match(answer.text,/接管|交还/)
+  assert.deepEqual(calls.map(x=>x.tool),['open','click','back'])
+  assert.equal(requests.length,2)
 })

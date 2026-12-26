@@ -2,7 +2,8 @@ import {useCallback,useEffect,useRef,useState} from 'react'
 import {ArrowRight,ChevronRight,Clock3,FileCode2,FolderOpen,History,Layers3,Library,Plus,RefreshCw,Trash2} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import type {Intent,Skill,StudioCommand,StudioState} from '../shared/kernel.ts'
-import {draft,examples,ongoing,studioApi} from './studio-client.ts'
+import {draft,examples,ongoing,studioApi,studioEntry} from './studio-client.ts'
+import {useOpeningDraft} from './use-opening-draft.ts'
 import {WatchList,Schedule} from './StudioWatch.tsx'
 import {StudioForm} from './StudioForm.tsx'
 import {RunList} from './RunList.tsx'
@@ -21,7 +22,8 @@ function linkedRun(){
 export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
   const [state,setState]=useState<StudioState>()
   const [owner]=useState(workspaceOwner)
-  const [initial]=useState(()=>draft(actor,rev))
+  const entry=useOpeningDraft(studioEntry)
+  const [initial]=useState(()=>draft(actor,rev,entry))
   const [saved]=useState(()=>!initial.goal?unfinished.read(owner):undefined)
   const [restored,setRestored]=useState(!!saved)
   const [revising,setRevising]=useState(false)

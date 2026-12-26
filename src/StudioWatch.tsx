@@ -4,6 +4,7 @@ import type {Skill,StudioState} from '../shared/kernel.ts'
 import type {StudioWatch} from '../shared/studio-watch.ts'
 import {Overlay,Confirm} from './ui.tsx'
 import {timeLabel} from './studio-client.ts'
+import {checkedFromLink} from './review-link.ts'
 import {Result,type Command} from './StudioReport.tsx'
 
 export function Schedule({skill,state,cmd,close,busy,error}:{error:string;skill:Skill;state:StudioState;cmd:Command;close:()=>void;busy:boolean}){
@@ -43,10 +44,14 @@ const triggerLabels={file:'文件更新',interval:'定期复算',due:'到期核�
 export function WatchList({state,cmd,busy,run}:{state:StudioState;cmd:Command;busy:boolean;run:(w:StudioWatch)=>void}){
   const [removing,setRemoving]=useState<StudioWatch>()
   const [watch,selectWatch]=useState(()=>new URLSearchParams(location.hash.split('?')[1]).get('watch'))
+  const [checked,selectCheck]=useState(checkedFromLink)
   const requested=useRef<HTMLDetailsElement>(null)
   const visible=!!watch&&state.watches.some(w=>w.id===watch)
   useEffect(()=>{
-    const changed=()=>selectWatch(new URLSearchParams(location.hash.split('?')[1]).get('watch'))
+    const changed=()=>{
+      selectWatch(new URLSearchParams(location.hash.split('?')[1]).get('watch'))
+      selectCheck(checkedFromLink())
+    }
     window.addEventListener('hashchange',changed)
     return ()=>window.removeEventListener('hashchange',changed)
   },[])
@@ -55,13 +60,15 @@ export function WatchList({state,cmd,busy,run}:{state:StudioState;cmd:Command;bu
     requested.current.open=true
     requested.current.querySelector('summary')?.focus({preventScroll:true})
     requested.current.scrollIntoView({block:'nearest'})
-  },[watch,visible])
+  },[watch,visible,checked])
   if(!state.watches.length&&!watch)return null
   return <section className="panel st-watches">
     <h3><RefreshCw size={16}/>持续复算 <small>{state.watches.filter(w=>w.status==='running'||w.status==='waiting').length} 项开启</small></h3>
     {watch&&!visible&&<p className="st-muted" role="status">当前岗位无法显示这项复算记录。</p>}
     {state.watches.map(w=>{
       const on=w.status==='running'||w.status==='waiting'
+      const looking=watch===w.id&&!!checked
+      const selected=looking&&on?w.history.find(item=>item.at===checked):undefined
       return <details key={w.id} ref={watch===w.id?requested:undefined} aria-current={watch===w.id?'true':undefined}>
         <summary>{w.unread&&<BellRing size={14}/>}{w.name} · {w.skillName}</summary>
         <div className="st-stack">
@@ -69,8 +76,12 @@ export function WatchList({state,cmd,busy,run}:{state:StudioState;cmd:Command;bu
             已核对 {w.checked} 次 · 变化 {w.changed} 次 · 静默 {w.quiet} 次</p>
           {w.due&&<p><Clock3 size={13}/> {timeLabel(w.due)} {w.dueChecked?'已到期复核':'到期再核实'}</p>}
           {w.issue&&<p>{w.issue}</p>}
+          {looking&&<p className="st-observation" role="status">{selected?
+            <>已定位 {timeLabel(selected.at)} 的{triggerLabels[selected.trigger]}。{selected.changed?'本次结果有变化。':''}</>:
+            '这次复算已不在可查看的记录中。'}
+            {w.output&&'表格只保留最近一次结果。'}</p>}
           {w.output&&<Result text={w.output}/>}
-          {w.history.length>0&&<ol>{w.history.slice(0,5).map(item=><li key={item.at}>{timeLabel(item.at)} · {triggerLabels[item.trigger]}{item.changed?' · 结果变化':''}</li>)}</ol>}
+          {w.history.length>0&&<ol>{w.history.slice(0,looking?w.history.length:5).map(item=><li key={item.at} aria-current={item===selected?'true':undefined}>{timeLabel(item.at)} · {triggerLabels[item.trigger]}{item.changed?' · 结果变化':''}</li>)}</ol>}
           <div className="actions-row">
             {w.unread&&<button className="btn" disabled={busy} onClick={()=>void cmd({op:'readWatch',id:w.id,rev:w.rev})}>已查看</button>}
             {on&&w.output&&<button className="st-link" onClick={()=>run(w)}>生成本次报告</button>}

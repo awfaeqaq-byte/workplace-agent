@@ -1,6 +1,6 @@
 import {strict as assert} from 'node:assert'
 import test from 'node:test'
-import {webIntent} from '../shared/web-intent.ts'
+import {webIntent,webTask} from '../shared/web-intent.ts'
 
 test('网页直达 · 区分打开首页与指定 B 站站内检索',()=>{
   for(const text of [
@@ -78,4 +78,30 @@ test('网页直达 · 明确检索会议产品和资料可用，邀请链接和�
   assert.equal(webIntent('在 B 站搜会议总结')?.target,'https://search.bilibili.com/all?keyword='+encodeURIComponent('会议总结'))
   assert.deepEqual(webIntent('搜索会议纪要模板'),{kind:'search',target:'会议纪要模板'})
   assert.deepEqual(webIntent('打开 https://docs.feishu.cn/docx/example'),{kind:'open',target:'https://docs.feishu.cn/docx/example'})
+})
+
+test('网页续问 · 口语站内搜索、按序号查看与读完后总结保持完整指令',()=>{
+  for(const s of ['在里面搜机械臂','请帮我在里边搜一下机械臂','在这个网站里搜索机械臂','在这里面再搜机械臂','在里面搜一下“机械臂”'])
+    assert.deepEqual(webTask(s),{refine:'机械臂'},s)
+  for(const s of ['帮我再看看第二条','再看一下第二条结果','看第二个视频','接着看第 2 个'])
+    assert.deepEqual(webTask(s),{result:2},s)
+  assert.deepEqual(webTask('在里面搜机械臂，帮我再看一下第二条'),{refine:'机械臂',result:2})
+  for(const s of ['读完以后总结这个页面','看完这个网页后帮我总结一下','读完这个页面之后概括要点'])
+    assert.deepEqual(webTask(s),{current:true,view:'text',summarize:true},s)
+  assert.deepEqual(webTask('打开第二条，读完以后总结这个页面'),{result:2,view:'text',summarize:true})
+  for(const s of ['返回','返回刚才的搜索结果','回到结果列表','回到上一页'])
+    assert.deepEqual(webTask(s),{returnResults:true},s)
+  assert.deepEqual(webTask('返回搜索结果，再看第二条'),{returnResults:true,result:2})
+  assert.deepEqual(webTask('换一个'),{chooseAnother:true})
+  assert.deepEqual(webTask('换一条看看'),{chooseAnother:true})
+  assert.deepEqual(webTask('帮我看下一条'),{nextResult:true})
+  assert.deepEqual(webTask('换下一个视频并读一下简介'),{nextResult:true,view:'text'})
+})
+test('网页续问 · 否定、转述、模糊目标或外部操作不降级成续搜和换页',()=>{
+  for(const s of ['不要返回','上一页写着什么','怎么返回','返回上一个账号','请不要换一个','换一个收款人',
+    '换一个并下载','在里面搜客户合同','在里面搜会议号 123-456-789','在里面搜机械臂并发给采购',
+    '在里面搜机械臂然后登录','请告诉我怎么在里面搜机械臂','读完以后总结这个页面并发送给他',
+    '读完以前不要总结这个页面','返回搜索结果并登录','在里面搜机械臂，再点第二个并播放','换一个，保存为 新的.txt',
+    '在里面搜这个','点击下一页并下单','读完以后总结我的内部资料','在里面搜机械臂，有结果再支付'])
+    assert.equal(webTask(s),null,s)
 })

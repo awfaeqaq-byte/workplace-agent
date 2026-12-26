@@ -2,8 +2,57 @@ import {containsSecretLike,linkCarriesCredential} from '../server/upstream/orca/
 import {fileName} from './workspace.ts'
 import {hasMeetingAccess} from './meeting-links.ts'
 import {indirect} from './companion.ts'
+import type {Turn,WebEvidence} from './chat.ts'
+import type {WorkspaceState} from './workspace.ts'
 
 export type WebIntent={kind:'open'|'search';target:string;siteName?:string}
+
+export function webReview(turn:Turn):WebEvidence|'legacy'|undefined{
+  if(!turn.workspace)return
+  const evidence=turn.steps.at(-1)?.web
+  if(evidence)return evidence
+  // The wording of a previous answer cannot establish the active result list.
+  if(turn.model==='本机浏览器'||turn.steps.some(s=>s.web||s.title==='已核对网页内容'))return 'legacy'
+}
+
+// No page title, model response, URL or link is ever a draft. Only the last
+// completed turn can request suggestions, and the server rechecks on send.
+export function webChoices(turn:Turn,desk:WorkspaceState|null|undefined,ready:boolean,computer:boolean){
+  const review=webReview(turn)
+  const stop=(hint:string,drafts:string[]=[])=>({hint,drafts})
+  if(!review)return stop('')
+  if(!ready)return stop('切回已连接本机浏览器的普通对话后再继续。')
+  if(!desk||desk.state==='closed'||desk.state==='error'||desk.id!==turn.workspace)
+    return stop('原工作区未连接。请先打开电脑，核对浏览器画面。')
+  if(desk.owner==='human')return stop(desk.mine?'你已接管。操作完成后请交还管家。':'其他窗口正在接管，请等待交还。')
+  if(desk.state!=='idle'||desk.running)return stop('待工作区就绪后再核对网页。')
+  const canRead=computer||turn.refs.length>0||turn.model==='本机浏览器'
+  const read=['重新读取当前页面']
+  if(review!=='legacy'&&review.state==='verification'){
+    if(review.epoch===undefined||review.epoch>=desk.epoch)return stop('请亲自接管电脑，完成网站验证后交还管家。')
+    if(canRead)return stop('交还后请先核对页面，原操作不会重复。',read)
+  }
+  if(!canRead)return stop('请先点击「使用电脑」，再读取当前页面。')
+  if(review==='legacy')return stop('旧记录没有网页核对信息，请先重新读取。',read)
+  if(!review.marker||desk.webStep!==review.marker||review.epoch!==desk.epoch||review.state==='changed')
+    return stop('当前画面需要重新核对，原有序号已停用。',read)
+  if(review.state==='incomplete')return stop('请先核对当前画面，不会重复上次操作。',read)
+  if(!turn.refs.length)return stop('本轮没有网页依据，请先重新读取。',read)
+  if(review.scope==='results'){
+    const choices=[1,2,3].filter(n=>review.available?.includes(n)).map(n=>'打开第 '+n+' 条')
+    return choices.length?stop('未读取各条正文。',choices):stop('暂未找到可核对的结果链接。',read)
+  }
+  if(review.scope==='unread')return stop('暂时没有读到可用文字。',read)
+  const drafts:string[]=[]
+  if(review.canReturn&&review.selected){
+    drafts.push('返回搜索结果')
+    if(review.next===review.selected+1&&review.next<=3)drafts.push('看下一条')
+  }
+  // Avoid “当前页面” here. A draft may sit in the composer across a change
+  // of ownership, and a summary must still require the receipt at send time.
+  if(review.state!=='choose')drafts.push(review.scope==='videoPage'?'往下翻一页':'总结网页内容')
+  return stop('',drafts)
+}
 
 const polite=/^(?:请(?:你)?|麻烦(?:你)?|劳烦(?:你)?)?\s*(?:帮我|替我|给我)?\s*/
 const browser=/^(?:(打?开|启动|在|用|使用|通过)\s*(?:一下|一个|个)?\s*)?(?:浏览器|网页|网址|网站)(?:上|里|中)?\s*/
@@ -79,6 +128,9 @@ export type WebTask={
   intent?:WebIntent
   refine?:string
   result?:number
+  returnResults?:true
+  nextResult?:true
+  chooseAnother?:true
   view?:'title'|'text'|'results'
   scroll?:'up'|'down'
   current?:true
@@ -92,17 +144,22 @@ export function localSearchSite(url:string){
   if(page.origin==='https://search.bilibili.com'&&page.pathname==='/all'||page.origin==='https://www.bilibili.com')return 'B 站'
   if(page.origin==='https://www.baidu.com'&&(page.pathname==='/'||page.pathname==='/s'))return '百度'
 }
-const again=/^(?:再|改|接着|继续|换个词|换个关键词|站内|在这里|在这个网站|在当前站点|在站内)\s*(?:再)?\s*((?:搜索|搜|检索).+)$/u
+const again=/^(?:再|改|接着|继续|换个词|换个关键词|站内|在这里面?|在里面|在里边|在这个网站[里内]?|在当前站点|在站内)\s*(?:再)?\s*((?:搜索|搜|检索).+)$/u
+const continuation=/^(?:再|接着|继续)(?=(?:打?开|点开|点击|查看|看|读一下|总结|概括|向上|向下|往上|往下))/
+const backToList=/^(?:返回|回到|退回)(?:到)?(?:刚才的|刚刚的)?(?:搜索结果页?|结果列表|搜索列表|上一页|上个页面)$|^返回$/
+const another=/^(?:换一?(?:个|条)(?:看看)?|换个结果)$/
+const following=/^(?:换|换到|看|查看|看一下|看看|打开|点开)下一(?:个|条)(?:结果|搜索结果|视频|网页|链接|文章)?$/
+const currentPage=/当前|这个(?:页面|网页)|此页|重新读取/
 // Inspect a connector once, then trim its suffix. Adjacent optional
 // whitespace groups in a single lookahead cause expensive backtracking on
 // long pasted input, and blindly splitting would also lose quoted queries.
-const taskStart=/^(?:(?:打?开|进入|访问|点开|点击|查看|看看|看下|读一下)\s*第|读取|读一下|阅读|看看|看下|查看|告诉我|列出|展示|显示|往[上下]|向[上下]|[上下]翻|[上下]滑|总结|概括|归纳|保存|另存|存为|写入|把|将)/
+const taskStart=/^(?:(?:打?开|进入|访问|点开|点击|查看|看看|看一下|看下|看|读一下)\s*第|读取|读一下|阅读|看看|看下|查看|告诉我|列出|展示|显示|往[上下]|向[上下]|[上下]翻|[上下]滑|总结|概括|归纳|保存|另存|存为|写入|把|将)/
 function clauses(line:string){
   const parts:string[]=[]
   let start=0
   for(const m of line.matchAll(/[，,。；;]|然后|之后|接着|并且|并|再/g)){
     if(m.index<start)continue
-    const tail=line.slice(m.index+m[0].length).trimStart().replace(/^(?:然后|之后|接着|并且|并|再)/,'').trimStart().replace(polite,'')
+    const tail=line.slice(m.index+m[0].length).trimStart().replace(/^(?:然后|之后|接着|并且|并|再)/,'').trimStart().replace(polite,'').replace(continuation,'')
     if(!taskStart.test(tail))continue
     parts.push(line.slice(start,m.index).trim())
     if(parts.length>=5)return []
@@ -110,7 +167,7 @@ function clauses(line:string){
   }
   return [...parts,line.slice(start).trim()]
 }
-const ranked=/^(?:再|继续)?(?:打?开|点开|点击|进入|访问|查看|看看|看下|读一下)\s*第\s*([一二三123])\s*(?:条|个|项)(?:搜索结果|结果|链接|视频|网页|页面|文章)?\s*(.*)$/
+const ranked=/^(?:再|继续)?(?:打?开|点开|点击|进入|访问|查看|看看|看一下|看下|看|读一下)\s*第\s*([一二三123])\s*(?:条|个|项)(?:搜索结果|结果|链接|视频|网页|页面|文章)?\s*(.*)$/
 const readClause=/^(?:重新)?(?:读取|读一下|阅读|读|看看|看下|查看|告诉我|列出|展示|显示)(?:一下)?\s*(?:(?:这个|该|当前|此|刚才打开的|刚打开的)?(?:网页|页面|首页|页|视频|文章))?(?:的)?(标题|正文|内容|简介|标题和(?:正文|简介|内容)|标题与(?:正文|简介|内容)|看到了什么|前三条(?:结果|标题|搜索结果)?|搜索结果|结果标题|结果)?$/
 const summaryClause=/^(?:总结|概括|归纳)(?:一下)?(?:这个|该|当前|此)?(?:页面|网页|页|视频|文章|搜索结果)?(?:的)?(?:可见)?(?:内容|要点|正文)?$/
 const saveClause=/^(?:(?:把|将)(标题和正文|网页内容|标题|正文|内容|结果|摘要))?(?:保存为|另存为|写入|存为)\s*[:：]?\s*([\p{L}\p{N}_][\p{L}\p{N}_. ()-]{0,94}\.(?:txt|md))$/iu
@@ -118,23 +175,27 @@ const saveClause=/^(?:(?:把|将)(标题和正文|网页内容|标题|正文|内
 export function webTask(text:string):WebTask|null{
   if(!text.isWellFormed()||text.length>2048||unsafe.test(text)||containsSecretLike(text)||privateWebInput(text))return null
   const line=text.trim().replace(/[。！!]$/,'').trim().replace(polite,'')
-  const parts=clauses(line.replace(/^(?:再|继续)(?=(?:打?开|点开|点击|查看|看看|看下|读一下|总结|概括|向上|向下|往上|往下))/,''))
+  if(another.test(line))return {chooseAnother:true}
+  const normalized=line.replace(continuation,'').replace(/(?:阅读完|读完|看完)((?:(?:当前|这个|此|该)?(?:页面|网页|文章|视频))?)(?:以后|之后|后)(?=(?:请)?(?:帮我)?(?:总结|概括|归纳))/g,'读取$1，然后')
+  const parts=clauses(normalized)
   if(!line||!parts.length)return null
   const task:WebTask={}
   const first=webIntent(parts[0])
   if(first){task.intent=first;parts.shift()}
+  else if(backToList.test(parts[0])){task.returnResults=true;parts.shift()}
+  else if(following.test(parts[0])){task.nextResult=true;parts.shift()}
   else{
     const refinement=parts[0].match(again)
     if(refinement){
       // Use the literal-query parser here. The destination comes only from
       // the prior verified page and is resolved independently by the server.
       const literal=webIntent('用百度'+refinement[1])
-      if(literal?.kind!=='search')return null
+      if(literal?.kind!=='search'||/^(?:这个|那个|它|刚才的|上面的|之前的|相同的|同样的|刚才那个|这里的内容)$/.test(literal.target))return null
       task.refine=literal.target
       parts.shift()
     }
   }
-  let phase=0
+  let phase=task.nextResult?1:0
   for(let part of parts){
     const ordinal=part.match(ranked)
     if(ordinal){
@@ -156,13 +217,13 @@ export function webTask(text:string):WebTask|null{
     const reading=part.match(readClause)
     if(phase<2&&reading){
       task.view=reading[1]==='标题'?'title':/结果|前三条/.test(reading[1]??'')?'results':'text'
-      if(task.view==='results'&&(task.result||task.intent?.kind==='open'&&!task.intent.target.startsWith('https://search.bilibili.com/all?keyword=')))return null
-      if(!task.intent&&!task.refine&&!task.result&&!task.scroll&&/当前|这个页面|此页|重新读取/.test(part))task.current=true
+      if(task.view==='results'&&(task.result||task.nextResult||task.intent?.kind==='open'&&!task.intent.target.startsWith('https://search.bilibili.com/all?keyword=')))return null
+      if(!task.intent&&!task.refine&&!task.result&&!task.scroll&&!task.returnResults&&!task.nextResult&&currentPage.test(part))task.current=true
       phase=2
       continue
     }
     if(phase<3&&summaryClause.test(part)){
-      if(!task.intent&&!task.refine&&!task.result&&!task.scroll&&/当前|这个页面|此页/.test(part))task.current=true
+      if(!task.intent&&!task.refine&&!task.result&&!task.scroll&&!task.returnResults&&!task.nextResult&&currentPage.test(part))task.current=true
       task.summarize=true
       phase=3
       continue

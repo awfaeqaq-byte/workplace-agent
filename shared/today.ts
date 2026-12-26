@@ -1,5 +1,16 @@
 import type {Actor} from './flows.ts'
 
+export type ReviewEntry={
+  id:string
+  area:'live'|'studio'
+  title:string
+  at:string
+  decision:'initial'|'notice'|'quiet'|'due'|'record'
+  changed:boolean
+  limited:boolean
+}
+export type ReviewFeed={actor:Actor;entries:ReviewEntry[];more:boolean}
+
 export type Area = 'meeting' | 'live' | 'handoff' | 'bridge' | 'studio' | 'companion'
 export const areas: Record<Area, string> = {
   meeting:'会议邀请', live:'主动调查', handoff:'岗位协作', bridge:'企业办理', studio:'执行中心', companion:'个人收件箱'

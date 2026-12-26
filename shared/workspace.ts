@@ -22,6 +22,7 @@ export const fileName=(value:string)=>/^[\p{L}\p{N}_][\p{L}\p{N}_. ()-]{0,104}\.
 export type Viewport={url:string;title:string;width:number;height:number;tabs:{title:string;url:string}[];activeTab:number}
 export type WorkspaceState=Viewport & {
   id:string;epoch:number; owner:'agent'|'human';mine:boolean
+  webStep?:string
   state:'starting'|'idle'|'working'|'paused'|'error'|'closed'
   status:string;steps:{id:number;title:string;detail:string;at:number}[]
   terminal:string;files:FileInfo[];running:boolean

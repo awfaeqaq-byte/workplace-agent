@@ -1,7 +1,8 @@
 import {useCallback,useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {ArrowDown,ChevronDown,ChevronUp,Search,X} from 'lucide-react'
 import type {Turn} from '../shared/chat.ts'
-import {localSearchSite} from '../shared/web-intent.ts'
+import type {WorkspaceState} from '../shared/workspace.ts'
+import {webReview,webChoices} from '../shared/web-intent.ts'
 import {ChatTurn,type Live} from './ChatTurn.tsx'
 import {findRounds} from './chat-draft.ts'
 
@@ -18,15 +19,7 @@ function browserPrompts(last:Turn|undefined,browserOnly:boolean){
   const fallback=browserOnly?['概括当前网页','向下滚动网页并读取正文']:['列出工作区里的文件','概括当前网页']
   if(!last?.workspace)return fallback
   if(/需要核对网页|未能核对页面|网页操作未完成/.test(last.steps.at(-1)?.title??''))return ['重新读取当前页面']
-  const url=last.refs.at(-1)?.quote.split('\n')[0]
-  if(!url||last.model!=='本机浏览器')return fallback
-  // Suggestions are fixed local strings that only fill a draft. A page
-  // title or model output can never supply a command or an address.
-  if(localSearchSite(url)&&/^(?:已在.+?搜索「.+?」。)?当前可见的结果有\n/.test(last.output)){
-    const listed=[1,2,3].filter(n=>last.output.includes('\n'+n+'. '))
-    if(listed.length)return listed.map(n=>'打开第 '+n+' 条')
-  }
-  return ['总结当前页','往下翻一页','读取当前页的标题']
+  return fallback
 }
 
 type Props={
@@ -34,11 +27,12 @@ type Props={
   find:boolean;closeFind:()=>void;computer:boolean;browserOnly:boolean;chatting:boolean
   edit:(key:string,value?:string)=>void;save:(turn:Turn,content:string)=>void
   fill:(text:string)=>void;useComputer:()=>void
+  webState?:WorkspaceState|null;webReady?:boolean
 }
 
 export function ChatHistory({
   turns,pending,disabled,edits,find,closeFind,computer,browserOnly,chatting,
-  edit,save,fill,useComputer,
+  edit,save,fill,useComputer,webState,webReady,
 }:Props){
   const list=useRef<HTMLDivElement>(null)
   const pinned=useRef(true)
@@ -53,6 +47,7 @@ export function ChatHistory({
   const latestMail=turns.findLast(t=>t.kind==='mail'&&t.desk==='sales')
   const doc=turns.findLast(t=>t.kind!=='answer')
   const last=turns.at(-1)
+  const web=last&&!pending&&chatting&&webReview(last)?webChoices(last,webState,!!webReady,computer):undefined
   const computerPrompts=browserPrompts(last,browserOnly)
 
   const measure=useCallback(()=>{
@@ -126,9 +121,10 @@ export function ChatHistory({
         <div className="nx-center">
           {turns.map(t=><ChatTurn key={t.key} turn={t} disabled={disabled} canSave={latestMail?.key===t.key}
             onEdit={edit} edited={edits.get(t.key)} latest={doc?.key===t.key} reuse={fill}
+            choices={t===last?web:undefined}
             needle={target===t.key?term:undefined} save={save}/>)}
           {pending&&<ChatTurn turn={pending} key="active" disabled canSave={false} save={save}/>}
-          {!pending&&last&&chatting&&<div className="nx-prompts" aria-label="建议追问">
+          {!pending&&last&&chatting&&!web&&<div className="nx-prompts" aria-label="建议追问">
             {last.workspace&&!computer?<button disabled={disabled} onClick={useComputer}>继续使用电脑</button>:
               (computer?computerPrompts:followUps(last)).map(q=><button key={q} disabled={disabled} onClick={()=>fill(q)}>{q}</button>)}
           </div>}

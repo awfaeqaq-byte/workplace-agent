@@ -5,7 +5,15 @@ export const sources={
 export type Source=keyof typeof sources
 export type Desk=Exclude<Source,'auto'>
 export type Ref={id:string;title:string;quote:string}
-export type Step={title:string;detail:string}
+// Runtime provenance only. Never populate this from a model or from the
+// page. The random marker lets the UI retire suggestions, not run actions.
+export type WebEvidence={
+  scope:'unread'|'results'|'page'|'video'|'videoPage'
+  state:'verified'|'choose'|'verification'|'changed'|'incomplete'
+  available?:number[];selected?:number;canReturn?:true;next?:number
+  marker?:string;epoch?:number
+}
+export type Step={title:string;detail:string;web?:WebEvidence}
 export type Engine={provider?:'codex';state:'cold'|'starting'|'ready'|'generating'|'error'|'missing';model:string;detail:string}
 export type Artifact='mail'|'document'|'answer'
 export type EditedText={key:string;content:string}

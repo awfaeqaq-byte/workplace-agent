@@ -11,17 +11,17 @@ export type Draft={
   script:string;samples:SkillExample[];lookup:boolean;urls:string;query:string
   service:string;remote?:ToolSpec;params:string
 }
-const intent=pendingDraft<{actor:Actor;rev:number;goal:string;downtimeSample?:boolean}>()
+type StudioEntry={actor:Actor;rev:number;goal:string;downtimeSample?:boolean}
+export const studioEntry=pendingDraft<StudioEntry>()
 export function sendToStudio(goal:string,actor:Actor,rev:number){
-  intent.offer({goal,actor,rev})
+  studioEntry.offer({goal,actor,rev})
   location.hash='/studio'
 }
 export function openDowntimeSample(actor:Actor,rev:number){
-  intent.offer({actor,rev,goal:examples['按产线汇总停机时长'].goal!,downtimeSample:true})
+  studioEntry.offer({actor,rev,goal:examples['按产线汇总停机时长'].goal!,downtimeSample:true})
   location.hash='/studio'
 }
-export const draft=(actor?:Actor,rev?:number):Draft=>{
-  const message=intent.take()
+export const draft=(actor?:Actor,rev?:number,message?:StudioEntry):Draft=>{
   const goal=message&&actor===message.actor&&rev===message.rev?message.goal:''
   const initial:Draft={goal,model:'',mode:'agent',kind:'note',text:'',file:'',job:'',script:'',samples:[],skill:'',lookup:false,urls:'',query:'',service:'',params:''}
   return goal&&message?.downtimeSample?{...initial,...structuredClone(examples['按产线汇总停机时长'])}:initial

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X, Check, ChevronDown, LockKeyhole, LoaderCircle, BookOpenCheck, CircleHelp } from 'lucide-react'
 import { people, type Actor } from '../shared/flows.ts'
@@ -6,7 +6,9 @@ import { people, type Actor } from '../shared/flows.ts'
 export function Overlay({title,sub,children,close,wide=false,drawer=false}:{title:string;sub?:string;children:ReactNode;close:()=>void;wide?:boolean;drawer?:boolean}){
   const label=useId()
   const ref=useRef<HTMLDialogElement>(null)
-  useEffect(()=>{
+  // Close while the native dialog is still in the document. Once React has
+  // removed the portal the browser can no longer restore the opener's focus.
+  useLayoutEffect(()=>{
     const el=ref.current!
     el.showModal()
     const before=document.body.style.overflow
