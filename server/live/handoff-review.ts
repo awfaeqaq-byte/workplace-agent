@@ -14,6 +14,13 @@ type Pending=Participant&{id:string;updated:Date}
 type Batch=Key&{job:LiveJob;token:string;mode:'local'|'snapshot'|'merged';grant?:WorkGrant;work?:WorkSnapshot}
 type Reply=Participant&Pick<Ticket,'id'|'rev'|'question'|'excerpt'|'reply'>
 
+// Scope the qualification to the same clause as the approval or signature.
+// “无需另签” is not a missing signature, nor is it evidence of an approval.
+const approval=/书面(?:确认|同意|许可)|签字|签章|签署|补签|签批|盖章|批准|审批|授权|批复|获批|批下来|(?:没|未|待)(?:批|签)/
+const required=/需(?!求)|仍要|还得|还要|还差|必须|待(?:签|批|双|书)|有待|等待|等(?:对方|客户|双方|法务|主管|领导|签|批)/
+const unconfirmed=/未|还没|没有|没(?:签|批)|还在走|不(?:代表|意味|构成|等于|算)|(?:不能|不得)视为/
+const waived=/(?:无[需须]|不(?:再)?(?:需|必|用|要求))|(?:并非|不是)(?:尚|还|暂|仍)?(?:未|没)/
+
 // Rules select a verification question, not an action. Return a bounded code
 // tied to the ticket, never an extracted sentence, amount, identity or URL.
 export function replyCheck(source:string,question:string,reply:string):keyof typeof replyChecks{
@@ -25,8 +32,11 @@ export function replyCheck(source:string,question:string,reply:string):keyof typ
     const before=days(source),after=days(reply)
     if(before.size===1&&after.size===1&&![...after].some(n=>before.has(n)))return 'credit'
   }
-  if(/暂不|尚未|未确认|待核|待补|缺少|无法确认|不能确认|需补/.test(reply))return 'missing'
-  if(/换新|新机|设备|机械臂/.test(context)&&/报价|有效期|维保|安装/.test(question+reply))return 'quote'
+  const clauses=reply.split(/[。！？；，,;\n]|但(?:是)?|不过|然而/).filter(part=>!waived.test(part))
+  if(clauses.some(part=>approval.test(part)&&(required.test(part)||unconfirmed.test(part))))return 'authorization'
+  if(clauses.some(part=>/暂不|尚未|未确认|待核|待补|缺少|无法确认|不能确认|需补/.test(part)))return 'missing'
+  const price=/报价|有效期|(?:维保|安装)(?:费|成本|价)|含.{0,6}(?:安装|维保)/
+  if(/换新|新机|设备|机械臂/.test(context)&&price.test(question+reply))return 'quote'
   return 'verify'
 }
 
@@ -165,7 +175,7 @@ async function finish(c:Client,batch:Batch,run:LiveRun|undefined,signal:AbortSig
       const source=[job.notes,...evidence.evidence.map(e=>e.excerpt)].find(s=>s&&s.includes(t.excerpt))??''
       if(t.excerpt&&!source)review={state:'stale'}
       else if(mismatched(job.goal+'\n'+source,t))review={state:'mismatch'}
-      else review={state:'done',mode,at,check:replyCheck(job.goal+'\n'+(t.excerpt||source),t.question,t.reply)}
+      else review={state:'done',mode,at,runAt:evidence.at,check:replyCheck(job.goal+'\n'+(t.excerpt||source),t.question,t.reply)}
     }
     const saved=await c.query(`UPDATE live_handoffs SET review=$1,review_token=NULL,review_until=NULL
       WHERE id=$2 AND rev=$3 AND review_token=$4 AND status='answered'

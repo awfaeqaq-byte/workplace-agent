@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
 import {checkHandoffFlow} from './handoff-flow.mjs'
+import {checkHandoffBasis} from './handoff-basis.mjs'
 
 await using dir=await mkdtempDisposable(join(tmpdir(),'nexus-team-handoff-'))
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
@@ -188,6 +189,7 @@ try{
   assert.equal(held.tickets[0].status,'accepted')
   assert.equal(held.tickets[0].reply,'')
   await checkHandoffFlow(client,base,errors)
+  await checkHandoffBasis(client,base,errors,db.pool)
   assert.deepEqual(errors,[])
   assert.deepEqual(external,[])
   console.log('PASS 发起人失效时答复不回传，未覆写原状态，浏览器无外部请求或脚本错误')

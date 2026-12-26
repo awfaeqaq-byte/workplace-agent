@@ -40,6 +40,7 @@ export function HandoffItem({item:t,actor,state,send,busy,onDraft,selected,reply
   const cancel=useRef<HTMLButtonElement>(null)
   const action=useRef<HTMLButtonElement>(null)
   const startDraft=useRef<HTMLButtonElement>(null)
+  const returnFocus=useRef<'reply'|'draft'|'action'|undefined>(undefined)
   const inbound=actor===t.recipient
   const other=inbound?t.sender:t.recipient
   const available=recipients.includes(other)
@@ -53,7 +54,14 @@ export function HandoffItem({item:t,actor,state,send,busy,onDraft,selected,reply
     field?.focus({preventScroll:true})
     field?.scrollIntoView({block:'nearest'})
   },[selected])
-  useLayoutEffect(()=>{if(decision)cancel.current?.focus()},[decision])
+  useLayoutEffect(()=>{
+    if(decision)cancel.current?.focus()
+    else if(returnFocus.current){
+      const field=returnFocus.current==='reply'?replyBox:returnFocus.current==='draft'?startDraft:action
+      returnFocus.current=undefined
+      field.current?.focus()
+    }
+  },[decision,preview])
   useEffect(()=>{
     if(!available)setPreview(false)
     if(personal&&!jobs.some(j=>j.id===personal&&j.hasNotes))setPersonal('')
@@ -66,8 +74,8 @@ export function HandoffItem({item:t,actor,state,send,busy,onDraft,selected,reply
   const risky:Decision|undefined=!inbound?t.status==='withdrawn'?undefined:'withdraw':
     pending||accepted?'decline':t.status==='answered'?'retract':undefined
   const cancelDecision=()=>{
+    returnFocus.current=decision==='draft'?'draft':'action'
     setDecision(undefined)
-    requestAnimationFrame(()=>(decision==='draft'?startDraft:action).current?.focus())
   }
   return <article className="ho-item" tabIndex={-1} ref={target} aria-current={selected||undefined}>
     <div className="live-line">
@@ -78,7 +86,7 @@ export function HandoffItem({item:t,actor,state,send,busy,onDraft,selected,reply
     <p className="ho-question">{t.question||'你已撤回本次委托，对方无法继续查阅。'}</p>
     {t.excerpt&&<blockquote><b>获准摘录</b>{t.excerpt}</blockquote>}
     {t.reply&&<blockquote className="ho-answer"><b>{inbound?'我的答复':role(other,team)+' 的答复'}</b>{t.reply}</blockquote>}
-    {!inbound&&t.reply&&<HandoffReview review={t.review}/>}
+    {!inbound&&t.reply&&<HandoffReview review={t.review} job={t.job}/>}
     <small className="ho-meta">
       <span>#{t.id.slice(0,8)}</span>
       <time dateTime={t.updated}>{time(t.updated)} 更新</time>
@@ -107,7 +115,7 @@ export function HandoffItem({item:t,actor,state,send,busy,onDraft,selected,reply
         {inbound&&pending&&<button className="btn primary" onClick={()=>void send({...stamp,op:'accept'})}>受理核查</button>}
         {inbound&&accepted&&(preview&&available?<><button className="btn primary"
           onClick={()=>void send({...stamp,op:'reply',confirmed:true,reply})}>确认答复</button>
-          <button className="btn" onClick={()=>{setPreview(false);requestAnimationFrame(()=>replyBox.current?.focus())}}>返回修改</button></>:<>
+          <button className="btn" onClick={()=>{returnFocus.current='reply';setPreview(false)}}>返回修改</button></>:<>
           <button className="btn primary" disabled={!available||reply.trim().length<2} onClick={()=>setPreview(true)}>预览答复</button>
           <button className="btn" onClick={()=>void send({...stamp,op:'release'})}>撤回受理</button></>)}
         {risky&&!preview&&<button className="text-button ho-danger" ref={action} onClick={()=>setDecision(risky)}>{decisions[risky][0]}</button>}

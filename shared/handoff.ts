@@ -13,6 +13,7 @@ export type HandoffStatus=keyof typeof handoffLabels
 export const replyChecks={
   delivery:'分批交付与变更交期需要分开核实。请对照原合同截止日和双方书面变更。',
   credit:'原材料与答复提到的天数不同。请核对客户、起算日和正式账期审批。',
+  authorization:'请核对适用的书面确认、签署记录和审批凭证，不能仅凭这份意见认定已获批准。',
   quote:'请核对同型号报价、有效期、安装和维保费用，再确认换新试算。',
   missing:'答复仍有待确认的条件。请补齐原始凭证，再判断能否继续办理。',
   verify:'请对照原问题和当前依据核实答复，保留办结凭证。'
@@ -20,7 +21,10 @@ export const replyChecks={
 export type ReplyReview=
   | {state:'pending'|'checking'|'paused'|'stale'|'blocked'|'mismatch'}
   | {state:'failed';at:string}
-  | {state:'done';mode:'local'|'snapshot'|'merged';at:string;check:keyof typeof replyChecks}
+  // 'at' records the completed check. 'runAt' points to the exact owner's
+  // investigation it used, which may be much older. Legacy checks lack it.
+  | {state:'done';mode:'local'|'snapshot'|'merged';at:string;check:keyof typeof replyChecks;
+      runAt?:string;basisUnavailable?:'paused'|'missing'}
 export type Ticket={
   job?:string // Sent items only. Never reveal a source identifier to a recipient.
   review?:ReplyReview

@@ -89,6 +89,7 @@ test('已授权的工作文件 · 以最新版本复核一次，答复不写入�
   const done=await current()
   assert.equal(done.notes,'')
   assert.equal(done.runs[0].workVersion,second.version)
+  assert.equal((await read(ticket) as {runAt:string}).runAt,done.runs[0].at)
   assert.equal(done.nextAt,job.nextAt)
   assert.ok(done.runs[0].evidence[0]?.excerpt.includes('复核版'))
   assert.ok(!JSON.stringify(done).includes(reply))
@@ -137,6 +138,25 @@ test('答复只选择核对事项，时长、价格或指令均不作为执行�
   assert.equal(replyCheck('客户跟进','有结论吗？',reply),'verify')
 })
 
+test('维保条款答复 · 书面同意和审批条件优先于价格，不把无需补签或已签字判成缺批准',()=>{
+  const inspect=(answer:string,question='请核对设备换新的验收及维保条款。')=>
+    replyCheck('比较两台机械臂的换新成本',question,answer)
+  for(const answer of [
+    '保修条款仍需双方书面确认，不代表已批准采购。','报价里含维保，还得等客户签字。','补充协议尚未签署。',
+    '还没批下来，先不要下单。','审批还在走。','本意见不构成采购授权。','该申请未获批准。',
+    '无需重算费用，但仍要补签协议。','目前只有口头同意，等对方书面确认。','维保条款已谈妥，还差双方盖章。',
+    '合同已经盖章，但是主管还没批。','这笔需客户书面同意。','协议还没签。'
+  ])assert.equal(inspect(answer),'authorization',answer)
+  for(const answer of [
+    '双方已书面确认。','补充协议已签字盖章。','不需要另行书面确认。','无需重走审批。','不必补签协议。',
+    '不用等客户签字，双方已完成线上签章。','客户没有额外要求，维保条款已签。','双方已签署，无需再签。',
+    '并非尚未签署，签章页已完整。','不是没批准，正式批文已归档。','签字、盖章等材料已齐全。'
+  ])assert.equal(inspect(answer),'verify',answer)
+  assert.equal(inspect('含安装和三年维保费，签章已齐。','请核对同型号报价。'),'quote')
+  assert.equal(inspect('报价有效，但还需双方签字。','报价含维保费吗？'),'authorization')
+  assert.equal(inspect('暂时无法确认维保费用。'),'missing')
+})
+
 test('同岗多答复合并一次本机复查，并发领取、任务重启均不重复，旧工单不会被重新唤醒',async()=>{
   const job=await create()
   const old=await enqueue(job)
@@ -169,6 +189,7 @@ test('本岗含外部来源只核对既有记录，禁止把答复作为检索�
   const saved=await read(id)
   assert.equal(saved?.state,'done')
   assert.equal(saved.mode,'snapshot')
+  assert.equal(saved.runAt,job.runs[0].at)
   assert.equal(saved.check,'credit')
   assert.deepEqual(await current(),job)
 })
@@ -199,6 +220,7 @@ test('原职责暂停时不运行，恢复后的首轮真实调查同时完成�
   const saved=await read(id)
   assert.equal(saved?.state,'done')
   assert.equal(saved.mode,'merged')
+  assert.equal(saved.runAt,normal.runs[0].at)
   assert.deepEqual(await current(),normal)
 })
 

@@ -70,13 +70,21 @@ async function init(pool:Pool){
 }
 const columns='id,rev,status,sender,recipient,question,excerpt,reply,expires,updated'
 // Only the sender can see whether or how the private job was rechecked.
-// A worker lease is never returned, even to the sender.
+// A worker lease is never returned, even to the sender. Expose a linkable
+// timestamp only while that exact report is available to its owning role.
+// Pause and retention are read-time facts, not edits to a finished check.
 const projection=columns+`,
   CASE WHEN 'live-'||sender=current_setting('nexus.scope',true) THEN job END AS job,
   CASE WHEN 'live-'||sender=current_setting('nexus.scope',true) AND status='answered'
-    THEN CASE WHEN review->>'state' IN ('pending','checking','failed')
-      AND EXISTS (SELECT 1 FROM live_jobs j WHERE j.id=live_handoffs.job AND j.body->>'status'='paused')
-      THEN '{"state":"paused"}'::jsonb ELSE review END END AS review`
+    THEN (SELECT CASE
+      WHEN review->>'state' IN ('pending','checking','failed') AND j.body->>'status'='paused'
+        THEN '{"state":"paused"}'::jsonb
+      WHEN review->>'state'='done' AND review ? 'runAt' THEN CASE
+        WHEN j.body->>'status'='paused' THEN (review-'runAt') || '{"basisUnavailable":"paused"}'::jsonb
+        WHEN (j.body->'runs') @> jsonb_build_array(jsonb_build_object('at',review->>'runAt')) THEN review
+        ELSE (review-'runAt') || '{"basisUnavailable":"missing"}'::jsonb END
+      ELSE review END
+    FROM live_jobs j WHERE j.id=live_handoffs.job AND j.body->>'status'<>'revoked') END AS review`
 function visible(tickets:Ticket[]){
   for(const ticket of tickets){
     if(!ticket.job)delete ticket.job

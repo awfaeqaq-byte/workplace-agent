@@ -73,7 +73,19 @@ export async function checkHandoffFlow(client,base,errors,snapshot=async()=>{}){
   assert.ok(await preview.evaluate(el=>el===document.activeElement))
   await page.keyboard.press('Tab')
   assert.ok(await btn(page,'确认发送').evaluate(el=>el===document.activeElement))
+  // Move to the excerpt as soon as the editable controls return, as an
+  // assistive client can do. A later animation frame must not steal it.
+  await preview.evaluate(region=>{
+    const panel=region.closest('.ho-compose')
+    const observer=new MutationObserver(()=>{
+      const field=panel.querySelector('textarea[maxlength="160"]')
+      if(field){observer.disconnect();field.focus()}
+    })
+    observer.observe(panel,{childList:true,subtree:true})
+  })
   await press(btn(page,'返回修改'))
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)))
+  assert(await excerpt.evaluate(el=>document.activeElement===el),'返回编辑后问题框不应抢走已转入获准摘录的焦点')
   await excerpt.fill('本岗位资料中不存在的内容')
   await press(btn(page,'预览对方可见内容'))
   await page.getByText(/摘录须来自/).waitFor()
@@ -131,6 +143,10 @@ export async function checkHandoffFlow(client,base,errors,snapshot=async()=>{}){
   await press(btn(recipient,'生成私有调查草稿'))
   await press(btn(recipient,'取消'))
   assert.equal(await compose.inputValue(),reply)
+  await press(btn(recipient,'预览答复'))
+  await recipient.getByRole('region',{name:'发起岗位可见范围'}).waitFor()
+  await press(btn(recipient,'返回修改'))
+  assert(await compose.evaluate(el=>document.activeElement===el))
   await press(btn(recipient,'预览答复'))
   await recipient.getByRole('region',{name:'发起岗位可见范围'}).waitFor()
   assert.equal((await sales.handoff()).tickets[0].reply,'')

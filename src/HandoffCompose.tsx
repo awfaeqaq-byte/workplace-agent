@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowRight,ChevronRight,Lightbulb,LockKeyhole,Send} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import {appendQuestion,handoffQuestions,type HandoffState,type Ticket} from '../shared/handoff.ts'
@@ -17,6 +17,7 @@ export function HandoffCompose({state,busy,initialJob,send}:Props){
   const [preview,setPreview]=useState<Preview>()
   const [notice,setNotice]=useState('')
   const questionBox=useRef<HTMLTextAreaElement>(null)
+  const returnToQuestion=useRef(false)
   const selected=jobs.find(j=>j.id===job)
   const available=!!recipient&&recipients.includes(recipient)
   const suggestions=selected&&available?handoffQuestions(selected.topics??[],recipient).filter(text=>!question.includes(text)):[]
@@ -27,6 +28,14 @@ export function HandoffCompose({state,busy,initialJob,send}:Props){
     setQuestion('');setExcerpt('');setPreview(undefined)
     setNotice(message)
   }
+  // Restore focus when the field remounts, before a fast next Tab or text
+  // insertion. A delayed animation frame can undo the user's next choice.
+  useLayoutEffect(()=>{
+    if(!preview&&returnToQuestion.current){
+      returnToQuestion.current=false
+      questionBox.current?.focus()
+    }
+  },[preview])
   useEffect(()=>{
     if(job&&!selected){
       setJob('')
@@ -72,7 +81,7 @@ export function HandoffCompose({state,busy,initialJob,send}:Props){
       <small>请在 {time(confirmBy(showing))} 前确认。{team?'接收岗位的授权设备均可查看。':'这是本机演练。切换到接收岗位即可查看。'}</small>
       <div className="ho-tools">
         <button className="btn primary" onClick={()=>void confirm(showing)}>确认发送</button>
-        <button className="btn" onClick={()=>{setPreview(undefined);requestAnimationFrame(()=>questionBox.current?.focus())}}>返回修改</button>
+        <button className="btn" onClick={()=>{returnToQuestion.current=true;setPreview(undefined)}}>返回修改</button>
       </div>
     </fieldset>:<fieldset disabled={busy}>
       <label className="live-field">关联我的职责

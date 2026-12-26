@@ -74,7 +74,7 @@ function Replies({sessionRev,job}:Source){
       <strong>{people[t.recipient][data?.team?1:0]} · {handoffLabels[t.status]}</strong>
       <p className="live-fine">{t.question}</p>
       {t.reply&&<p style={{whiteSpace:'pre-wrap'}}>{t.reply}</p>}
-      {t.reply&&<HandoffReview review={t.review}/>}
+      {t.reply&&<HandoffReview review={t.review} job={t.job}/>}
       <a className="text-button" href={'#/handoff?ticket='+encodeURIComponent(t.id)}>查看协作工单</a>
     </div>)}
     <small className="live-fine">意见不构成业务审批。来源撤权、答复收回或到期后将隐藏。</small>

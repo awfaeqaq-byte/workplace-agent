@@ -101,6 +101,11 @@
 .ho-review-title{display:flex;align-items:baseline;justify-content:space-between;gap:4px 9px;flex-wrap:wrap;color:var(--green)}
 .ho-review :is(time,small){font-size:12px;color:var(--lv-secondary,#556f69)}
 .ho-review p{margin:4px 0}
+.ho-basis{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0 10px;margin:5px 0}
+.ho-basis a{display:inline-flex;align-items:center;gap:4px;min-height:36px;color:var(--green);font-size:13px;font-weight:600}
+.ho-basis a:hover,.ho-basis a:focus-visible{text-decoration:underline;text-underline-offset:3px}
+.ho-basis a svg{margin:0}
+.ho-review .ho-basis-help{font-size:13px;color:var(--lv-amber,#955017)}
 .ho-review:is(.failed,.paused,.stale,.blocked,.mismatch) :is(svg,.ho-review-title){color:var(--lv-amber,#955017)}
 .ho-error,.ho-unavailable,.ho-decision,.ho-page .ho-hint{padding:12px 14px;font-size:14px;line-height:1.7;color:#743b20;background:#fff3e9;border-radius:9px}
 .ho-decision .ho-tools{margin-top:9px}
