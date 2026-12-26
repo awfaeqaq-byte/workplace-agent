@@ -15,7 +15,7 @@ export function edition(preview,requested){
 // Hash app source only. Runtime state, node_modules, .env, profiles, service
 // records and the contents of any linked directories are deliberately absent.
 export async function codeRevision(root){
-  const paths=['index.html','package.json','package-lock.json','vite.config.ts']
+  const paths=['index.html','package.json','package-lock.json','vite.config.ts','docs/examples/equipment-inspection.csv']
   async function collect(folder){
     for(const f of await readdir(join(root,folder),{withFileTypes:true})){
       if(f.name.startsWith('.')||f.name==='node_modules'||f.isSymbolicLink())continue

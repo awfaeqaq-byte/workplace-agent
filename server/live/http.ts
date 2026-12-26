@@ -15,6 +15,7 @@ import {crmThemes} from '../../shared/research-crm.ts'
 import {proofSchema,readProofPage,type Captured} from './policy-proof.ts'
 import {bidSchema,bidScope} from './bid.ts'
 import {investigateLive} from './investigate.ts'
+import {previewInspection} from './inspection.ts'
 import {WorkFiles} from '../agent/files.ts'
 import {textFile} from '../../shared/workspace.ts'
 import {isCalendarSchedule,type CalendarSchedule} from '../../shared/live-calendar.ts'
@@ -119,6 +120,17 @@ export async function registerLive(app:FastifyInstance,pool:Pool,auth:(req:Fasti
   app.addHook('preClose',async()=>{
     await stopWatching?.()
     await runtime?.close()
+  })
+  app.post('/v1/live/inspect',{bodyLimit:192*1024},async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store')
+    const s=await auth(req)
+    if(req.headers['x-session-revision']!==String(s.rev))fail(409,'工作区已变化，请核对岗位后重试。')
+    if(s.actor==='guest'||s.actor==='status')fail(403,'当前身份不能试查内部资料。')
+    const result=await previewInspection(req.body,AbortSignal.timeout(8000))
+    const latest=await auth(req)
+    if(latest.tenant!==s.tenant||latest.actor!==s.actor||latest.rev!==s.rev||latest.device!==s.device)
+      fail(409,'工作区已变化，未返回本次结果。')
+    return result
   })
   app.get('/v1/live/work-files',async req=>{
     const s=await auth(req)

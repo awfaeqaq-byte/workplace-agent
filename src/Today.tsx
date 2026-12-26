@@ -4,6 +4,7 @@ import type {Snapshot} from '../shared/today.ts'
 import {people,type Actor} from '../shared/flows.ts'
 import type {TeamIdentity} from '../shared/team.ts'
 import {offerWatch} from './watch-intent.ts'
+import {InspectionButton} from './Inspection.tsx'
 import {meetingEntry} from './meeting-intent.ts'
 import {chatEntry,containsPrivateGoal,planGoal,reviewEntry,type GoalChoice} from './workbench-intent.ts'
 import {openDowntimeSample,sendToStudio} from './studio-client.ts'
@@ -182,6 +183,8 @@ export function Today({actor,rev,team}:Props) {
             </button></div>
           {starter?<div className="td-board td-welcome">
             <Starter actor={actor} rev={rev}/>
+            <InspectionButton rev={rev} kind="home" apply={sample=>offerWatch({...sample,urls:[],minutes:0,
+              cadenceNote:'样表只包含四天的合成记录。请更换为你的资料，选择复查时间，再决定是否持续跟进。'},rev,actor)}/>
             <p>示例使用模拟数据。开始后，这里会显示进展和需要你确认的事项。</p>
           </div>:<ActivityBoard data={data}/>}
         </>}

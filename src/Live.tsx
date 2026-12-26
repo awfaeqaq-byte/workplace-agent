@@ -16,6 +16,7 @@ import {deviceZone,LiveCalendar,periodDraft,type PeriodDraft} from './LiveCalend
 import {useOpeningDraft} from './use-opening-draft.ts'
 import {checkedFromLink} from './review-link.ts'
 import {productionSample} from './workspace-samples.ts'
+import {InspectionButton} from './Inspection.tsx'
 import {LivePlan} from './LivePlan.tsx'
 import {SourceChoices,WorkSourceCard,WorkSourceConsent,WorkSourcePicker,WorkVersion,useWorkSource,type SourceMode} from './LiveWorkSource.tsx'
 import {RecordPreview} from './RecordPreview.tsx'
@@ -268,6 +269,10 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
         </div>
         <textarea id="lv-goal" value={goal} onChange={e=>changeGoal(e.target.value)} maxLength={300} rows={2} placeholder="想让管家持续关注什么？哪些变化值得提醒你？"/>
         {!job&&!full&&<div className="lws-examples">
+          <InspectionButton rev={sessionRev} kind="live" apply={sample=>{
+            setGoal(sample.goal);setNotes(sample.notes);setInvalid('')
+            requestAnimationFrame(()=>document.getElementById('lv-goal')?.focus())
+          }}/>
           <button type="button" className="text-button" onClick={tryProduction} title="用六天合成记录核对产线变化和设备换新成本"><Radar size={15}/>试试不设阈值的产线调查</button>
           <button type="button" className="text-button" onClick={seed}><Table2 size={15}/>填入示例资料</button>
           <button type="button" className="text-button" onClick={followSite}><Globe2 size={15}/>填入 Python 官网</button>
@@ -355,6 +360,8 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
       :(invalid||error)&&<div role="alert" className="live-error"><AlertCircle size={16}/>{invalid||error}</div>}
     <div className="actions-row end live-actions">
       {cancel&&<button className="btn" type="button" disabled={busy} onClick={()=>{if(!job&&!keepDraft)dutyDraft.save(owner,undefined);cancel()}}>取消</button>}
+      {!job&&!watching&&!research&&!policy&&!bid&&!crm&&!query.trim()&&!urls.length&&!!notes.trim()&&
+        <InspectionButton kind="notes" rev={sessionRev} input={{goal,notes}} disabled={busy||checkingOrigin||uploading||notes.length>30000||goal.trim().length<2}/>}
       <button className="btn primary" type="submit" disabled={busy||checkingOrigin||uploading||conflict||!!calendar&&!isCalendarSchedule(calendar)||(!watching&&notes.length>30000)||workspace&&!work.grant}>{busy||checkingOrigin?<LoaderCircle size={16} className="spin"/>:<ArrowRight size={16}/>}{!job?'开始调查':job.status==='paused'?'保存资料，保持暂停':'保存并重新调查'}</button>
     </div>
     </aside>

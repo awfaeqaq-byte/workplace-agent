@@ -16,6 +16,8 @@ await using dir=await mkdtempDisposable(join(tmpdir(),'nexus-standalone-'))
 const root=dir.path
 for(const f of ['index.html','package.json','package-lock.json','vite.config.ts','tsconfig.json'])
   await copyFile(f,join(root,f))
+await mkdir(join(root,'docs','examples'),{recursive:true})
+await copyFile('docs/examples/equipment-inspection.csv',join(root,'docs','examples','equipment-inspection.csv'))
 for(const f of ['src','shared','public','server'])
   await cp(f,join(root,f),{recursive:true,filter:path=>!path.split(/[\\/]/).some(s=>s.startsWith('.')||s==='node_modules')})
 await mkdir(join(root,'scripts'))

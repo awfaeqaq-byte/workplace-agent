@@ -26,6 +26,8 @@ test('工作台启动 · 只有服务和应用代码会改变版本，不读取�
   const dir=await mkdtemp(join(tmpdir(),'codex-build-test-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))
   await Promise.all(['src','server','shared','public','scripts','.local'].map(v=>mkdir(join(dir,v))))
+  await mkdir(join(dir,'docs/examples'),{recursive:true})
+  await writeFile(join(dir,'docs/examples/equipment-inspection.csv'),'机台,日期')
   for(const f of ['src/main.tsx','shared/a.ts','index.html','package.json','package-lock.json','vite.config.ts'])
     await writeFile(join(dir,f),'original')
   const first=await codeRevision(dir)
