@@ -23,6 +23,7 @@ import {registerStudio} from './kernel/http.ts'
 import {registerMeetings} from './meetings/http.ts'
 import { registerLive } from './live/http.ts'
 import {registerCodexAccess} from './chat/pairing.ts'
+import {codexEnabled} from './chat/codex.ts'
 import { registerAssistant } from './chat/http.ts'
 import { fail, notify, scoped, setScope, tx, type Context } from './store.ts'
 
@@ -150,7 +151,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     if(stamp!==undefined&&stamp!==String(s.rev))fail(409,'身份已更新，请刷新后再操作')
     return s
   }
-  const paired=registerCodexAccess(app)
+  const paired=registerCodexAccess(app,instance)
   const workspaces=registerAssistant(app,pool,auth,paired)
   await registerTeam(app,pool,auth,{key:cookieId,secure:!!proxy,expire:s=>workspaces.expire(s)})
   await registerLive(app,pool,auth)
@@ -174,7 +175,8 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
   })
   app.get('/v1/health',async()=>{
     await pool.query('SELECT 1')
-    return {application:'nexus-workbench',version:'0.15.0-rc.2',profile:process.env.NEXUS_PUBLIC_ORIGIN?'team':'local',workers:workers(),database:'PostgreSQL',mode:'local-demo',instance}
+    return {application:'nexus-workbench',version:'0.15.0-rc.2',profile:process.env.NEXUS_PUBLIC_ORIGIN?'team':'local',workers:workers(),database:'PostgreSQL',mode:'local-demo',instance,
+      codexPairing:instance&&codexEnabled()?'instance':undefined}
   })
   app.get('/favicon.ico',async(_req,reply)=>reply.redirect('/nexus.svg'))
   app.get('/v1/session',async(req,reply)=>{

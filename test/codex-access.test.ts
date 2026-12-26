@@ -21,11 +21,18 @@ test('Codex 本地授权 · 浏览器单次配对、过期和任务范围',async
   const app=Fastify()
   t.after(()=>app.close())
   await app.register(cookie)
-  const paired=registerCodexAccess(app)
+  const instance='a'.repeat(32)
+  const paired=registerCodexAccess(app,instance)
   app.get('/v1/chat/status',async req=>({paired:paired(req)}))
-  const ticket=(id:string)=>join(tmp.path,'.codex-pair-'+id)
+  const ticket=(id:string,service=instance)=>join(tmp.path,'.codex-pair-'+(service?service+'-':'')+id)
   const address=(id:string)=>'/codex-pair/'+id
   const valid='0'.repeat(48),old='1'.repeat(48)
+  // Files left behind by an older launch or a terminated server must not
+  // authorize the next process, even before their normal 90-second expiry.
+  for(const [id,service] of [['2'.repeat(48),'b'.repeat(32)],['3'.repeat(48),'']]){
+    await writeFile(ticket(id,service),'',{mode:0o600})
+    assert.equal((await app.inject(address(id))).statusCode,404)
+  }
   await writeFile(ticket(old),'',{mode:0o600})
   await utimes(ticket(old),1,1)
   assert.equal((await app.inject(address(old))).statusCode,404)

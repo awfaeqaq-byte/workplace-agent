@@ -9,8 +9,12 @@ import {codexEnabled} from './codex.ts'
 // A demo session is intentionally easy to create. It is not a grant to spend
 // the host's Codex quota. Exchange a single-use launcher link for a scoped,
 // process-lifetime cookie, independently of the demo user and role.
-export function registerCodexAccess(app:FastifyInstance){
+export function registerCodexAccess(app:FastifyInstance,instance?:string){
   if(!codexEnabled())return (_req:FastifyRequest)=>false
+  // Every launched service has a fresh instance. A leftover ticket must not
+  // outlive that process even if shutdown was interrupted before cleanup.
+  if(instance!==undefined&&!/^[a-f0-9]{32}$/.test(instance))throw Error('本机工作区实例标记无效。')
+  const prefix=instance?instance+'-':''
   const key='nexus_chat_'+randomBytes(8).toString('hex')
   const proof=randomBytes(32).toString('hex')
   // Concurrent unlink calls can both report success on macOS. Claim the
@@ -18,7 +22,7 @@ export function registerCodexAccess(app:FastifyInstance){
   const pending=new Set<string>()
   app.get<{Params:{id:string}}>('/codex-pair/:id',{exposeHeadRoute:false},async(req,reply)=>{
     if(!/^[a-f0-9]{48}$/.test(req.params.id))fail(404)
-    const ticket=join(localRoot,'.codex-pair-'+req.params.id)
+    const ticket=join(localRoot,'.codex-pair-'+prefix+req.params.id)
     if(pending.has(ticket))fail(404)
     pending.add(ticket)
     try{

@@ -7,7 +7,7 @@ import {join} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 import {setTimeout as wait} from 'node:timers/promises'
 import {serviceOwner} from './service-identity.mjs'
-import {serviceHealth,temporaryServiceError} from './service-http.mjs'
+import {serviceEntry,serviceHealth,temporaryServiceError} from './service-http.mjs'
 import {codeRevision,edition,withLaunchLock} from './codex-startup.mjs'
 import {createServer} from 'node:net'
 
@@ -35,19 +35,27 @@ async function online(expectedPid){
   }
   if(expectedPid&&record?.pid!==expectedPid)return false
   if(health.instance!==record?.instance||record.port!==port||record.owner!==await serviceOwner(profile))throw Error(conflict)
-  return {workers:health.workers,build:record.build,pid:record.pid}
+  if(health.workers===2){
+    try{await serviceEntry(port,{timeout:1800})}
+    catch{throw Error(label+'的首页或入口资源不可用。请在任务结束后关闭原启动窗口，重新启动同一工作区。')}
+  }
+  return {workers:health.workers,build:record.build,pid:record.pid,
+    pairingInstance:health.codexPairing==='instance'?health.instance:undefined}
 }
 export async function chatLink(meetings=false){
   const current=await online()
   if(!current||current.workers!==2)throw Error('后台服务尚未就绪，请稍后打开。')
   for(const file of await readdir(profile)){
-    if(!/^\.codex-pair-[a-f0-9]{48}$/.test(file))continue
+    if(!/^\.codex-pair-(?:[a-f0-9]{32}-)?[a-f0-9]{48}$/.test(file))continue
     const path=join(profile,file)
     const info=await lstat(path).catch(()=>null)
     if(info?.isFile()&&Date.now()-info.mtimeMs>90_000)await unlink(path).catch(()=>{})
   }
   const id=randomBytes(24).toString('hex')
-  await writeFile(join(profile,'.codex-pair-'+id),'',{mode:0o600,flag:'wx'})
+  // Retain the old filename only for a previously launched service that
+  // predates instance-bound pairing. New instances never read that format.
+  const prefix=current.pairingInstance?current.pairingInstance+'-':''
+  await writeFile(join(profile,'.codex-pair-'+prefix+id),'',{mode:0o600,flag:'wx'})
   return home+'/codex-pair/'+id+(meetings?'?to=meetings':'')
 }
 

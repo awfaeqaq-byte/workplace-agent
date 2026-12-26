@@ -24,7 +24,7 @@ async function isolated(codex,run){
   await once(reserve,'listening')
   const port=reserve.address().port
   await new Promise(resolve=>reserve.close(resolve))
-  assert(![4321,4322,17880,17881].includes(port))
+  assert(![4321,4322,4332,17880,17881].includes(port))
   const root='http://127.0.0.1:'+port
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('NEXUS_')))
   const service=spawn(process.execPath,['server/main.ts'],{stdio:['ignore','inherit','inherit'],env:{
@@ -73,7 +73,7 @@ async function isolated(codex,run){
     })
     const pair=async()=>{
       const ticket=randomBytes(24).toString('hex')
-      await writeFile(resolve(dir.path,'.codex-pair-'+ticket),'',{mode:0o600,flag:'wx'})
+      await writeFile(resolve(dir.path,'.codex-pair-'+instance.instance+'-'+ticket),'',{mode:0o600,flag:'wx'})
       // A new tab (the launcher) renews the cookie in this browser, without
       // navigating away from the original tab or copying the user's prompt.
       const opened=await ctx.newPage()
@@ -149,7 +149,7 @@ await isolated(true,async({p,pair,btn,field,go,fit,install,posts,fileOnly,startF
   await issue.locator('summary').click()
   assert.match(await issue.innerText(),/原工作区.*一次性链接 90 秒/s)
   const preview=(await p.title()).includes('独立预览')
-  assert.equal(await issue.locator('code').innerText(),preview?'npm run codex:preview':'npm run codex')
+  assert.equal(await issue.locator('code').innerText(),preview?'NEXUS_PREVIEW_PORT='+new URL(p.url()).port+' npm run codex:preview':'npm run codex')
   await fit('unpaired',320)
   await issue.locator('summary').click()
   await field.fill('用百度搜 bilibili')

@@ -1,6 +1,6 @@
 // Exercise the real launcher, isolated PostgreSQL, two workers and Chromium.
 // A disposable copy means even a failed test cannot restart a user's service.
-import {mkdtempDisposable,mkdir,symlink,cp,copyFile,readFile,readdir,appendFile,access} from 'node:fs/promises'
+import {mkdtempDisposable,mkdir,symlink,cp,copyFile,readFile,readdir,appendFile,access,rename} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {resolve,join} from 'node:path'
 import {createServer} from 'node:net'
@@ -27,6 +27,7 @@ const reserve=createServer()
 reserve.listen(0,'127.0.0.1')
 await once(reserve,'listening')
 const port=reserve.address().port,home='http://127.0.0.1:'+port
+assert(![4321,4322,4332,17880,17881].includes(port))
 const {ui,profile}=edition(true,String(port))
 const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^NEXUS_|^PG[A-Z]|^DATABASE_URL$|^OPENAI_|^ANTHROPIC_/i.test(key)))
 Object.assign(env,{NEXUS_PREVIEW_PORT:String(port),NEXUS_CODEX_BIN:join(root,'no-external-engine')})
@@ -90,6 +91,13 @@ try{
   assert.deepEqual(errors,[])
   await mkdir('.local/research-check',{recursive:true})
   await p.screenshot({path:'.local/research-check/codex-preview-1440.png'})
+  await p.goto(home+'/#/assistant')
+  await p.locator('.nx-reconnect summary').click({timeout:10000})
+  assert.equal(await p.locator('.nx-reconnect code').innerText(),'NEXUS_PREVIEW_PORT='+port+' npm run codex:preview')
+  await p.setViewportSize({width:320,height:760})
+  assert.ok(await p.locator('.nx-reconnect').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+  await browser.close()
+  browser=undefined
   // Create and consume the short-lived token within the child process only.
   const pair=run(['--input-type=module','-e',[
     "process.argv.push('--preview')",
@@ -110,6 +118,46 @@ try{
   assert.match(again.log,/源码不同/)
   assert.equal((await serviceHealth(port)).instance,health.instance)
   assert.equal(await readFile(join(root,ui,'index.html'),'utf8'),index)
+  // A healthy PostgreSQL + worker process is insufficient if the local web
+  // entry or one of its assets was removed. Never rebuild over a live site.
+  const assets=Array.from(index.matchAll(/(?:src|href)="\/(assets\/[\w.-]+\.(?:js|css))"/g),m=>m[1])
+  assert.ok(assets.some(a=>a.endsWith('.js'))&&assets.some(a=>a.endsWith('.css')))
+  for(const name of ['index.html',...assets]){
+    const file=join(root,ui,name)
+    await rename(file,file+'.offline')
+    try{
+      for(const args of [['--status'],[]]){
+        const broken=run(args)
+        assert.equal((await broken.exited)[0],1)
+        assert.match(broken.log,/首页|入口资源/)
+        assert.doesNotMatch(broken.log,/已开启 Codex/)
+      }
+      await assert.rejects(access(file))
+      assert.equal((await serviceHealth(port)).instance,health.instance)
+    }finally{await rename(file+'.offline',file)}
+  }
+  const pending=run(['--input-type=module','-e',[
+    "process.argv.push('--preview')",
+    "const {chatLink}=await import('./scripts/codex-chat.mjs')",
+    "const {writeFile}=await import('node:fs/promises')",
+    "await writeFile('pending-link',await chatLink(),{mode:0o600,flag:'wx'})",
+  ].join(';')],true)
+  assert.equal((await pending.exited)[0],0)
+  main.child.kill('SIGTERM')
+  await main.exited
+  const restarted=run([])
+  await until(restarted,()=>restarted.log.includes('后台 2/2'))
+  assert.notEqual((await serviceHealth(port)).instance,health.instance)
+  const check=run(['--input-type=module','-e',[
+    "process.argv.push('--preview')",
+    "const {chatLink}=await import('./scripts/codex-chat.mjs')",
+    "const {readFile}=await import('node:fs/promises')",
+    "const stale=await readFile('pending-link','utf8')",
+    "if((await fetch(stale,{redirect:'manual'})).status!==404)process.exit(2)",
+    "if((await fetch(await chatLink(),{redirect:'manual'})).status!==303)process.exit(3)",
+  ].join(';')],true)
+  assert.equal((await check.exited)[0],0)
+  console.log('PASS 自定义预览端口配对提示、首页及入口资源检查、重启前未用票据失效。')
   for(const task of running)assert.doesNotMatch(task.log,/codex-pair\/|[a-f0-9]{32,}/)
   console.log('PASS 预览标识、一次性配对和重复票据拒绝。源文件变更后明确提示，无热替换或重启。')
 }finally{

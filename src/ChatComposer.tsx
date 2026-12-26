@@ -116,12 +116,14 @@ function ModelIssue({engine,retry,retrying,hideLink}:Pick<Props,'engine'|'retry'
   // Build metadata selects help text only. Neither a port nor a build label
   // says whether the user has paired this browser.
   const preview=!!import.meta.env.NEXUS_PREVIEW_BUILD
+  const port=window.location.port
+  const previewCommand=(port&&port!=='4332'?'NEXUS_PREVIEW_PORT='+port+' ':'')+'npm run codex:preview'
   const label=codex?'Codex 暂不可用':
     (engine.state==='missing'?'未配置本机模型':'本机模型暂不可用')
   return <div className="nx-model-issue" role="status" id="nx-model-issue">
     {connect&&pairingPrompt(engine.detail)?<details className="nx-reconnect">
       <summary>{preview?'重新配对独立预览':'从原入口重新配对'}<ChevronDown size={13}/></summary>
-      <p>{preview?<>请在项目里运行 <code>npm run codex:preview</code>，回到独立预览。</>:
+      <p>{preview?<>请在项目里运行 <code>{previewCommand}</code>，回到独立预览。</>:
         <>使用「打开 Nexus Codex」或在项目里运行 <code>npm run codex</code>。</>}</p>
       <p>在此浏览器打开原工作区的新链接，再回来点「重新检查」。一次性链接 90 秒内有效。</p>
     </details>:connect?<span>请检查本机 Codex 是否已安装并登录。</span>:<details><summary>{label}<ChevronDown size={13}/></summary>
