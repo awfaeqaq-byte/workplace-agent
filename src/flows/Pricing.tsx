@@ -16,7 +16,6 @@ const readings = [
   ['vendor','只到 S8'],['internal','只到 K9'],['narrow','同时缩至甲线'],['off','停止跟进'],
 ]
 function Sources({data:d}:FlowProps<Active>) {
-  const stopped = d.queue?.status === 'locked'
   const deadline = (d.deadline > 1440 ? '周三 ' : '周二 ') + time(d.deadline)
   const applicable = d.notice && d.notice.effective <= d.rateAt
   return <section className="panel bx-card">
@@ -26,7 +25,7 @@ function Sources({data:d}:FlowProps<Active>) {
     <div className="bx-evidence">
       <article><span className="bx-icon"><FileText/></span><div>
         <div className="bx-row bx-spread"><b>会议承诺</b><small>M-01 · 周一纪要</small></div>
-        <p>林岚负责{stopped?'甲线':'两条线路'}，{deadline} 前提交运价。</p>
+        <p>林岚负责两条线路，{deadline} 前提交运价。</p>
         <div className="bx-caption">计价基准仍为周二 {time(d.rateAt)}。</div></div>
       </article>
       <article><span className="bx-icon"><Fuel/></span><div>
@@ -115,6 +114,7 @@ function Verified(props:FlowProps<Active>) {
 }
 function Waiting({data:d,actor,send,busy}:FlowProps<Active>) {
   const queue = d.queue!
+  const awaitingApplicable = d.mode === 'late' && queue.pending.includes('S8')
   const wake = (event:string)=>void send({op:'wake',event})
   return <section className="panel bx-card">
     <div className="bx-row bx-spread"><h3 className="bx-title">等待交叉核验</h3>
@@ -122,9 +122,9 @@ function Waiting({data:d,actor,send,busy}:FlowProps<Active>) {
     </div>
     <div className="bx-wait-clock"><Clock3/><div><b>08:30</b><div>最迟复查时间</div></div></div>
     <div className="bx-caption">模拟时钟 · 本地事件回放</div>
-    <p className="bx-copy">等待原文与内部核价，两项一致才试算。日报没有更新，后台也会按时复查。</p>
+    <p className="bx-copy">{awaitingApplicable?'已有通知不适用于本次计价，等待适用版本；S8 与 K9 一致才试算。':'等待原文与内部核价，两项一致才试算。'}日报没有更新，后台也会按时复查。</p>
     {(['S8','K9'] as const).map(id=><div key={id} className="bx-row bx-spread bx-lane"><span>{id==='S8'?'供应商更新 S8':'内部核价 K9'}</span>
-      <span className={'bx-pill'+(queue.pending.includes(id)?' warm':'')}>{queue.pending.includes(id)?'等待中':'已核实'}</span></div>)}
+      <span className={'bx-pill'+(queue.pending.includes(id)?' warm':'')}>{queue.pending.includes(id)?(id==='S8'&&awaitingApplicable?'待适用版本':'等待中'):queue.conflict?'已收到':'已核实'}</span></div>)}
     {queue.conflict && <div className="bx-callout"><b>两份依据相差 0.10 元／升</b><p>S8 为 0.40 元／升，K9 为 0.30 元／升。暂停备稿，等待一致的核价版本。</p></div>}
     {actor==='director' && <>
       <div className="bx-row bx-gap">
