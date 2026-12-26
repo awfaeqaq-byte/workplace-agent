@@ -8,6 +8,7 @@ import {sources,type Engine,type Source,type Turn} from '../shared/chat.ts'
 import {localSearchSite,type WebTask} from '../shared/web-intent.ts'
 import {draftIssue,limits,watchInput,type ChatMode} from './chat-draft.ts'
 import {watchDraft} from './watch-intent.ts'
+import {calendarLabel} from '../shared/live-calendar.ts'
 import {chatMeeting} from './meeting-intent.ts'
 import {simpleReviewAddress} from './workbench-intent.ts'
 
@@ -64,7 +65,7 @@ type Props={
   empty:boolean;computer:boolean;browserOnly:boolean;disabled:boolean;sending:boolean
   engine:Engine;last?:Turn;blocked:string|false;input:RefObject<HTMLTextAreaElement|null>
   update:(text:string)=>void;setSource:(source:Source)=>void;setMode:(mode:ChatMode)=>void
-  setMinutes:(minutes:number)=>void;toggleComputer:(on:boolean)=>void
+  setMinutes:(minutes:number|undefined)=>void;toggleComputer:(on:boolean)=>void
   retry:()=>void;retrying:boolean;stop:()=>void;submit:(mode:ChatMode,goal:string)=>void
   fill:(s:string)=>void;reviewWeb:()=>void
 }
@@ -147,7 +148,11 @@ export function ChatComposer({
   const localChoices=auto&&(missing||engine.state==='error')
   const examples=computer?(browserOnly?browserTasks:tasks):mode==='watch'?monitoring:mode==='studio'?execution:
     localChoices?quickWork:team?personal:suggestions
-  const cadence=mode==='watch'?(minutes??watchInput(text)?.minutes??1440):undefined
+  const detected=mode==='watch'?watchInput(text):undefined
+  const suggested=detected?.calendar?'指定时刻':detected?.cadenceNote?'待核对':
+    detected&&![60,1440,10080].includes(detected.minutes)?'每 '+detected.minutes+' 分钟':''
+  const cadence=minutes??(suggested?'suggested':detected?.minutes??1440)
+  const scheduleSummary=detected?.calendar?calendarLabel(detected.calendar):detected?.cadenceNote
   const needsModel=chatting&&!meeting&&!review&&!watch&&(missing||engine.state==='error'&&!localWeb)
   const description=[issue&&'nx-input-issue',needsModel&&'nx-model-issue',codex&&'nx-codex-scope'].filter(Boolean).join(' ')
   const hint=localChoices?'可以先核阅网页、整理会议或设置长期跟进。':
@@ -231,8 +236,9 @@ export function ChatComposer({
           {computer?<button type="button" className="nx-mode" disabled={disabled} onClick={()=>toggleComputer(false)} title="切回普通对话，保留工作区" aria-label="切回普通对话">
             <Monitor size={15}/>电脑模式<X size={14}/>
           </button>:mode==='watch'?<label className="nx-chat-source">
-            <Clock3 size={15}/>{cadence===60?'每小时':cadence===1440?'每天':'每周'}<ChevronDown size={13}/>
-            <select aria-label="复查周期" value={cadence} onChange={e=>setMinutes(Number(e.target.value))}>
+            <Clock3 size={15}/>{cadence==='suggested'?suggested:cadence===60?'每小时':cadence===1440?'每天':'每周'}<ChevronDown size={13}/>
+            <select aria-label="复查周期" value={cadence} onChange={e=>setMinutes(e.target.value==='suggested'?undefined:Number(e.target.value))}>
+              {suggested&&<option value="suggested">{scheduleSummary||suggested}</option>}
               <option value={60}>每小时</option><option value={1440}>每天</option><option value={10080}>每周</option>
             </select>
           </label>:mode==='studio'?<span className="nx-context"><Workflow size={15}/>任务草稿</span>:team?
@@ -254,6 +260,7 @@ export function ChatComposer({
         </div>
       </form>
       {!chatting&&<p className="nx-transfer-note" role="status">
+        {scheduleSummary&&<span>{minutes===undefined?scheduleSummary:'已改用手选固定间隔，原话中的日期和时刻不生效。'}</span>}
         {mode==='watch'?'下一步核对目标、资料和周期，确认后才开始跟进。':'下一步添加资料、选择工具，确认后才开始执行。'}
         <span>不会带入对话记录。</span>
       </p>}

@@ -10,6 +10,7 @@ import {sensitive} from '../chat/content.ts'
 import {investigatePolicy} from './policy.ts'
 import {investigateCrm} from './research-crm.ts'
 import {investigateBid} from './bid.ts'
+import {meetingReport} from '../meetings/followup.ts'
 
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex')
 const always=['更正','暂停','调整','到期','撤销','延期','发布','更新','取消','停机','恢复','成交','价格','成本','风险','履约','招标','交付','预算','库存','税率','中标','销量','效率','良品率','会议','承诺','订单','回款','设备','产能','上市','融资','政策','原油','运费','汇率','工业','产量','采购','安全','漏洞','供应商','增长','需求','变更','客户','合同','降价','版本','扩建','故障','影响','release','update','deadline']
@@ -162,6 +163,10 @@ export async function investigateLive(job:LiveJob,signal:AbortSignal,transport?:
 }
 async function investigate(job:LiveJob,signal:AbortSignal,localOnly:boolean,transport?:Network):Promise<LiveRun>{
   if(job.sourceEpoch)job={...job,runs:job.runs.filter(r=>r.sourceEpoch===job.sourceEpoch)}
+  // Meeting timestamps and line references are not measured quantities.
+  signal.throwIfAborted()
+  const meeting=meetingReport(job)
+  if(meeting)return meeting
   if(job.workFile&&!job.notes)throw Error('未能核实工作文件版本，请重新选择并授权。')
   if(job.bid)return investigateBid(job,signal)
   if(job.crm)return investigateCrm(job,signal,transport)

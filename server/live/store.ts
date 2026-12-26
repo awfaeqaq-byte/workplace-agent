@@ -3,11 +3,13 @@ import {finishBridgeEvents} from '../bridge/events.ts'
 import {randomUUID} from 'node:crypto'
 import type {Pool} from 'pg'
 import type {LiveCommand, LiveJob, LiveRun, LiveState} from '../../shared/live.ts'
+import {nextPeriodAt} from '../../shared/live-calendar.ts'
 import {decideCase,refreshPending,rememberFailure,rememberRun,setMemory,watchDeadline} from './notebook.ts'
 import {type Client, type Context, fail, scoped, setScope, tx} from '../store.ts'
 import {applyProof,retireProofs,reviseReview,type Captured} from './policy-proof.ts'
 import {bidScope} from './bid.ts'
 import {meetingClaim} from '../../shared/meeting-minutes.ts'
+import {markConfirmedMeeting} from '../meetings/followup.ts'
 import {bindWorkFile,pendingWorkFiles,saveGrant,sourceAuthority,workSnapshot,workVersion,type WorkGrant,type WorkSnapshot} from './work-files.ts'
 
 // Live jobs use wall time. They never enter the sales simulator's clock or worker queue.
@@ -153,6 +155,7 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
             fail(409,'这条会议原话已有跟进。请回到会议纪要核对原职责和最新状态。')
         }
       }
+      markConfirmedMeeting(s,job,cmd.key)
       await c.query('INSERT INTO live_jobs(id,tenant,scope,ready_at,body) VALUES($1,$2,$3,$4,$5)',
         [job.id,s.tenant,scopeOf(s),now,job])
       if(job.workFile)await saveGrant(c,job.id,await bindWorkFile(c,s,job.workFile))
@@ -196,7 +199,7 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
           // nextAt may already be shortened by the deadline being changed.
           // Older jobs predate periodAt; recover the cycle from their last run.
           const cycle=job.periodAt?Date.parse(job.periodAt):job.runs[0]?
-            Date.parse(job.runs[0].at)+job.everyMinutes*60_000:Date.parse(job.nextAt)
+            nextPeriodAt(job,Date.parse(job.runs[0].at)):Date.parse(job.nextAt)
           job.nextAt=new Date(watchDeadline(job,cycle)).toISOString()
         }
         break
@@ -231,7 +234,9 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
           delete job.reviewedAt
           refreshPending(job)
         }
+        if(!isDeepStrictEqual(job.calendar,input.calendar)||job.everyMinutes!==input.everyMinutes)delete job.periodAt
         Object.assign(job,input)
+        if(!input.calendar)delete job.calendar
         if(!input.workFile)delete job.workFile
         if(job.bindingLost){delete job.bindingLost;delete job.bindingLostAt;delete job.error}
         if(!input.crm)delete job.crm
@@ -422,7 +427,7 @@ export async function finishLive(pool:Pool,claim:Claim,outcome:Outcome):Promise<
       if(latest!==claim.work.version){
         // A new version won the race. Never file or alert on a stale report.
         const now=Date.now()
-        const at=job.onFileChange?Math.max(now,claim.startedAt+10000):now+job.everyMinutes*60_000
+        const at=job.onFileChange?Math.max(now,claim.startedAt+10000):nextPeriodAt(job,now)
         job.status=job.onFileChange?'queued':'failed'
         job.nextAt=new Date(watchDeadline(job,at)).toISOString()
         if(job.onFileChange)job.fileCheckAt=job.nextAt
@@ -454,7 +459,9 @@ export async function finishLive(pool:Pool,claim:Claim,outcome:Outcome):Promise<
       // Coalesce missed intervals after sleep. If the reminder became due
       // during this run, retry immediately once, including on read failure.
       const now=Date.now()
-      const cycle=now+job.everyMinutes*60_000
+      // A calendar schedule keeps its local wall time, even after an early
+      // file event or a late wake. Fixed intervals start at completion.
+      const cycle=nextPeriodAt(job,now)
       job.periodAt=new Date(cycle).toISOString()
       const deadline=bridgePending?now:watchDeadline(job,cycle,claim.startedAt)
       job.nextAt=new Date(Math.max(now,deadline)).toISOString()

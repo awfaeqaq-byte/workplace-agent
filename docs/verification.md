@@ -6,6 +6,9 @@
 
 | 关注点 | 正式回归 | 关键断言 |
 |---|---|---|
+| 约定时间 | [日历计划](../test/live-calendar.test.ts)、[时区选择](../test/live-calendar-browser.mjs)、[实钟唤醒](../test/live-calendar-wakeup.mjs) | 提前核对不推迟约定。日历按保存时区计算。实钟专项另跑 `node test/live-calendar-wakeup.mjs` |
+| 会后履约核查 | [确认和办结](../test/meeting-followup-browser.mjs) | 本人确认后只登记一次，原话可追溯，改期和处理状态同步回纪要。实钟专项可设置 `NEXUS_TEST_MEETING_DUE=1` 运行 |
+| 执行中心草稿 | [表格和文件导入](../test/studio-start.mjs) | 使用示例不覆盖未提交的草稿，导入与输入并发时保留新文字，缺少模型时可改用本地核算 |
 | 入口和复查记录 | [意图分流](../test/workbench-routing.mjs)、[历史定位](../test/review-feed-browser.mjs) | 先展示操作范围，跳转保持草稿，只在原岗位定位到当轮结果 |
 | 文件持续跟进 | [工作文件](../test/live-work-files.test.ts)、[完整操作](../test/live-work-source-browser.mjs) | 同一份文件更新才延续基线。授权或文件失效时暂停。复查中途换版会丢弃旧结果 |
 | 建议登记与回执 | [收件箱](../test/companion-duty-browser.mjs) | 双标签并发创建一次，重访直接定位原职责。同名建议不能互相代替 |

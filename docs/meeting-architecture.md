@@ -42,6 +42,10 @@ flowchart TB
     Y --> Q
     J -->|"按原话和编号找回"| Q
     Q -->|"本人确认"| I["进入已有职责或建立新职责"]
+    I --> W1["本岗核查 · 原话、前置条件、下次提醒"]
+    W1 -->|"改期或到点，复用同一事项"| W1
+    W1 -->|"本人登记完成记录或凭证编号"| W2["办结并暂停复查"]
+    W2 --> W3["原纪要显示进度，凭证保留在原职责"]
   end
 ```
 
@@ -58,6 +62,23 @@ flowchart TB
 | 普通话转写 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 提供本机推理与 [Zipformer CTC 权重](https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16) | [独立进程](../server/meetings/speech.ts)处理 16 kHz 单声道音频。输入有尺寸、并发和超时上限，写入前再查同一场授权。长录音分段，疑难词由本人校对 |
 | 本机记录到纪要 | [Meetily](https://github.com/Zackriya-Solutions/meetily) 与 [听记](https://github.com/baigong-ai/Tingji) 提供本地会议记录、整理的产品参照 | [本机提炼](../shared/meeting-minutes.ts)保留原文位置与变更链。[可选模型整理](../server/meetings/brief.ts)输出结构化结果，缺乏支撑的行动降为待确认，关键引用不存在时拒绝结果。这两套判断均由 Nexus 实现 |
 | 本机浏览器 | [Orca](https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/orcad/browser-providers/chromium/external-chromium-snapshot-fallback.ts#L123-L165) 读取前后复核页面，[nanoMuse](https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/nanomuse/tools/browser.py#L592-L626) 接管后重新读取现场 | [连续网页操作](local-web-continuity.md)用工作区、会话和页面版本校验上轮结果。新标签只点击一次。会议邀请走本机入口，不能把会议口令当搜索词 |
+
+## 会后怎样追到办结
+
+在纪要中选「核对跟进」，逐条核实发言人、事项、前置条件和时间。只将选中的原话和更正用于当前岗位。继续到职责草稿后，保留原话和固定间隔，在 30 分钟内点「开始调查」。留空具体核查时间时，只按间隔复查。若已单独授权会中自动建立提醒，可直接点「查看已有职责」。
+
+| 接下来发生什么 | 管家怎样处理 |
+| --- | --- |
+| 会议提到下午三点、价格或数量 | 按原话、条件和核查提醒记录。时间和数字不会被拆成表格指标。没有外部查询、代办或自动通知他人 |
+| 说话人更正原承诺，或本人手动改期 | 在同一条跟进中保留依据。会中更正只作用于仍属于本次授权、未到期且未经本人改动的提醒。改期框先填入当前尚未到期的提醒。「待跟进」与导出的核查单同时保留原核查时间和当前安排 |
+| 到了核查时间 | 本机服务运行时，即使关闭网页也能复查。到点只提示本人核对进度和凭证，不能证明对方完成了承诺 |
+| 本人登记完成记录或凭证编号 | 「待跟进」里的事项办结，停止这条职责的复查。原纪要和已关联的本岗存档可查看进度与时间，凭证内容留在原职责。再次跟进需重新安排时间，并恢复已暂停的职责 |
+
+[会后核查](../server/meetings/followup.ts)只在登记前暂存岗位、工作区、设备、会话版本和已确认文字的摘要。重启服务、换岗、超时或修改文字后需回到原话重新核对。登记成功后，职责与原话一同保存在本岗数据中。重试相同操作会返回原任务，同场同一句不会重复派生跟进。若后来改用工作文件、日历计划、公开检索等方式，原会议事项的凭证不能暂停新的调查。
+
+**已有记录**沿用原来的查看和提醒权限。旧版原话、复制来的会议格式、未核实来源的纪要不会自动新增可办结事项。已关联的旧提醒仍按原定时间提醒，若需新建跟进，应先核对原职责并处理重复安排。
+
+执行 [`node --test test/meeting-followup.test.ts`](../test/meeting-followup.test.ts) 可复核角色、时限和来源。构建前端后运行 [`NEXUS_TEST_MEETING_DUE=1 node test/meeting-followup-browser.mjs`](../test/meeting-followup-browser.mjs)，用临时数据库和合成字幕验证入会、改期、关闭页面后到点唤醒、登记凭证和回看存档。
 
 ## 三个容易出错的地方
 

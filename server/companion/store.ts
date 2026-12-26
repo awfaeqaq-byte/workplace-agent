@@ -25,7 +25,8 @@ async function receipts(c:Client,s:Context,entries:Card[]){
     SELECT i.request_id AS registration, j.id AS job,
       COALESCE(j.body->>'status','deleted') AS status,
       j.body#>>'{runs,0,at}' AS "checkedAt", j.body->>'nextAt' AS "nextAt",
-      (j.body->>'everyMinutes')::int AS minutes, (j.body#>>'{book,checks}')::int AS checks,
+      (j.body->>'everyMinutes')::int AS minutes, j.body->'calendar' AS calendar,
+      (j.body#>>'{book,checks}')::int AS checks,
       CASE WHEN j.body->>'status'='paused' AND j.body->>'bindingLost'='true' THEN 'permission'
            WHEN j.body->>'goal'<>k.goal THEN 'updated'
            WHEN j.body->>'error' IS NOT NULL THEN 'error'

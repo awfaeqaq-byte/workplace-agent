@@ -1,3 +1,6 @@
+import {calendarGuardText,calendarIntentPrefix} from './calendar-intent.ts'
+import type {CalendarSchedule} from './live-calendar.ts'
+
 export const memoryKinds={
   watch:'持续关注',task:'待办',preference:'习惯偏好',interest:'兴趣线索',decision:'已接受的跟进',
 } as const
@@ -6,7 +9,7 @@ export const sourceLabels={turn:'本人对话',note:'本人补充',decision:'已
 export type Citation={source:keyof typeof sourceLabels; quote:string; at:string; ref:string}
 export type CompanionProgress={
   status:'queued'|'active'|'running'|'paused'|'revoked'|'failed'|'deleted'
-  job?:string;checkedAt?:string;nextAt?:string;minutes?:number;checks?:number
+  job?:string;checkedAt?:string;nextAt?:string;minutes?:number;checks?:number;calendar?:CalendarSchedule
   reason?:'due'|'changes'|'quiet'|'error'|'updated'|'permission'
 }
 export type CompanionOrigin={id:string;version:number}
@@ -100,9 +103,10 @@ export function watchCadence(text:string):{minutes:number;cadenceNote?:string}{
 }
 
 export function isDirectWatch(text:string){
-  if(indirect(text))return false
-  const s=text.normalize('NFKC').trim().replace(/\s/g,'').replace(cadence,'每天')
+  const guarded=calendarGuardText(text)
+  if(indirect(guarded))return false
+  const s=calendarIntentPrefix(guarded.trim().replace(/\s/g,'')).replace(cadence,'每天')
   return !indirect(s)&&/^(?:请|麻烦)?(?:你)?(?:帮我|替我|给我)?(?:我想|我要|我希望|我需要)?(?:你)?(?:从(?:现在|今天|明天)(?:起|开始)?[, ]*)?(?:长期|持续|定期|一直|每天|每周|每月|每个工作日|帮我盯|提醒我|盯(?:住|着)|关注|跟踪|追踪|留意|监控|跟进|检查|复查|核对|查询)/.test(s)&&
     /持续|每天|每周|每月|每个工作日|定期|一直|提醒我|帮我盯|长期/.test(s)&&
-    /追踪|跟踪|提醒|复查|关注|检查|盯|查询|监控|留意|核对|跟进/.test(s)
+    /追踪|跟踪|提醒|复查|关注|检查|盯|查询|监控|留意|核对|跟进|查看|复核|监测|核查/.test(s)
 }

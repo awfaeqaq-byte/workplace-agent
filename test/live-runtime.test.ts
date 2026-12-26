@@ -11,6 +11,8 @@ import {type LiveInput, type LiveJob, type LiveRun} from '../shared/live.ts'
 import {initLiveStore,applyLive,claimLive,finishLive,readLive,renewLive,liveBadges,wakeForFile,monitoredFiles} from '../server/live/store.ts'
 import {feedSampler} from '../server/live/changes.ts'
 import {startLiveRuntime} from '../server/live/runtime.ts'
+import {parseLive} from '../server/live/http.ts'
+import {nextCalendarAt} from '../shared/live-calendar.ts'
 
 const dir=await mkdtemp(join(tmpdir(),'nexus-live-'))
 process.env.NEXUS_DATA_DIR=dir
@@ -46,6 +48,62 @@ after(async()=>{
   if(!db)return
   await db.stop()
   await rm(dir,{recursive:true,maxRetries:3})
+})
+
+test('日历调度 · 严格验证时区与有序星期，不能静默归为按分钟复查',()=>{
+  const calendar={timeZone:'Asia/Shanghai',at:'09:30',weekdays:[1,2,3,4,5]}
+  const command=(value:unknown,everyMinutes=1440)=>parseLive({op:'create',input:{...input,everyMinutes,calendar:value}})
+  const parsed=command(calendar)
+  assert.ok(parsed.op==='create')
+  assert.deepEqual(parsed.input.calendar,calendar)
+  assert.throws(()=>command(calendar,30),{statusCode:422})
+  for(const bad of [{at:'9点'},{timeZone:'not/a-zone'},{weekdays:[0]},{weekdays:[2,1]},{weekdays:[1,1]},{secret:'no'}]){
+    assert.throws(()=>command({...calendar,...bad}),{statusCode:422})
+  }
+  assert.equal(parseLive({op:'create',input}).op,'create')
+})
+
+test('日历调度 · 首次立即检查，手动执行、宕机补查和失败不推迟约定，重新编辑可回到固定间隔',async()=>{
+  const twoDaysLater=new Date(Date.now()+2*86400000)
+  const calendar={timeZone:'UTC',at:'09:30',weekdays:[twoDaysLater.getUTCDay()||7]}
+  const timed={...input,everyMinutes:1440,calendar}
+  const expected=new Date(nextCalendarAt(calendar,Date.now())).toISOString()
+  const key=randomUUID()
+  const job=(await applyLive(pool,session,{op:'create',input:timed,key})).jobs[0]
+  await assert.rejects(applyLive(pool,session,{op:'create',input:{...timed,calendar:{...calendar,at:'09:31'}},key}),{statusCode:409})
+  const run=async(name:string,ok=true)=>{
+    const task=await claimLive(pool,30000)
+    assert.ok(task)
+    assert.equal(task.job.id,job.id)
+    assert.ok(await finishLive(pool,task,ok?{result:sample(name)}:{error:name}))
+    return current()
+  }
+  const first=await run('确认后立即查一次')
+  assert.equal(first.periodAt,expected)
+  assert.equal(first.nextAt,expected)
+  await applyLive(pool,session,{op:'run',...stamp(first)})
+  assert.equal((await run('额外手动复核')).nextAt,expected)
+  await pool.query("UPDATE live_jobs SET ready_at=clock_timestamp()-interval '21 days'")
+  await initLiveStore(pool)
+  const caught=await run('已合并错过的检查')
+  assert.equal(caught.runs.length,3)
+  assert.equal(caught.nextAt,expected)
+  assert.equal(await claimLive(pool,30000),null)
+  await applyLive(pool,session,{op:'run',...stamp(caught)})
+  const failed=await run('上游暂时不可用',false)
+  assert.equal(failed.status,'failed')
+  assert.equal(failed.nextAt,expected)
+  await applyLive(pool,session,{op:'pause',...stamp(failed)})
+  await applyLive(pool,session,{op:'update',...stamp(await current()),input})
+  const edited=await current()
+  assert.equal(edited.calendar,undefined)
+  assert.equal(edited.periodAt,undefined)
+  assert.equal(edited.nextAt,null)
+  assert.equal(await claimLive(pool,30000),null)
+  await applyLive(pool,session,{op:'resume',...stamp(edited)})
+  const now=Date.now()
+  const fixed=await run('重新按分钟跟踪')
+  assert.ok(Date.parse(fixed.nextAt!)>=now+60_000&&Date.parse(fixed.nextAt!)<=Date.now()+60_000)
 })
 
 test('持续调查 · 角色和浏览器互不访问，旧身份与旧版本不能写回',async()=>{

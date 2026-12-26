@@ -5,6 +5,7 @@ import {ownLocalJob} from '../../shared/meeting-guests.ts'
 import {sameMeetingObject} from '../../shared/meeting-desk.ts'
 import type {Sharing} from './guests.ts'
 import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
+import {markAutomaticMeeting,untouchedReminder} from './followup.ts'
 import {roomLimits,statements,wall,type RoomInvite,type RoomView,type RoomNote,type Statement} from '../../shared/meeting-room.ts'
 
 type RecordRef={id:string;owner:string;subject:string;quote:string;due:string;stamp:string;rev:number;active:boolean}
@@ -17,7 +18,8 @@ export type Room={
 }
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const stamp=(j:LiveJob)=>hash([j.goal,j.notes,j.reviewAt,j.everyMinutes,j.feed,j.urls,j.query,j.research,j.crm,j.policy,j.bid,j.onFileChange,
-  j.onSignal,j.approved,j.book?.pinned||'',j.book?.cases.some(c=>c.state!=='suggested'&&c.state!=='expired')??false])
+  j.onSignal,j.approved,j.book?.pinned||'',j.book?.cases.some(c=>c.state!=='suggested'&&c.state!=='expired'&&!untouchedReminder(j,c))??false,
+  ...j.workFile?[['workFile',j.workFile]]:[],...j.calendar?[['calendar',j.calendar]]:[]])
 const readable=(j?:LiveJob)=>ownLocalJob(j)
 const scope=(s:Context)=>'live-'+s.actor
 async function lock(c:Client,id:string){
@@ -84,6 +86,7 @@ async function create(c:Client,s:Context,r:Room,item:Statement,at:string){
     notes:noteText(r.view.id,id,owner,quote,due),reviewAt:due,everyMinutes:1440,
     status:'queued',createdAt:at,nextAt:at,runs:[],rev:1
   }
+  markAutomaticMeeting(job)
   await c.query('INSERT INTO live_jobs(id,tenant,scope,ready_at,body) VALUES($1,$2,$3,$4,$5)',[id,s.tenant,scope(s),at,job])
   r.jobs.push({id,owner,subject,quote,due,rev:job.rev,stamp:stamp(job),active:true})
   r.view.created++
@@ -108,6 +111,7 @@ async function adjust(c:Client,r:Room,entry:RecordRef,item:Statement,at:string,r
   }
   const due=item.due!
   j.notes=noteText(r.view.id,j.id,entry.owner,entry.quote,due,item.quote)
+  markAutomaticMeeting(j)
   j.reviewAt=due
   start(j,at)
   await save(c,j)

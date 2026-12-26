@@ -17,10 +17,12 @@ import {bidSchema,bidScope} from './bid.ts'
 import {investigateLive} from './investigate.ts'
 import {WorkFiles} from '../agent/files.ts'
 import {textFile} from '../../shared/workspace.ts'
+import {isCalendarSchedule,type CalendarSchedule} from '../../shared/live-calendar.ts'
 
 const safe=(max:number,min=0)=>z.string().trim().min(min).max(max).refine(t=>!sensitive(t))
 const input=z.strictObject({
   goal:safe(300,2), notes:safe(30_000), query:safe(100),
+  calendar:z.custom<CalendarSchedule>(isCalendarSchedule).optional(),
   workFile:z.strictObject({name:safe(140,1).refine(name=>textFile.test(name)),version:z.uuid(),confirmed:z.literal(true)}).optional(),
   research:researchSchema.optional(),
   bid:bidSchema.optional(),
@@ -47,6 +49,8 @@ const schema=z.discriminatedUnion('op',[
 export function parseLive(raw:unknown):LiveCommand{
   const parsed=schema.safeParse(raw)
   if(!parsed.success){
+    if(parsed.error.issues.some(issue=>issue.path.includes('calendar')))
+      fail(422,'请核对复查时区、星期和具体时刻。')
     if(parsed.error.issues.some(issue=>issue.path.includes('bid')))fail(422,'请确认本岗位授权，填写完整投标信息、投标回执和公告来源。')
     if(parsed.error.issues.some(issue=>issue.path.includes('research')))fail(422,'请核对查证范围、公开主题、域名与预算，避免内部编号或敏感内容。')
     if(parsed.error.issues.some(issue=>issue.path.at(-1)==='reviewAt'))
@@ -56,6 +60,7 @@ export function parseLive(raw:unknown):LiveCommand{
   const cmd=parsed.data
   if('input' in cmd){
     const data=cmd.input
+    if(data.calendar&&data.everyMinutes!==1440)fail(422,'请单独选择按时刻或按固定间隔复查。')
     if(data.workFile&&(data.feed||data.notes))fail(422,'工作区文件、专属 CSV 和粘贴的资料只能选择一种。')
     const local=!!(data.workFile||data.feed||data.notes)
     if(data.bid){

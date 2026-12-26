@@ -6,12 +6,13 @@ import {fragments,identify,localDate,matchMeetingDuties,meetingAnchor,meetingDra
 import {dayAt,type RoomNote} from '../shared/meeting-room.ts'
 import {Confirm,Overlay} from './ui.tsx'
 import {MeetingRoom} from './MeetingRoom.tsx'
+import {preparePrivateDuty} from './meeting-followup.ts'
 import {meetingEntry} from './meeting-intent.ts'
 import {useOpeningDraft} from './use-opening-draft.ts'
 import {containsPrivateGoal} from './workbench-intent.ts'
 import {MeetingLeave,useMeetingActivity,useMeetingExit} from './meeting-leave.tsx'
 import {MeetingMinutes,MinutesArchive,useMinuteOptions} from './MeetingMinutes.tsx'
-import type {MinuteItem,MinuteRecord} from '../shared/meeting-minutes.ts'
+import {meetingClaim,meetingOutcome,type MinuteItem,type MinuteRecord} from '../shared/meeting-minutes.ts'
 import {workspaceOwner,workspaceFetch} from './workspace-intent.ts'
 import './meeting-desk.css'
 import './meeting-media.css'
@@ -36,10 +37,15 @@ function reviewRow(item:MeetingItem,session:Session,match:ReturnType<typeof matc
   const old=session.drafts[meetingAnchor(item)],key=token(item)
   const same=old&&token(old)===key
   const hidden=session.dismissed.includes(key)
-  const canPrepare=!hidden&&!running&&!ambiguous&&item.kind!=='cancelled'
-  const category:Category=revised||ambiguous?'confirm':running||item.kind==='cancelled'?'closed':
+  // A paused duty still owns the original quote. A later, explicit
+  // correction may be used only after the old version is stopped.
+  const quotes=item.quotes.map(q=>(q.speaker||'未标注发言人')+'　'+q.text).join('\n')
+  const paused=!running&&!ambiguous?match.related.find(j=>j.status==='paused'&&meetingClaim(j.notes,j.id)?.evidence===quotes):undefined
+  const linked=running??paused
+  const canPrepare=!hidden&&!linked&&!ambiguous&&item.kind!=='cancelled'
+  const category:Category=revised||ambiguous?'confirm':linked||item.kind==='cancelled'?'closed':
     uncertain(item)||!item.owner||!item.due||item.condition?'confirm':'clear'
-  return {key,item,...match,old,same,hidden,canPrepare,category,selected:canPrepare&&session.selected.includes(key)}
+  return {key,item,...match,linked,old,same,hidden,canPrepare,category,selected:canPrepare&&session.selected.includes(key)}
 }
 type Speech={
   lang:string;continuous:boolean;interimResults:boolean;start:()=>void;abort:()=>void
@@ -62,22 +68,36 @@ function Evidence({item,locate}:{item:MeetingItem;locate?:(line:number)=>void}){
     </blockquote>)}
   </div>
 }
-function Editor({item,meeting,close,proceed}:{item:MeetingItem;meeting:Session;close:()=>void;proceed:(v:MeetingItem)=>void}){
+function Editor({item,meeting,close,proceed,sessionRev}:{item:MeetingItem;meeting:Session;close:()=>void;sessionRev:number
+  proceed:(v:MeetingItem,draft:ReturnType<typeof meetingDraft>)=>void}){
   // A question or proposed change does not establish an owner or an agreed
   // deadline. Only transfer information the reviewer actually confirmed.
   const [draft,setDraft]=useState(()=>uncertain(item)?{...item,owner:'',due:''}:item)
   const [allowed,setAllowed]=useState(false)
-  function update(change:Partial<MeetingItem>){setAllowed(false);setDraft({...draft,...change})}
+  const [pending,wait]=useState(false)
+  const [issue,warn]=useState('')
+  const sending=useRef<AbortController|undefined>(undefined)
+  useEffect(()=>()=>sending.current?.abort(),[])
+  function update(change:Partial<MeetingItem>){setAllowed(false);warn('');setDraft({...draft,...change})}
   const validTime=!draft.due||(/^\d{4}-/.test(draft.due)&&Date.parse(draft.due)>Date.now())
   const check=meetingDraft(validTime?draft:{...draft,due:''},meeting.id,meeting.day)
-  const valid=draft.owner.trim()&&draft.action.trim()&&validTime&&check.goal.length<=300&&check.notes.length<=30000
-  function submit(){
-    if(!valid||!allowed)return
+  const valid=draft.owner.trim()&&draft.action.trim()&&validTime&&check.goal.length<=300&&check.notes.length<=30000&&(!item.condition||draft.condition.trim())
+  async function submit(){
+    if(!valid||!allowed||sending.current)return
     if(draft.due&&Date.parse(draft.due)<=Date.now()){setAllowed(false);return}
-    proceed({...draft,owner:draft.owner.trim(),action:draft.action.trim(),condition:draft.condition.trim()})
+    const task=new AbortController()
+    sending.current=task
+    wait(true);warn('')
+    const item={...draft,owner:draft.owner.trim(),action:draft.action.trim(),condition:draft.condition.trim()}
+    try{
+      const prepared=await preparePrivateDuty(sessionRev,meetingDraft(item,meeting.id,meeting.day),task.signal)
+      if(!task.signal.aborted)proceed(item,prepared)
+    }catch(e){
+      if(!task.signal.aborted)warn(e instanceof TypeError||e instanceof DOMException?'暂时无法确认本岗跟进。原话仍在，请重试。':(e as Error).message)
+    }finally{sending.current=undefined;if(!task.signal.aborted)wait(false)}
   }
   return <Overlay title="核对跟进内容" sub="仅交给当前身份的管家" close={close} wide>
-    <div className="meet-edit">
+    <fieldset className="meet-edit" disabled={pending}>
       <Evidence item={item}/>
       {uncertain(item)&&<p className="meet-warning">这是待核问题或变更提议。请填写负责核实的人和核实内容，不要把发言当成承诺。</p>}
       <label>跟进事项<textarea aria-label="跟进事项" rows={2} value={draft.action} onChange={e=>update({action:e.target.value})}/></label>
@@ -88,16 +108,18 @@ function Editor({item,meeting,close,proceed}:{item:MeetingItem;meeting:Session;c
       {!validTime?<p role="alert" className="meet-warning">请选择未来的核查时间，或清空时间后只跟进事项。</p>:
         !draft.due&&<small>未设置具体时间，后续不会额外安排到点提醒。</small>}
       <label>前置条件和限制<input type="text" value={draft.condition} placeholder="无条件可留空" onChange={e=>update({condition:e.target.value})}/></label>
+      {item.condition&&!draft.condition.trim()&&<small role="alert">原话包含前置条件，请补全后再继续。</small>}
       <div className="meet-insight"><strong>建议先做</strong>{nextCheck(draft)}</div>
       {check.goal.length>300&&<p role="alert" className="meet-warning">请简化事项或条件，超出职责长度 {check.goal.length-300} 字。</p>}
       {check.notes.length>30000&&<p role="alert" className="meet-warning">原文过长，请先缩短会议输入。</p>}
       <label className="meet-allow"><input type="checkbox" checked={allowed} onChange={e=>setAllowed(e.target.checked)}/>
-        我有权将本条原话、更正和核对建议用于个人跟进，不通知他人。</label>
+        我有权将本条原话、更正和核对建议用于本岗位的私人核查和凭证记录，不通知他人。</label>
+      {issue&&<p className="meet-warning" role="alert">{issue}</p>}
       <div className="meet-line">
-        <small>下一页点击「开始调查」后才生效。</small>
-        <button className="btn primary" disabled={!allowed||!valid} onClick={submit}>继续到职责草稿<ArrowRight size={15}/></button>
+        <small>下一页请保留原话和固定间隔，在 30 分钟内点「开始调查」。登记凭证并办结后暂停复查。</small>
+        <button className="btn primary" disabled={!allowed||!valid} onClick={()=>void submit()}>{pending?'正在核对…':'继续到职责草稿'}<ArrowRight size={15}/></button>
       </div>
-    </div>
+    </fieldset>
   </Overlay>
 }
 
@@ -229,7 +251,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
   useEffect(()=>{
     memory.value=stored.current
     void load()
-    const hide=()=>{if(document.hidden)stop()}
+    const hide=()=>{if(document.hidden)stop();else if(stored.current.text.trim())void load()}
     document.addEventListener('visibilitychange',hide)
     window.addEventListener('pagehide',stop)
     return ()=>{
@@ -348,19 +370,25 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
       requestAnimationFrame(()=>transcript.current?.setSelectionRange(index,index+text.length))
     }else focusSource()
   }
-  function proceed(item:MeetingItem){
+  function proceed(item:MeetingItem,draft:ReturnType<typeof meetingDraft>){
     if(workspaceOwner()!==owner||!canOpen||!rows.some(r=>r.canPrepare&&r.key===token(item)))return
     leave(()=>{
       if(workspaceOwner()!==owner||stored.current.id!==session.id)return
       save({drafts:{...stored.current.drafts,[meetingAnchor(item)]:item},selected:stored.current.selected.filter(t=>t!==token(item))})
-      const draft=meetingDraft(item,session.id,session.day)
       onDraft(draft.goal,draft.notes,draft.reviewAt)
     })
   }
   function ongoing(point:MinuteItem){
     if(!point.fragmentIds?.length)return
     const match=rows.filter(r=>r.item.quotes.some(q=>q.id&&point.fragmentIds!.includes(q.id)))
-    if(match.length===1&&!match[0].revised)return match[0].running?.id
+    if(match.length!==1||match[0].revised)return
+    const job=match[0].linked
+    if(!job)return
+    const outcome=meetingOutcome(job)
+    const progress=outcome?.state==='closed'?'本人已确认办结':job.status==='paused'?'本岗已暂停核查':
+      outcome?.state==='tracking'?(job.reviewAt?(job.reviewAt===job.reviewedAt?'已到核查时间':'核查提醒')+'　'+
+        new Date(job.reviewAt).toLocaleString('zh-CN',{hour12:false}):'本岗待核对凭证'):undefined
+    return {id:job.id,progress}
   }
   function followLine(point:MinuteItem){
     const [line]=point.refs
@@ -496,7 +524,8 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
             <small>核对原话与期限 → 确认转为草稿 → 创建职责</small>}
         </div>}
         {visible.map(row=>{
-          const {item,related,running,same,hidden,revised,ambiguous,canPrepare}=row
+          const {item,related,running,linked,same,hidden,revised,ambiguous,canPrepare}=row
+          const outcome=linked&&meetingOutcome(linked)
           return <article key={item.id} data-selected={row.selected} data-kind={row.category} className="panel meet-card">
             <div className="meet-line">
               <label className="meet-select">
@@ -509,14 +538,19 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
             <h3>{item.action}</h3>
             <div className="meet-meta">
               <span><UserRound size={15}/>{ownerLabel(item)}</span>
-              <span><Clock3 size={15}/>{item.kind==='cancelled'?'原时间已取消':uncertain(item)?'时间待确认':item.due?.replace('T',' ')||item.deadline||'时间待确认'}</span>
+              <span><Clock3 size={15}/>{linked&&!uncertain(item)&&item.kind!=='cancelled'&&(item.due||item.deadline)?'会议原约定　':''}
+                {item.kind==='cancelled'?'原时间已取消':uncertain(item)?'时间待确认':item.due?.replace('T',' ')||item.deadline||'时间待确认'}</span>
             </div>
             {item.condition&&<p className="meet-condition"><strong>条件与限制　</strong>{item.condition}</p>}
             <details className="meet-evidence" open={item.quotes.length>1}>
               <summary><Quote size={14}/>{item.quotes.length>1?'原话与后续更正':'查看原话'} · {item.quotes.length} 条<ChevronDown size={14}/></summary>
               <Evidence item={item} locate={locate}/>
             </details>
-            <div className="meet-insight"><strong>建议先做</strong>{nextCheck(uncertain(item)?{...item,owner:''}:item)}</div>
+            {outcome&&!revised?<div className="meet-insight">
+              <strong>{outcome.state==='closed'?'已登记办结凭证':!running?'已暂停核查':linked?.reviewAt&&linked.reviewAt===linked.reviewedAt?'已到核查时间':'待核对凭证'}</strong>
+              {outcome.state==='closed'?'本人确认于 '+new Date(outcome.at).toLocaleString('zh-CN',{hour12:false})+'。凭证保存在原职责。':
+                !running?'请到原职责核对后再恢复。':(running.reviewAt?'核查提醒 '+new Date(running.reviewAt).toLocaleString('zh-CN',{hour12:false})+'。':'')+'可在原职责改期或登记凭证。'}
+            </div>:<div className="meet-insight"><strong>建议先做</strong>{nextCheck(uncertain(item)?{...item,owner:''}:item)}</div>}
             {running&&<details className="meet-progress">
               <summary>{running.error?'上次复查遇到问题':running.status==='queued'||running.status==='running'?'管家正在复查':'查看最近复查结果'}</summary>
               <p>{running.error||running.runs[0]?.summary||'暂时没有已完成的复查。'}</p>
@@ -525,9 +559,9 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
             {revised&&<p className="meet-warning">后续原文与已保存的职责不同。请先核对原职责，确认暂停后再按新约定跟进。</p>}
             <div className="meet-line">
               <button className="text-button" onClick={()=>save({dismissed:hidden?session.dismissed.filter(v=>v!==row.key):[...session.dismissed,row.key],selected:session.selected.filter(v=>v!==row.key)})}>{hidden?'恢复显示':'暂时搁置'}</button>
-              {running&&<div className="actions-row">
-                <a className="text-button" href={'#/live?job='+encodeURIComponent(running.id)}>查看职责</a>
-                <button className="btn" onClick={()=>setPause(running)}><Pause size={14}/>暂停原职责</button>
+              {linked&&<div className="actions-row">
+                <a className="text-button" href={'#/live?job='+encodeURIComponent(linked.id)}>查看职责</a>
+                {running&&<button className="btn" onClick={()=>setPause(running)}><Pause size={14}/>暂停原职责</button>}
               </div>}
               {canPrepare&&<button className={selected.length?'btn':'btn primary'} disabled={!canOpen}
                 onClick={()=>prepare(row)}>核对并跟进<ArrowRight size={15}/></button>}
@@ -542,7 +576,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
         chooseQuote(undefined);followLine({kind:'open',text:q.text,refs:[q.line],fragmentIds:q.id?[q.id]:[]})
       }}><Quote size={15}/><span>{q.text}<small>第 {q.line} 行　{q.speaker||'发言人待确认'}</small></span><ArrowRight size={15}/></button>)}</div>
     </Overlay>}
-    {edit&&<Editor item={edit} meeting={session} close={()=>setEdit(undefined)} proceed={proceed}/>}
+    {edit&&<Editor item={edit} meeting={session} sessionRev={sessionRev} close={()=>setEdit(undefined)} proceed={proceed}/>}
     {pause&&<Confirm title="暂停原职责？" copy={'将停止后续复查，保留已有资料和历史。原职责为「'+pause.goal+'」。'} ok="确认暂停" close={()=>setPause(undefined)}
       onConfirm={()=>{setPause(undefined);void load(pause)}}/>}
     {reset&&<Confirm title="清空会后核对区？" copy="仅清空原文、勾选和草稿记录。正在接收的字幕和已创建的职责继续运行，需分别结束或暂停。" ok="清空并开始" close={()=>setReset(false)}

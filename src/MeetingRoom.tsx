@@ -251,7 +251,7 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
             </span></label>
           <label className="mr-check"><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)}/>
             <span>允许为明确承诺建立本机核查提醒
-              <small>只保存责任人、时间和相关原句，最多 {roomLimits.jobs} 项。同一发言人明确改期或取消时可调整提醒。条件句和外部操作留给我确认。</small>
+              <small>仅凭责任人、时间和相关原句建立本岗核查，最多 {roomLimits.jobs} 项。同一发言人明确更正可调整提醒。条件句留给我确认。本人登记凭证并办结后暂停复查，不代办或外发。</small>
             </span></label>
           {guests.view?.enabled&&<label className="mr-check"><input type="checkbox" checked={share} onChange={e=>setShare(e.target.checked)}/>
             <span>允许本场按选段邀请其他岗位管家

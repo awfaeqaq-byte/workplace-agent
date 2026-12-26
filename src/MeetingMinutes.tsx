@@ -11,7 +11,7 @@ import {containsPrivateGoal} from './workbench-intent.ts'
 
 type Options={codex:boolean;archive:boolean}
 type Props={record:MinuteRecord;sessionRev:number;expanded:boolean;options?:Options;memory?:object
-  locate?:(line:number)=>void;review?:(item:MinuteItem)=>void;ongoing?:(item:MinuteItem)=>string|undefined
+  locate?:(line:number)=>void;review?:(item:MinuteItem)=>void;ongoing?:(item:MinuteItem)=>{id:string;progress?:string}|undefined
   dismiss?:()=>void;activate?:()=>void;removed?:Set<string>}
 type StorageKey={id:string;key:string;linked?:boolean}
 type Draft={raw:string;day:string;open:boolean;title:string;notes:string;generated?:MinuteBrief;useModel:boolean;saved?:StorageKey}
@@ -156,11 +156,12 @@ export function MeetingMinutes({record,sessionRev,expanded,options,locate,review
             return <div key={i} className="mm-item">
             {(item.owner||item.deadline)&&<small>{[item.owner,item.deadline].filter(Boolean).join('　')}{item.kind==='open'&&' · 待核对'}</small>}
             <p>{item.text}</p>
+            {existing?.progress&&<small>{existing.progress}</small>}
             <div className="actions-row">
               {item.refs.map(ref=><button key={ref} className="mm-ref" aria-expanded={evidence?.key===g.kind+i&&evidence.line===ref}
                 onClick={()=>view(evidence?.key===g.kind+i&&evidence.line===ref?undefined:{key:g.kind+i,line:ref})}>
                 <Quote size={11}/>第 {ref} 行</button>)}
-              {existing?<a className="text-button" href={'#/live?job='+encodeURIComponent(existing)}>查看已有职责 <ArrowRight size={13}/></a>:
+              {existing?<a className="text-button" href={'#/live?job='+encodeURIComponent(existing.id)}>查看已有职责 <ArrowRight size={13}/></a>:
                 review&&(g.kind==='action'||g.kind==='open')&&<button className="text-button" disabled={!!busy} onClick={()=>review(item)}>核对跟进 <ArrowRight size={13}/></button>}
             </div>
             {evidence?.key===g.kind+i&&item.refs.includes(evidence.line)&&<blockquote>{lines[evidence.line-1]}

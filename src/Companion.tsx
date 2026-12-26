@@ -1,6 +1,7 @@
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
-import {offerWatch} from './watch-intent.ts'
-import {companionGoal,watchCadence,type CompanionOrigin,type CompanionProgress} from '../shared/companion.ts'
+import {offerWatch,watchPlan} from './watch-intent.ts'
+import {calendarLabel,calendarStamp,isCalendarSchedule} from '../shared/live-calendar.ts'
+import {companionGoal,type CompanionOrigin,type CompanionProgress} from '../shared/companion.ts'
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {AlarmClock,ArrowRight,BellOff,BookmarkCheck,CalendarClock,Check,ChevronDown,Clock3,FileText,History,Inbox,LockKeyhole,Plus,Quote,Search,Settings2,Trash2,X} from 'lucide-react'
 import {people,type Actor} from '../shared/flows.ts'
@@ -214,14 +215,17 @@ function cycle(n:number){
 }
 function Progress({progress:p}:{progress:CompanionProgress}){
   const stopped=p.status==='paused'||p.status==='revoked'||p.status==='deleted'
+  const plan=isCalendarSchedule(p.calendar)?p.calendar:undefined
+  const display=(date:string)=>plan?calendarStamp(Date.parse(date),plan.timeZone):time(date)
   return <section className="cm-progress" aria-label="已转入的职责">
     <div className="live-line">
-      <strong><Clock3 size={15}/>{phase[p.status]}{!stopped&&p.minutes?' · '+cycle(p.minutes):''}</strong>
+      <strong><Clock3 size={15}/>{phase[p.status]}{!stopped&&!plan&&p.minutes?' · '+cycle(p.minutes):''}{plan&&p.checks?' · 共 '+p.checks+' 次':''}</strong>
       {p.job&&<a className="text-button" href={'#/live?job='+encodeURIComponent(p.job)}>查看原职责<ArrowRight size={14}/></a>}
     </div>
+    {plan&&<p>{calendarLabel(plan)}</p>}
     {p.reason==='updated'?<p>{progressReason.updated}</p>:<>
-      {p.checkedAt&&<p>最近复查　{time(p.checkedAt)}{p.checks?' · 共 '+p.checks+' 次':''}</p>}
-      {!stopped&&p.nextAt&&<p>下次复查　{time(p.nextAt)}</p>}
+      {p.checkedAt&&<p>最近复查　{display(p.checkedAt)}{!plan&&p.checks?' · 共 '+p.checks+' 次':''}</p>}
+      {!stopped&&p.nextAt&&<p>下次复查　{display(p.nextAt)}</p>}
       {!stopped&&p.reason&&p.reason!=='quiet'&&<p>{progressReason[p.reason]}</p>}
     </>}
     {!stopped&&<small>本机服务在线时，关闭页面后仍会复查。建议过期或移除后，可在「主动调查」继续查看。</small>}
@@ -444,7 +448,7 @@ export function Companion({actor,sessionRev,team}:Props){
       target==='started'?'这条建议已转入职责，请查看原进度。':target==='saved'?'这条内容已记住。':added&&added.citations.length>1?'已合并相同主题，可展开查看依据。':'')
   }
   function onDraft(goal:string,companion:CompanionOrigin){
-    if(owner===workspaceOwner())offerWatch({goal,urls:[],...watchCadence(goal),companion},sessionRev,actor)
+    if(owner===workspaceOwner())offerWatch({goal,urls:[],...watchPlan(goal),companion},sessionRev,actor)
   }
   function example(text:string){setNote(text);input.current?.focus()}
   const empty={

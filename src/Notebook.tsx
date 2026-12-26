@@ -6,6 +6,7 @@ import {correspondents} from '../shared/handoff.ts'
 import {bidLines} from '../shared/bid.ts'
 import {policyLines} from '../shared/policy.ts'
 import {proofLines} from '../shared/policy-proof.ts'
+import {meetingSchedule} from '../shared/meeting-minutes.ts'
 import {HandoffReplies} from './HandoffBadge.tsx'
 import './notebook.css'
 
@@ -16,16 +17,25 @@ const minute=(s?:string)=>{
   return new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16)
 }
 const names={suggested:'待决定',tracking:'跟进中',dismissed:'已忽略',closed:'已办结',expired:'已失效'}
+function meetingTimes(c:Mission,job:LiveJob,times:NonNullable<ReturnType<typeof meetingSchedule>>,exporting=false){
+  const stamp=(at:string)=>new Date(at).toLocaleString('zh-CN',{hour12:false,dateStyle:'short',timeStyle:'short'})+(exporting?' ('+at+')':'')
+  const original='原核查时间　'+(times.original?stamp(times.original):'未设置')
+  if(c.state==='closed')return [original,'本人确认办结　'+stamp(c.changedAt)]
+  const state=job.status==='paused'?' · 已暂停':c.reminded?' · 已到点提醒':''
+  return [original,'当前核查时间　'+(times.current?stamp(times.current):'未单独设置')+state]
+}
 function exportCase(c:Mission,job:LiveJob){
   const latest=job.runs[0]
-  const source=job.runs.find(r=>r.at===c.proposedAt)
+  const times=meetingSchedule(job,c.origin)
+  const source=times?latest:job.runs.find(r=>r.at===c.proposedAt)
   const data=['Nexus · 本人核查单',job.goal,'发现于 '+c.proposedAt,c.title,...c.basis,
     ...(source?.bid?bidLines(source.bid,job.status==='active'&&latest.bid?.draftVersion===source.bid.draftVersion):[]),
     ...(source?.policy?policyLines(source.policy,job.policyReviews):[]),
     ...(source?.policy?proofLines(job,source.policy):[]),
     ...((source?.evidence??[]).map((e,i)=>'['+(i+1)+'] '+e.title+' '+e.url+' · '+e.digest)),
-    '', '当前进度　'+names[c.state],c.followAt?'复查时间　'+c.followAt:'',c.receipt?'本人登记的凭证　'+c.receipt:'',
-    '','最近一轮　'+latest.at,latest.summary,...(latest.discovery?.next||latest.next),'请核对原件及现有权限。本单未发至其他岗位。']
+    '', '当前进度　'+names[c.state],...times?meetingTimes(c,job,times,true):[c.followAt?'复查时间　'+c.followAt:''],
+    c.receipt?'本人登记的凭证　'+c.receipt:'', '','最近一轮　'+latest.at,
+    ...times&&c.state==='closed'?[]:[latest.summary,...(latest.discovery?.next||latest.next)],'请核对原件及现有权限。本单未发至其他岗位。']
   const a=document.createElement('a')
   a.href=URL.createObjectURL(new Blob(['\uFEFF',data.join('\n')],{type:'text/plain;charset=utf-8'}))
   a.download='Nexus-核查单-'+c.key.slice(0,8)+'.txt'
@@ -35,7 +45,8 @@ function exportCase(c:Mission,job:LiveJob){
 function Case({c,job,submit,busy}:Pick<Props,'job'|'submit'|'busy'>&{c:Mission}){
   const [receipt,setReceipt]=useState('')
   const [expanded,expand]=useState<'date'|'receipt'>()
-  const [date,setDate]=useState(()=>minute(c.followAt))
+  const times=meetingSchedule(job,c.origin)
+  const [date,setDate]=useState(()=>minute(times?.current??c.followAt))
   const [problem,setProblem]=useState('')
   const suggested=c.state==='suggested',tracking=c.state==='tracking'
   const deferred=c.state==='closed'||c.state==='dismissed'
@@ -57,11 +68,13 @@ function Case({c,job,submit,busy}:Pick<Props,'job'|'submit'|'busy'>&{c:Mission})
     {job.bid&&<p className="live-fine">这张单只记录本人核查进度。办结不代表已提交确认函。</p>}
     {job.bid&&job.runs[0]?.signal!==c.origin&&<p className="live-fine">本条依据已变化，请核对最新一轮结果。</p>}
     {c.goal&&c.goal!==job.goal&&<p className="live-fine">原职责　{c.goal}</p>}
-    {tracking&&c.followAt&&<p className="live-fine">{c.reminded?'已提醒':'复查'}　{when(c.followAt)}</p>}
+    {times?meetingTimes(c,job,times).map(line=><p className="live-fine" key={line}>{line}</p>):
+      tracking&&c.followAt&&<p className="live-fine">{c.reminded?'已提醒':'复查'}　{when(c.followAt)}</p>}
     {suggested&&<p className="live-fine">建议保留至 {when(c.expiresAt)}。接受后持续跟进，直至登记凭证。</p>}
     {c.receipt&&<div className="nb-receipt">本人登记　{c.receipt}</div>}
     <div className="actions-row">
-      {(suggested||deferred||tracking)&&<button className={'btn '+(suggested?'primary':'')} disabled={busy} onClick={()=>expand('date')}>
+      {(suggested||deferred||tracking)&&<button className={'btn '+(suggested?'primary':'')} disabled={busy}
+        onClick={()=>{if(times)setDate(minute(times.current));expand('date')}}>
         {tracking?'改期':suggested?'接受跟进':'重新跟进'}</button>}
       {tracking&&!job.bid&&<a className="text-button" href={'#/bridge?job='+job.id+'&case='+c.key}>办理与对账<ArrowUpRight size={14}/></a>}
       {tracking&&<button className="btn primary" disabled={busy} onClick={()=>expand('receipt')}>登记凭证</button>}

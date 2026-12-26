@@ -3,6 +3,7 @@ import {ArrowRight,RefreshCw} from 'lucide-react'
 import {meetingDraft} from '../shared/meeting-desk.ts'
 import {reminderRoles,type ArchivedItem as Item,type ArchivedJob,type ArchiveProgress,type MinuteSource,type StoredMinutes} from '../shared/meeting-minutes.ts'
 import {meetingRequest} from './meeting-audio.ts'
+import {preparePrivateDuty} from './meeting-followup.ts'
 import {workspaceOwner} from './workspace-intent.ts'
 
 type Props={record:StoredMinutes;source:MinuteSource;sessionRev:number;line:string
@@ -30,7 +31,9 @@ function Progress({job}:{job:ArchivedJob}){
       {job.reviewAt&&<small>{job.reviewAt===job.reviewedAt?'已到点提醒':'核查提醒'}　{stamp(job.reviewAt)}</small>}
       {job.nextAt&&<small>下次复查　{stamp(job.nextAt)}</small>}
     </>}
-    {(job.error||job.summary)&&<details><summary>{job.error?'查看失败原因':'最近复查结果'}</summary>
+    {job.outcome?.state==='closed'?<small>本人于 {stamp(job.outcome.at)} 登记办结凭证。记录仅在原职责可见。</small>:
+      job.outcome?.state==='tracking'&&<small>{job.status==='paused'?'请到原职责核对后再恢复。':'可在原职责改期或登记凭证。'}</small>}
+    {job.outcome?.state!=='closed'&&(job.error||job.summary)&&<details><summary>{job.error?'查看失败原因':'最近复查结果'}</summary>
       {!job.error&&job.checkedAt&&<small>复查于 {stamp(job.checkedAt)}</small>}
       <p>{job.error||job.summary}</p></details>}
   </div>
@@ -82,7 +85,7 @@ function Editor({item,source,day,busy,back,proceed}:{item:Item;source:MinuteSour
     {tooLong&&<small role="alert">请缩短跟进事项或条件，职责说明最多 300 个字。</small>}
     <label className="ma-allow"><input type="checkbox" disabled={busy} checked={allowed} onChange={e=>allow(e.target.checked)}/>
       我已核对责任人、时间和条件，并获准仅将上方原话和更正用于本岗位的私人跟进。</label>
-    <small>只提醒我，不给他人派任务或发消息。下一页点「开始调查」才生效。</small>
+    <small>仅提醒本岗，不给他人派任务或发消息。下一页请保留原话和固定间隔，在 30 分钟内点「开始调查」。登记凭证并办结后暂停复查。</small>
     <div className="ma-inline">
       <button className="btn" onClick={back}>取消核对</button>
       <button className="btn primary" disabled={!ready||busy} onClick={()=>{
@@ -122,12 +125,14 @@ export default function MinutesFollowup({record,source,line,sessionRev,onDraft,l
       if(draft){
         if(!row?.eligible){edit(undefined);warn('这条原话的跟进状态已改变，请先核对已有职责。');return}
         if(draft.reviewAt&&Date.parse(draft.reviewAt)<=Date.now()){warn('核查时间已过，请重新选择。');return}
-        onDraft(draft.goal,draft.notes,draft.reviewAt)
+        const prepared=await preparePrivateDuty(sessionRev,draft,check.signal)
+        if(current())onDraft(prepared.goal,prepared.notes,prepared.reviewAt)
       }
     }catch(e){
       if(!current())return
       const status=(e as {status?:number}).status
       if(status&&[401,403,404,409].includes(status)){lost(status);return}
+      if(status===422){warn((e as Error).message);return}
       setRows(undefined)
       warn('暂时查不到本岗位的最新进度，未创建跟进。请重试。')
     }finally{
@@ -148,7 +153,8 @@ export default function MinutesFollowup({record,source,line,sessionRev,onDraft,l
       {selected?.length===0&&<p className="ma-empty">这里没有可提取的行动项或问题。请返回纪要核对原话。</p>}
       {selected&&<div className="ma-duties">{selected.map(({item,prior,eligible,ambiguous,revised})=>
         <article key={item.id} className="ma-duty">
-          <div className="ma-inline"><strong>{item.clipped?'原话未完整留存':label[item.kind]}</strong>
+          <div className="ma-inline"><strong>{item.clipped?'原话未完整留存':
+            !revised&&prior?.outcome?.state==='closed'?'本人已确认办结':label[item.kind]}</strong>
             {item.condition&&<span>有前提条件</span>}
             {eligible&&<button className="btn" disabled={busy} onClick={()=>{edit(item);warn('')}}>核对跟进</button>}
           </div>

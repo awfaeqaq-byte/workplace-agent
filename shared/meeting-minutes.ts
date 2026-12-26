@@ -206,8 +206,25 @@ export function archivedItems(record:Pick<StoredMinutes,'content'|'day'>){
 }
 
 export type ArchivedItem=ReturnType<typeof archivedItems>[number]
+export type MeetingOutcome={state:'tracking'|'closed';at:string}
+// A new data source or a calendar schedule is a separate investigation.
+// Never project the last meeting result onto a newly edited duty.
+export function privateMeetingScope(j:LiveJob){
+  return !j.bid&&!j.policy&&!j.crm&&!j.query&&!j.urls.length&&!j.research&&!j.feed&&!j.workFile&&!j.onSignal&&!j.onFileChange&&!j.calendar
+}
+export function meetingOutcome(job:LiveJob):MeetingOutcome|undefined{
+  const run=job.runs[0],signal=run?.signal
+  if(!signal?.startsWith('meeting:')||job.status==='revoked'||!privateMeetingScope(job)||
+    run.goal!==job.goal||run.evidence[0]?.excerpt!==job.notes)return
+  const task=job.book?.cases.find(c=>c.origin===signal)
+  if(task?.state==='tracking'||task?.state==='closed')return {state:task.state,at:task.changedAt}
+}
+export function meetingSchedule(job:LiveJob&{meetingOriginalAt?:string},origin:string){
+  if(!origin.startsWith('meeting:')||job.runs[0]?.signal!==origin||!meetingOutcome(job))return
+  return {original:job.meetingOriginalAt,current:job.reviewAt}
+}
 export type ArchivedJob=Pick<LiveJob,'id'|'status'|'nextAt'|'reviewAt'|'reviewedAt'|'error'>&{
-  summary?:string;checkedAt?:string;role?:keyof typeof reminderRoles|'auto';owner?:string;condition?:string
+  summary?:string;checkedAt?:string;role?:keyof typeof reminderRoles|'auto';owner?:string;condition?:string;outcome?:MeetingOutcome
 }
 export type ArchiveProgress={
   id:string;at:string;sourceId:string

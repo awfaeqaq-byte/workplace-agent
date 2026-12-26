@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto'
 import type {LiveCommand,LiveJob,LiveRun,Notebook} from '../../shared/live.ts'
 import {fail} from '../store.ts'
 import {requirePolicyProof,retireProofs} from './policy-proof.ts'
+import {changeMeetingDeadline,rememberMeeting} from '../meetings/followup.ts'
 
 const day=86400000
 const iso=(ms:number)=>new Date(ms).toISOString()
@@ -77,6 +78,7 @@ export function decideCase(job:LiveJob,cmd:Extract<LiveCommand,{op:'case'}>,now=
     delete item.receipt
   }
   item.changedAt=iso(now)
+  changeMeetingDeadline(job,item,action)
   if(job.runs[0]?.signal===item.origin&&!job.runs[0]?.reviewAt)delete job.runs[0].attention
   refreshPending(job)
   const verb={close:'本人核对凭证并办结',accept:'接受跟进',dismiss:'暂不跟进',reschedule:'调整复查时间',reopen:'重新跟进'}[action]
@@ -173,7 +175,7 @@ export function rememberRun(job:LiveJob,run:LiveRun){
       c.state='expired';c.changedAt=run.at
     }
   }
-  if(key){
+  if(key&&!rememberMeeting(job,run)){
     const existing=b.cases.find(c=>c.origin===key&&(
       c.state==='tracking'||c.state==='suggested'||c.state==='dismissed'&&now-Date.parse(c.changedAt)<30*day||
       c.state==='closed'&&key===b.lastSignal||c.state==='expired'&&key===b.lastSignal))

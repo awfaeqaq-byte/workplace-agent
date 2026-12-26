@@ -2,7 +2,7 @@ import {hasMeetingAccess} from '../shared/meeting-links.ts'
 import {containsSecretLike,linkCarriesCredential} from '../server/upstream/orca/support.ts'
 import {webTask} from '../shared/web-intent.ts'
 import {chatMeeting} from './meeting-intent.ts'
-import {watchDraft} from './watch-intent.ts'
+import {unrecognizedPeriod,watchDraft} from './watch-intent.ts'
 import {pendingDraft} from './workspace-intent.ts'
 
 export type GoalChoice='auto'|'live'|'studio'
@@ -43,7 +43,7 @@ export function planGoal(value:string,choice:GoalChoice,canChat:boolean):GoalRou
   if(containsPrivateGoal(goal))return {kind:'disabled',reason:'请移除密钥、密码或带凭证的链接。'}
   if(choice==='studio')return {kind:'studio'}
   const watch=watchDraft(goal)
-  if(choice==='live'||watch)return {kind:'live',draft:watch??{goal,urls:[],minutes:60}}
+  if(choice==='live'||watch)return {kind:'live',draft:watch??{goal,urls:[],...unrecognizedPeriod(goal,60)}}
   if(entry)return {kind:'meeting',entry}
   const web=webTask(goal)
   if(web?.intent){

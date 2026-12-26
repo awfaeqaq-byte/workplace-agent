@@ -88,7 +88,7 @@ function progress(job:ArchivedJob&{notes:string}):ArchivedJob{
   const owner=auto?undefined:fields[2]?.match(/^责任人　(.{1,46})$/)?.[1]
   const condition=auto?undefined:fields[4]?.match(/^等待条件或限制　(.{1,200})$/)?.[1]
   return {id:job.id,status:job.status,nextAt:job.nextAt,reviewAt:job.reviewAt,reviewedAt:job.reviewedAt,
-    checkedAt:job.checkedAt,error:job.error,summary:job.summary,owner,condition,role}
+    checkedAt:job.checkedAt,error:job.error,summary:job.summary,owner,condition,role,outcome:job.outcome??undefined}
 }
 
 // The original transcript is discarded at close. Keep only short-lived,
@@ -192,7 +192,15 @@ export function registerBriefs(app:FastifyInstance,pool:Pool,identity:Identity,p
       const {rows:jobs}=await c.query<ArchivedJob&{notes:string}>(`
         SELECT id,body->>'notes' notes,body->>'status' status,body->>'nextAt' "nextAt",
           body->>'reviewAt' "reviewAt",body->>'reviewedAt' "reviewedAt",body#>>'{runs,0,at}' "checkedAt",
-          left(body->>'error',300) error,left(body#>>'{runs,0,summary}',400) summary
+          left(body->>'error',300) error,left(body#>>'{runs,0,summary}',400) summary,
+          (SELECT jsonb_build_object('state',m->>'state','at',m->>'changedAt')
+           FROM jsonb_array_elements(body#>'{book,cases}') m
+           WHERE body->>'status'<>'revoked' AND m->>'origin' LIKE 'meeting:%'
+             AND body->>'goal'=body#>>'{runs,0,goal}' AND body->>'notes'=body#>>'{runs,0,evidence,0,excerpt}'
+             AND body->'urls'='[]'::jsonb AND body->>'query'=''
+             AND NOT (body ?| ARRAY['bid','policy','crm','research','workFile','calendar'])
+             AND NOT (body @> '{"feed":true}' OR body @> '{"onSignal":true}' OR body @> '{"onFileChange":true}')
+             AND m->>'origin'=body#>>'{runs,0,signal}' AND m->>'state' IN ('tracking','closed') LIMIT 1) outcome
         FROM live_jobs WHERE strpos(body->>'notes',$1)>0 OR strpos(body->>'notes',$2)>0
       `,['会议跟进 '+source.id+'/','会议核查 '+source.id+'/'])
       const matches=matchMeetingDuties(items,source.id,record.day,jobs,source.autoCount)

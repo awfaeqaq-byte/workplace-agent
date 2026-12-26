@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import type {Turn} from '../../shared/chat.ts'
 import {indirect,isDirectWatch,maxReminderDelay,type CompanionSettings,type Citation,type MemoryItem,type MemoryKind} from '../../shared/companion.ts'
 import {deadlineOf,localDate} from '../../shared/meeting-desk.ts'
+import {calendarGuardText} from '../../shared/calendar-intent.ts'
 import {sensitive} from '../chat/content.ts'
 
 export const day=86_400_000
@@ -65,7 +66,7 @@ export function safeLine(t:string){
   // Permit 14:30 only within the above time slot. Preserve every other colon,
   // including speaker labels, so the indirect-speech guard still rejects them.
   const clock=s.includes(':')?personalTime(s):undefined
-  return !indirect(clock?s.replace(clock,clock.replace(':','点')):s)&&
+  return !indirect(clock?s.replace(clock,clock.replace(':','点')):calendarGuardText(s))&&
     !/[\p{Cf}\p{Cc}]|https?|www\.|@|[a-z0-9-]+\.(?:com|org|cn|net|io|tech)\b|(?:\d[ -]*){11}|(?:上[传报]|转账|外发|代发|联网|登录|执行命令|授予权限|授权操作|发给|发送给|改写指令|指令是)|\b(?:api[-_ ]?key|ssh|curl|sudo)\b/iu.test(s)
 }
 const topic=(s:string)=>s.replace(/[。！!.]+$/,'').trim()

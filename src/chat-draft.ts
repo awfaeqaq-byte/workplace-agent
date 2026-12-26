@@ -1,5 +1,5 @@
 import type {Source,Turn} from '../shared/chat.ts'
-import {watchDraft} from './watch-intent.ts'
+import {unrecognizedPeriod,watchDraft} from './watch-intent.ts'
 import {hasMeetingAccess,meetingIntent} from '../shared/meeting-links.ts'
 
 export type ChatMode='chat'|'watch'|'studio'
@@ -29,7 +29,8 @@ export function watchInput(text:string,minutes?:number){
   const goal=text.trim()
   if(goal.length<2||goal.length>limits.watch)return
   const recognized=watchDraft(goal)
-  return {goal,urls:recognized?.urls??[],minutes:minutes??recognized?.minutes??1440}
+  if(minutes===undefined)return recognized??{goal,urls:[],...unrecognizedPeriod(goal,1440)}
+  return {goal,urls:recognized?.urls??[],minutes}
 }
 
 export function draftIssue(mode:ChatMode,text:string){

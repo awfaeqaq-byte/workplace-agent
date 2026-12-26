@@ -1,4 +1,5 @@
 import type {ResearchGrant,ResearchReport} from './research.ts'
+import type {CalendarSchedule} from './live-calendar.ts'
 import type {PolicyInput,PolicyReport,PolicyReview} from './policy.ts'
 import type {Discovery} from './discovery.ts'
 import type {CrmGrant} from './research-crm.ts'
@@ -21,6 +22,7 @@ export type Notebook = {
   lastSignal?:string
 }
 export type LiveInput = {
+  calendar?:CalendarSchedule
   workFile?:{name:string;version:string;confirmed:true}
   bid?:BidGrant
   crm?:CrmGrant

@@ -1,0 +1,30 @@
+.live-form .lv-period-mode{grid-template-columns:1fr 1fr;background:none;padding:0;border:1px solid #d6e1db;gap:0;overflow:hidden}
+.live-form .lv-period-mode button{border-radius:0;min-height:37px;font-size:14px}
+.live-form .lv-period-mode button[aria-pressed=true],.lv-clock-days button[aria-pressed=true]{background:var(--accent);color:white;font-weight:600;box-shadow:none}
+.live-form.lv-setup .lv-schedule:has(.lv-clock){position:static;max-height:none;overflow:visible}
+.lv-clock{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.lv-clock .lv-presets{grid-template-columns:1fr 1.3fr 1fr}
+.lv-clock-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.lv-clock-days button{border-radius:8px;min-height:35px;padding:0;font-size:14px;color:var(--muted);border:1px solid var(--rule)}
+.lv-clock-days button[aria-pressed=true]{border-color:var(--accent);color:white}
+.lv-clock-days button:hover{border-color:var(--accent)}
+.lv-clock .live-fine{font-size:12px;line-height:1.65}
+.lv-clock input[type=time],.lv-clock-zone select{border:1px solid #d6e1db;border-radius:8px;background:white;color:var(--ink);padding:7px 9px;min-height:38px;font:inherit;font-size:14px}
+.lv-clock-zone{display:grid;gap:6px;grid-template-columns:minmax(0,1fr);min-width:0}
+.lv-clock-zone select{width:100%}
+.lv-clock-warning{background:#fff5e6;color:#81441d;font-size:13px;border-radius:9px;padding:10px 12px;line-height:1.6}
+.lv-clock-next{display:grid;grid-template-columns:16px minmax(0,1fr);align-items:start;gap:8px;background:var(--surface-soft);border-radius:9px;padding:12px;color:var(--text);font-size:13px;line-height:1.6;font-variant-numeric:tabular-nums}
+.lv-clock-next div{display:grid;grid-template-columns:minmax(0,1fr);gap:3px}
+.lv-clock-next span{color:var(--lv-secondary);overflow-wrap:anywhere}
+.lv-clock-next svg{margin-top:2px;color:var(--accent)}
+.lv-clock-hints{color:var(--lv-secondary);font-size:12px}
+.lv-clock-hints summary{display:flex;gap:4px;align-items:center;font-weight:500;color:var(--accent);cursor:pointer;min-height:26px}
+.lv-clock-hints[open] summary svg{transform:rotate(180deg)}
+.lv-clock-hints p{margin-top:6px;line-height:1.7}
+@media(max-width:620px){
+  .lv-clock input[type=time],.lv-clock-zone select{font-size:16px;min-height:44px}
+  .lv-clock-days button,.live-form .lv-period-mode button{min-height:42px}
+}
+@media(forced-colors:active){
+  .lv-clock-days button[aria-pressed=true],.live-form .lv-presets button[aria-pressed=true]{outline:2px solid Highlight;outline-offset:-3px}
+}

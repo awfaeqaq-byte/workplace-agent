@@ -28,7 +28,7 @@ test('持续意向 · 固定间隔能预填，日历时点、歧义和超限值�
     assert.equal(fromTurn(make(text))?.kind,'watch',text)
     assert.equal(watchDraft(text)?.minutes,minutes,text)
   }
-  for(const text of ['每周一核对资料','每天上午九点检查库存','每个工作日跟进合同','每月检查库存',
+  for(const text of ['每周一核对资料','每个工作日跟进合同','每月检查库存',
     '每 0 分钟核对库存','每 240 小时核对合同','每周跟进船期，每天跟踪报价',
     '每天核对两次库存','每天早晚检查库存','每周周五检查交期','每三十秒检查库存','每晚复查报价']){
     assert.equal(watchDraft(text)?.minutes,0,text)
