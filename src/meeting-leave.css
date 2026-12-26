@@ -1,0 +1,10 @@
+.meeting-leave{display:grid;gap:22px;line-height:1.8;color:var(--text)}
+.meeting-leave .ml-state{display:flex;align-items:flex-start;gap:12px}
+.meeting-leave .ml-state svg{color:var(--green);margin-top:2px}
+.meeting-leave .ml-state p+p{margin-top:10px}
+.meeting-leave .actions-row{justify-content:flex-end;flex-wrap:wrap}
+.meeting-leave .btn{min-height:40px}
+@media(max-width:450px){
+  .meeting-leave .actions-row{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
+  .meeting-leave .btn{width:100%;min-height:44px}
+}

@@ -1,12 +1,15 @@
+import {createHmac,randomBytes} from 'node:crypto'
 import type {FastifyInstance,FastifyRequest} from 'fastify'
 import type {Pool} from 'pg'
 import {z} from 'zod'
 import {sensitive} from '../chat/content.ts'
 import {codexEnabled,codexGenerate} from '../chat/codex.ts'
 import {parseRecord} from '../eval/json.ts'
-import {fail,scoped,type Context} from '../store.ts'
-import {deadlineOf,localDate,transcriptLimit} from '../../shared/meeting-desk.ts'
-import {localMinutes,type MinuteBrief,type MinuteItem} from '../../shared/meeting-minutes.ts'
+import {fail,scoped,setScope,type Context} from '../store.ts'
+import {deadlineOf,localDate,matchMeetingDuties,transcriptLimit} from '../../shared/meeting-desk.ts'
+import {archivedItems,formatTranscript,localMinutes,minuteExcerpt,minuteReferences,reminderRoles,type ArchivedJob,type ArchiveProgress,
+  type MinuteBrief,type MinuteItem,type MinuteSource,type StoredMinutes,type TranscriptLine} from '../../shared/meeting-minutes.ts'
+import {dayAt,type RoomView} from '../../shared/meeting-room.ts'
 
 const day=z.iso.date()
 const plain=(max:number)=>z.string().trim().min(1).max(max).refine(x=>!sensitive(x)&&!/[\r\n]/.test(x))
@@ -73,11 +76,63 @@ const instructions=[
 type Identity=(req:FastifyRequest)=>Promise<Context>
 const scope=(s:Context)=>'meeting-archive-'+s.actor
 const save=z.strictObject({op:z.literal('save'),confirmed:z.literal(true),id:z.uuid(),title:plain(80),day,
+  sourceId:z.uuid().optional(),
   content:z.string().trim().min(1).max(80_000).refine(t=>!sensitive(t))})
 const remove=z.strictObject({op:z.literal('remove'),id:z.uuid(),confirmed:z.literal(true)})
 const archive=z.discriminatedUnion('op',[save,remove])
 
+function progress(job:ArchivedJob&{notes:string}):ArchivedJob{
+  const fields=job.notes.split('\n')
+  const auto=fields[0].startsWith('会议核查 ')
+  const role=auto?'auto':fields.includes(reminderRoles.mine)?'mine':fields.includes(reminderRoles.other)?'other':undefined
+  const owner=auto?undefined:fields[2]?.match(/^责任人　(.{1,46})$/)?.[1]
+  const condition=auto?undefined:fields[4]?.match(/^等待条件或限制　(.{1,200})$/)?.[1]
+  return {id:job.id,status:job.status,nextAt:job.nextAt,reviewAt:job.reviewAt,reviewedAt:job.reviewedAt,
+    checkedAt:job.checkedAt,error:job.error,summary:job.summary,owner,condition,role}
+}
+
+// The original transcript is discarded at close. Keep only short-lived,
+// process-private checksums of the exact excerpts a saved document can cite.
+// They are never sent to the client, logged or written to the archive.
+function attribution(app:FastifyInstance){
+  type Receipt={owner:string;day:string;until:number;source:MinuteSource;lines:Buffer}
+  const receipts=new Map<string,Receipt>(),key=randomBytes(32)
+  const owner=(s:Context)=>JSON.stringify([s.tenant,s.actor,s.rev])
+  const digest=(text:string)=>createHmac('sha256',key).update(text).digest()
+  const timer=setInterval(()=>{
+    for(const [id,row] of receipts)if(row.until<=Date.now())receipts.delete(id)
+  },60_000)
+  timer.unref()
+  app.addHook('onClose',async()=>{clearInterval(timer);receipts.clear();key.fill(0)})
+  function noteClosed(s:Context,room:RoomView,transcript?:TranscriptLine[]){
+    receipts.delete(room.id)
+    if(s.device||process.env.NEXUS_PUBLIC_ORIGIN||room.state!=='ended'||!room.minutes||!transcript?.length)return
+    const lines=formatTranscript(transcript).split('\n',4097)
+    if(lines.length>4096)return
+    if(receipts.size>=64)receipts.delete(receipts.keys().next().value!)
+    const source={id:room.id,audio:transcript.some(l=>l.source!=='caption'),autoCount:room.created}
+    receipts.set(room.id,{owner:owner(s),day:dayAt(room.started),source,
+      until:Math.min(Date.parse(room.expires),Date.now()+30*60_000),
+      lines:Buffer.concat(lines.map(line=>digest(minuteExcerpt(line))))})
+  }
+  function verify(s:Context,cmd:z.infer<typeof save>){
+    const proof=cmd.sourceId&&receipts.get(cmd.sourceId)
+    if(!proof||proof.owner!==owner(s)||proof.day!==cmd.day||proof.until<=Date.now())return null
+    const quotes=minuteReferences(cmd.content)
+    if(!quotes.size)return null
+    let previous=0
+    for(const [line,text] of quotes){
+      const index=Number(line)
+      if(index<=previous||index*32>proof.lines.length||!digest(text).equals(proof.lines.subarray((index-1)*32,index*32)))return null
+      previous=index
+    }
+    return proof.source
+  }
+  return {noteClosed,verify}
+}
+
 export function registerBriefs(app:FastifyInstance,pool:Pool,identity:Identity,paired:(req:FastifyRequest)=>boolean){
+  const {noteClosed,verify}=attribution(app)
   const allowed=(req:FastifyRequest,s:Context)=>!s.device&&paired(req)&&codexEnabled()
   const path='/v1/chat/meeting-minutes'
   app.get(path,async req=>{
@@ -121,7 +176,36 @@ export function registerBriefs(app:FastifyInstance,pool:Pool,identity:Identity,p
   app.get(folder+'/:id',async req=>{
     const s=await local(req)
     const id=z.strictObject({id:z.uuid()}).parse(req.params).id
-    return scoped(pool,s,scope(s),async c=>(await c.query('SELECT id,title,day,content,at FROM meeting_archive WHERE id=$1',[id])).rows[0]??fail(404))
+    return scoped(pool,s,scope(s),async c=>(await c.query('SELECT id,title,day,content,at,source FROM meeting_archive WHERE id=$1',[id])).rows[0]??fail(404))
+  })
+  app.get(folder+'/:id/progress',async req=>{
+    const s=await local(req)
+    const id=z.strictObject({id:z.uuid()}).parse(req.params).id
+    return scoped(pool,s,scope(s),async c=>{
+      // Authorize the exact saved copy first. The caller never supplies a
+      // room or job selector. The session lock covers both RLS scopes.
+      const record=(await c.query<StoredMinutes>(
+        'SELECT day,content,at,source FROM meeting_archive WHERE id=$1 FOR SHARE',[id])).rows[0]??fail(404)
+      const source=record.source??fail(409,'未核实原会议，只能查阅纪要。')
+      const items=archivedItems(record)
+      await setScope(c,s.tenant,'live-'+s.actor)
+      const {rows:jobs}=await c.query<ArchivedJob&{notes:string}>(`
+        SELECT id,body->>'notes' notes,body->>'status' status,body->>'nextAt' "nextAt",
+          body->>'reviewAt' "reviewAt",body->>'reviewedAt' "reviewedAt",body#>>'{runs,0,at}' "checkedAt",
+          left(body->>'error',300) error,left(body#>>'{runs,0,summary}',400) summary
+        FROM live_jobs WHERE strpos(body->>'notes',$1)>0 OR strpos(body->>'notes',$2)>0
+      `,['会议跟进 '+source.id+'/','会议核查 '+source.id+'/'])
+      const matches=matchMeetingDuties(items,source.id,record.day,jobs,source.autoCount)
+      const rows=items.map((item,i)=>{
+        const {running,ambiguous,related,revised}=matches[i]
+        const job=ambiguous?undefined:running??related.find(j=>j.status==='paused')??related[0]
+        const eligible=!ambiguous&&!item.clipped&&item.kind!=='cancelled'&&(!job||job.status==='revoked')
+        // Never disclose notes, full reports, unrelated jobs or ambiguous matches.
+        const prior=job&&progress(job)
+        return {item,prior,ambiguous,revised,eligible}
+      })
+      return {id,at:record.at,sourceId:source.id,rows} satisfies ArchiveProgress
+    })
   })
   app.post(folder,{bodyLimit:360_000},async req=>{
     const s=await local(req)
@@ -134,14 +218,17 @@ export function registerBriefs(app:FastifyInstance,pool:Pool,identity:Identity,p
         return {removed:true}
       }
       await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[s.tenant+scope(s)])
-      const prior=(await c.query('SELECT title,day,content FROM meeting_archive WHERE id=$1',[cmd.id])).rows[0]
+      const prior=(await c.query('SELECT title,day,content,source FROM meeting_archive WHERE id=$1',[cmd.id])).rows[0]
       if(prior){
-        if(prior.title!==cmd.title||prior.day!==cmd.day||prior.content!==cmd.content)fail(409,'原纪要已保存，请另存新版本。')
-        return {saved:true}
+        if(prior.title!==cmd.title||prior.day!==cmd.day||prior.content!==cmd.content||
+          cmd.sourceId&&prior.source&&prior.source.id!==cmd.sourceId)fail(409,'原纪要已保存，请另存新版本。')
+        return cmd.sourceId?{saved:true,linked:!!prior.source}:{saved:true}
       }
       if((await c.query('SELECT count(*)::int as n FROM meeting_archive')).rows[0].n>=50)fail(409,'本岗位已有 50 份纪要，请先导出并删除不再需要的记录。')
-      await c.query('INSERT INTO meeting_archive(tenant,scope,id,title,day,content) VALUES($1,$2,$3,$4,$5,$6)',[s.tenant,scope(s),cmd.id,cmd.title,cmd.day,cmd.content])
-      return {saved:true}
+      const source=verify(s,cmd)
+      await c.query('INSERT INTO meeting_archive(tenant,scope,id,title,day,content,source) VALUES($1,$2,$3,$4,$5,$6,$7)',[s.tenant,scope(s),cmd.id,cmd.title,cmd.day,cmd.content,source])
+      return cmd.sourceId?{saved:true,linked:!!source}:{saved:true}
     })
   })
+  return noteClosed
 }

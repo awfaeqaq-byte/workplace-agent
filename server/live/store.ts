@@ -7,6 +7,7 @@ import {decideCase,refreshPending,rememberFailure,rememberRun,setMemory,watchDea
 import {type Client, type Context, fail, scoped, setScope, tx} from '../store.ts'
 import {applyProof,retireProofs,reviseReview,type Captured} from './policy-proof.ts'
 import {bidScope} from './bid.ts'
+import {meetingClaim} from '../../shared/meeting-minutes.ts'
 
 // Live jobs use wall time. They never enter the sales simulator's clock or worker queue.
 // ready_at is the next check for an idle job, the lease deadline for a running job,
@@ -130,6 +131,23 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
       if(cmd.key){
         const existing=await claimCreate(c,s,cmd,job.id)
         if(existing)return existing
+      }
+      // Two reviewers can independently confirm the same private draft in
+      // different tabs. Check after idempotent retries, under the owner RLS.
+      const claim=meetingClaim(job.notes)
+      if(claim){
+        const {room,anchor,evidence}=claim
+        await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([s.tenant,scopeOf(s),room])])
+        const {rows}=await c.query<{id:string;notes:string;status:string}>(`
+          SELECT id,body->>'notes' notes,body->>'status' status FROM live_jobs
+          WHERE body->>'status'<>'revoked' AND (body->>'notes' LIKE $1 OR body->>'notes' LIKE $2)
+        `,['会议跟进 '+room+'/%','会议核查 '+room+'/%'])
+        for(const old of rows){
+          const found=meetingClaim(old.notes,old.id)
+          // A paused older promise can be replaced after a real correction.
+          if(found?.room===room&&found.anchor===anchor&&(old.status!=='paused'||found.evidence===evidence))
+            fail(409,'这条会议原话已有跟进。请回到会议纪要核对原职责和最新状态。')
+        }
       }
       await c.query('INSERT INTO live_jobs(id,tenant,scope,ready_at,body) VALUES($1,$2,$3,$4,$5)',
         [job.id,s.tenant,scopeOf(s),now,job])

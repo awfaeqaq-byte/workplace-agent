@@ -3,7 +3,166 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {withTestWorkbench} from './meeting-server.mjs'
 
+async function archiveRound({p,root,btn,clip,api}){
+  const saved=[]
+  const titles=['供应商评审会','供应商交期复核','重点供应商到货安排','供应商质量异议','供应商准入复审','供应商报价回顾']
+  for(let i=0;i<17;i++){
+    const day=i===16?'2026-11-15':'2026-11-14'
+    const title=i===15?'一线人力核对':i===14?'供应商评审会':titles[i%titles.length]
+    const content='# '+title+'\n\n## 已决定\n\n- 采用西区方案 〔第 3 行〕\n\n'+
+      '<img src="https://example.invalid/logo" onerror="alert(1)">\n\n'+
+      '设备批次验收需逐项核对实际供货时间。\n'.repeat(1300)+'\n## 发言依据\n\n> 第 3 行　小李：西区方案优先。\n>\n> 第 26 行　小陈：确认尾款金额。'
+    const item={op:'save',confirmed:true,id:crypto.randomUUID(),day,title,content}
+    await api('meetings/archive',item)
+    saved.push(item)
+  }
+  const target=saved[0],code=target.id.slice(0,8).toUpperCase()
+  const main=p.locator('.mm-library.ma-archive')
+  const search=p.getByRole('searchbox',{name:'筛选已存纪要'})
+  const date=p.getByLabel('按会议日期筛选')
+  const inside=p.getByRole('searchbox',{name:'在这份纪要中查找'})
+  const row=main.getByRole('button',{name:new RegExp(code)})
+  const requests=[]
+  const delayed=Promise.withResolvers(),requested=Promise.withResolvers()
+  let reject='list'
+  await p.route('**/v1/meetings/archive**',async r=>{
+    const req=r.request(),url=new URL(req.url())
+    assert.equal(url.origin,root)
+    const kind=req.method()==='POST'?'delete':url.pathname.endsWith('archive')?'list':'detail'
+    requests.push(kind)
+    if(reject==='delay'&&kind==='detail'){
+      reject=''
+      requested.resolve()
+      await delayed.promise
+      await r.fulfill({status:200,json:target}).catch(()=>{})
+    }else if(reject==='lost'&&kind==='delete'){
+      reject=''
+      assert.equal((await r.fetch({maxRedirects:0})).status(),200)
+      await r.abort('failed')
+    }else if(reject===kind||reject==='forbid'&&kind==='detail'){
+      const status=reject==='forbid'?403:503
+      reject=''
+      await r.fulfill({status,json:{message:'模拟读取失败'}})
+    }else await r.continue()
+  })
+  await p.setViewportSize({width:1320,height:900})
+  await p.goto(root+'/#/meeting-desk')
+  let probeFailed=false
+  await p.route('**/v1/chat/meeting-minutes',async r=>{
+    assert.equal(r.request().method(),'GET')
+    probeFailed=true
+    await r.fulfill({status:503,json:{message:'模拟本机状态读取失败'}})
+  },{times:1})
+  await p.reload()
+  await btn('已存纪要').click()
+  assert.ok(probeFailed)
+  await btn('重新读取列表').click()
+  await row.waitFor()
+  await search.fill('没有这项')
+  await main.getByText(/没有符合条件/).waitFor()
+  await btn('清空筛选').click()
+  await search.fill(code.toLowerCase())
+  assert.equal(await main.locator('.mm-saved').count(),1)
+  await search.fill('11月15日')
+  assert.equal(await main.locator('.mm-saved').count(),1)
+  await search.fill('供应商')
+  await main.getByLabel('纪要排序').selectOption('day')
+  assert.equal(await main.locator('.mm-saved').first().getAttribute('data-entry'),saved[16].id)
+  await date.selectOption('2026-11-14')
+  assert.equal(await main.locator('.mm-saved').count(),15)
+  assert.deepEqual(requests,['list','list'])
+  await clip('meeting-archive-filter',p.locator('dialog[open]'))
+  await row.scrollIntoViewIfNeeded()
+  const scroll=()=>main.locator('.ma-list').evaluate(e=>e.scrollTop)
+  const previous=await scroll()
+  assert.ok(previous>0)
+  reject='detail'
+  await row.click()
+  await btn('重新读取纪要').click()
+  await main.locator('pre').waitFor()
+  assert.deepEqual(requests,['list','list','detail','detail'])
+  assert.equal(await main.locator('pre').textContent(),target.content)
+  assert.equal(await main.locator('img,iframe,script,a').count(),0)
+  await inside.fill('西区方案')
+  await main.getByText('1 / 2',{exact:true}).waitFor()
+  await btn('下一处').click()
+  await main.getByText('2 / 2',{exact:true}).waitFor()
+  assert.ok(await main.locator('pre').evaluate(e=>e.scrollTop>0))
+  await inside.press('Shift+Enter')
+  await main.getByText('1 / 2',{exact:true}).waitFor()
+  await inside.fill('.*[?')
+  await main.getByText('未找到',{exact:true}).waitFor()
+  await inside.fill('尾款')
+  await main.getByRole('button',{name:/只看引用原话/}).click()
+  await main.getByLabel('定位原文行号').selectOption('26')
+  assert.equal(await main.locator('mark').textContent(),'尾款')
+  assert.doesNotMatch(await main.locator('pre').textContent(),/西区方案/)
+  await clip('meeting-archive-reference',p.locator('dialog[open]'))
+  const capture=p.waitForEvent('download')
+  await main.getByRole('button',{name:'导出 Markdown'}).click()
+  assert.equal(await readFile(await (await capture).path(),'utf8'),target.content)
+  await btn('删除').click()
+  await btn('取消删除').click()
+  assert.ok(await inside.isVisible())
+  await btn('返回全部纪要').click()
+  assert.equal(await search.inputValue(),'供应商')
+  assert.equal(await date.inputValue(),'2026-11-14')
+  assert.equal(await main.getByLabel('纪要排序').inputValue(),'day')
+  assert.ok(await row.evaluate(e=>document.activeElement===e))
+  assert.ok(Math.abs((await scroll())-previous)<4)
+  assert.equal(requests.length,4)
+  reject='delay'
+  await row.click()
+  await requested.promise
+  await btn('返回全部纪要').click()
+  delayed.resolve()
+  await row.waitFor()
+  assert.equal(await main.locator('pre').count(),0)
+  await p.setViewportSize({width:360,height:780})
+  await clip('meeting-archive-mobile',p.locator('dialog[open]'))
+  await row.click()
+  await inside.fill('尾款')
+  await main.locator('mark').waitFor()
+  await clip('meeting-archive-detail-mobile',p.locator('dialog[open]'))
+  await btn('删除').click()
+  reject='delete'
+  await btn('确认删除纪要').click()
+  await btn('核对删除结果').click()
+  await row.waitFor()
+  assert.equal(requests.filter(r=>r==='delete').length,1)
+  await row.click()
+  await btn('删除').click()
+  await btn('确认删除纪要').click()
+  await main.getByText(/已删除这份/).waitFor()
+  assert.equal(await row.count(),0)
+  await api('meetings/archive/'+target.id,undefined,404)
+  const other=main.locator('.mm-saved').first()
+  const removed=await other.getAttribute('data-entry')
+  await other.click()
+  await btn('删除').click()
+  reject='lost'
+  await btn('确认删除纪要').click()
+  await btn('核对删除结果').click()
+  await main.getByText(/已核对，这份纪要已不在/).waitFor()
+  assert.equal(requests.filter(r=>r==='delete').length,3)
+  await api('meetings/archive/'+removed,undefined,404)
+  reject='forbid'
+  await main.locator('.mm-saved').first().click()
+  await main.getByText(/当前岗位无法读取/).waitFor()
+  assert.equal(await main.locator('pre,.mm-saved').count(),0)
+  assert.doesNotMatch(await main.innerText(),/供应商评审会|尾款/)
+  await btn('重新读取列表').click()
+  await main.locator('.mm-saved').first().waitFor()
+  assert.equal(await search.inputValue(),'')
+  await p.keyboard.press('Escape')
+  await main.waitFor({state:'detached'})
+  await p.unroute('**/v1/meetings/archive**')
+  assert.equal((await api('live')).jobs.length,0)
+  console.log('PASS 仅元数据筛选 · 同名区分 · 单份纯文本查找与引用定位 · 保留筛选和滚动 · 导出 · 加载重试 · 删除核对 · 失权清除 · 桌面与窄屏')
+}
+
 await withTestWorkbench(async({p,ctx,browser,root,btn,clip,api,settled})=>{
+  if(process.argv.includes('--archive-only'))return archiveRound({p,root,btn,clip,api})
   const posts=[]
   p.on('request',r=>{if(r.method()==='POST')posts.push({path:new URL(r.url()).pathname,body:r.postData()})})
   await p.goto(root+'/#/assistant')
@@ -89,12 +248,17 @@ await withTestWorkbench(async({p,ctx,browser,root,btn,clip,api,settled})=>{
   await btn('已存纪要').click()
   await p.getByRole('button',{name:/采购复核会议/}).click()
   assert.match(await p.locator('.mm-library pre').textContent(),/后天下午四点/)
+  await p.getByRole('button',{name:/只看引用原话/}).click()
+  await p.getByLabel('定位原文行号').selectOption('3')
+  assert.match(await p.locator('.mm-library pre').textContent(),/许宁：更正/)
+  assert.doesNotMatch(await p.locator('.mm-library pre').textContent(),/优先确认发货条款/)
   await btn('删除').click()
   await btn('确认删除纪要').click()
   await p.getByText(/暂无已保存/).waitFor()
   await api('meetings/archive/'+record.id,undefined,404)
   await second.close()
   assert.equal((await api('live')).jobs.length,0)
+  await archiveRound({p,root,btn,clip,api})
   await p.setViewportSize({width:1350,height:920})
   await p.goto(root+'/#/assistant')
   await msg.fill('帮我整理会议纪要：\n林岚：今天决定先在三号线试用。\n李然：旧设备残值是多少？')

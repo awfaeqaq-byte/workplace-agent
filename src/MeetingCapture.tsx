@@ -5,6 +5,7 @@ import {dayAt,type RoomCommand,type RoomView} from '../shared/meeting-room.ts'
 import {Overlay} from './ui.tsx'
 import {acquireCapture,audioContext,audioTap,captureInputs,meetingRequest,pcmBase64,readRecording,type CaptureInput,type RecordingProgress,type Tap} from './meeting-audio.ts'
 import {workspaceOwner} from './workspace-intent.ts'
+import {useMeetingActivity} from './meeting-leave.tsx'
 import type {MeetingMethod} from '../shared/meeting-links.ts'
 
 const LiveKitMeeting=lazy(()=>import('./LiveKitMeeting.tsx'))
@@ -197,6 +198,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
   const refreshFn=useRef(refresh);refreshFn.current=refresh
   const live=(f:Flow)=>flow.current===f&&!f.abort.signal.aborted&&workspaceOwner()===f.owner
   const enabled=!!status?.ready&&!busy&&!running&&!starting&&!stopping
+  useMeetingActivity(stopping?'finishing':macActive?'device':running==='file'||starting&&method==='file'?'file':starting&&method!=='room'?'requesting':running&&running!=='room'?'device':undefined,error)
   const statusCheck=useCallback((signal?:AbortSignal)=>{
     meetingRequest<SpeechStatus>(sessionRev,'meetings/speech',undefined,signal)
       .then(data=>{if(!signal?.aborted)setStatus(data)})
@@ -245,16 +247,13 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
     statusCheck(controller.signal)
     const halt=()=>cancel()
     const offline=()=>{if(flow.current){halt();setError('网络已断开，停止采集。请在恢复后核对最后一段。')}}
-    const leave=(e:BeforeUnloadEvent)=>{if(flow.current){e.preventDefault();e.returnValue=true}}
     window.addEventListener('pagehide',halt)
     window.addEventListener('offline',offline)
-    window.addEventListener('beforeunload',leave)
     window.addEventListener('nexus-session-stale',halt)
     return ()=>{
       controller.abort();cancel(false)
       window.removeEventListener('pagehide',halt)
       window.removeEventListener('offline',offline)
-      window.removeEventListener('beforeunload',leave)
       window.removeEventListener('nexus-session-stale',halt)
     }
   },[statusCheck,room.id])

@@ -1,16 +1,19 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
-import {Archive,ArrowRight,Bookmark,ChevronDown,Download,FileText,LoaderCircle,NotebookPen,Quote,Sparkles,Trash2} from 'lucide-react'
-import {minuteCounts,localMinutes,minutesMarkdown,type MinuteBrief,type MinuteItem,type MinuteRecord,type StoredMinutes} from '../shared/meeting-minutes.ts'
+import {ArrowRight,Bookmark,ChevronDown,Download,LoaderCircle,NotebookPen,Quote,Sparkles} from 'lucide-react'
+import {minuteCounts,localMinutes,minutesMarkdown,type MinuteBrief,type MinuteItem,type MinuteRecord} from '../shared/meeting-minutes.ts'
 import {transcriptLimit} from '../shared/meeting-desk.ts'
 import {meetingRequest} from './meeting-audio.ts'
-import {Confirm,Overlay} from './ui.tsx'
+import {Confirm} from './ui.tsx'
+import ArchivePanel from './MinutesArchive.tsx'
 import {workspaceOwner} from './workspace-intent.ts'
+import {useMeetingActivity} from './meeting-leave.tsx'
+import {containsPrivateGoal} from './workbench-intent.ts'
 
 type Options={codex:boolean;archive:boolean}
 type Props={record:MinuteRecord;sessionRev:number;expanded:boolean;options?:Options;memory?:object
   locate?:(line:number)=>void;review?:(item:MinuteItem)=>void;ongoing?:(item:MinuteItem)=>string|undefined
   dismiss?:()=>void;activate?:()=>void;removed?:Set<string>}
-type StorageKey={id:string;key:string}
+type StorageKey={id:string;key:string;linked?:boolean}
 type Draft={raw:string;day:string;open:boolean;title:string;notes:string;generated?:MinuteBrief;useModel:boolean;saved?:StorageKey}
 // A visit to the follow-up editor must not discard a hand-edited title,
 // private annotations, or the result of a previous model call.
@@ -27,72 +30,32 @@ function download(filename:string,content:string,extension:'md'|'txt'='md'){
 export function useMinuteOptions(sessionRev:number){
   const [options,update]=useState<Options>()
   useEffect(()=>{
-    const abort=new AbortController()
-    meetingRequest<Options>(sessionRev,'chat/meeting-minutes',undefined,abort.signal)
-      .then(res=>{if(!abort.signal.aborted)update(res)}).catch(()=>{})
-    return ()=>abort.abort()
+    const abort=new AbortController(),owner=workspaceOwner()
+    let timer:number|undefined,waiting=false,done=false
+    update(undefined)
+    // A lost capability probe should not permanently hide the archive.
+    // Retry only this read, never a save, delete or model invocation.
+    async function check(){
+      if(waiting||done||abort.signal.aborted||workspaceOwner()!==owner)return
+      waiting=true
+      try{
+        const data=await meetingRequest<Options>(sessionRev,'chat/meeting-minutes',undefined,abort.signal)
+        if(!abort.signal.aborted&&workspaceOwner()===owner){done=true;update(data)}
+      }catch(e){
+        const code=(e as {status?:number})?.status
+        if(code&&code<500)done=true
+        else if(!abort.signal.aborted&&timer===undefined)timer=window.setTimeout(check,900)
+      }finally{waiting=false}
+    }
+    void check()
+    window.addEventListener('online',check)
+    return ()=>{abort.abort();clearTimeout(timer);window.removeEventListener('online',check)}
   },[sessionRev])
   return options
 }
 
-export function MinutesArchive({sessionRev,onRemoved}:{sessionRev:number;onRemoved:(id:string)=>void}){
-  const [open,show]=useState(false)
-  const [records,list]=useState<Omit<StoredMinutes,'content'>[]>()
-  const [selected,select]=useState<StoredMinutes>()
-  const [confirm,ask]=useState(false)
-  const [pending,setPending]=useState(false)
-  const [error,warn]=useState('')
-  const current=useRef(0)
-  const path='meetings/archive'
-  async function read(id?:string){
-    const token=++current.current
-    setPending(true);warn('')
-    try{
-      const data=id?await meetingRequest<StoredMinutes>(sessionRev,path+'/'+id):
-        await meetingRequest<{records:Omit<StoredMinutes,'content'>[]}>(sessionRev,path)
-      if(token!==current.current)return
-      if('records' in data){select(undefined);list(data.records)}
-      else select(data)
-    }catch(e){if(token===current.current)warn(issue(e))}
-    finally{if(token===current.current)setPending(false)}
-  }
-  function close(){
-    current.current++
-    ask(false);show(false);select(undefined);list(undefined);warn('')
-  }
-  async function del(){
-    if(!selected||pending)return
-    setPending(true);warn('');ask(false)
-    const token=++current.current
-    try{
-      await meetingRequest(sessionRev,path,{op:'remove',id:selected.id,confirmed:true})
-      onRemoved(selected.id)
-      if(token===current.current)void read()
-    }catch(e){if(token===current.current){warn(issue(e));setPending(false)}}
-  }
-  return <>
-    <button className="btn" onClick={()=>{show(true);void read()}}><Archive size={15}/>已存纪要</button>
-    {open&&<Overlay title={selected?.title||'已存纪要'} sub="当前岗位 · 本机工作区" close={close} wide>
-      <div className="mm-library">
-        {selected?<><div className="meet-line">
-          <button className="text-button" onClick={()=>void read()}>返回全部纪要</button>
-          <div className="actions-row">
-            <button className="btn" onClick={()=>download(selected.day+' '+selected.title,selected.content)}><Download size={15}/>导出 Markdown</button>
-            <button className="btn" disabled={pending} onClick={()=>ask(true)}><Trash2 size={15}/>删除</button>
-          </div>
-        </div><pre>{selected.content}</pre>
-        {confirm&&<div className="meet-warning">只删除这一份本机纪要，已创建的跟进和已导出的文件保持不变。
-          <div className="actions-row"><button className="btn" onClick={()=>ask(false)}>返回</button>
-            <button className="btn" onClick={()=>void del()}>确认删除纪要</button></div>
-        </div>}</>:records?.map(item=><button className="mm-saved" key={item.id} disabled={pending} onClick={()=>void read(item.id)}>
-          <FileText size={17}/><span>{item.title}<small>{item.day}　保存于 {new Date(item.at).toLocaleString('zh-CN')}</small></span><ArrowRight size={16}/>
-        </button>)}
-        {!pending&&!selected&&!records?.length&&!error&&<p>暂无已保存的纪要。会后点「保存到本机」可在这里找回。</p>}
-        {pending&&<p role="status">正在读取…</p>}
-        {error&&<p role="alert">{error}</p>}
-      </div>
-    </Overlay>}
-  </>
+export function MinutesArchive({sessionRev,onRemoved,onDraft}:{sessionRev:number;onRemoved:(id:string)=>void;onDraft:(goal:string,notes:string,reviewAt?:string)=>void}){
+  return <ArchivePanel sessionRev={sessionRev} onRemoved={onRemoved} onDraft={onDraft} download={download}/>
 }
 
 export function MeetingMinutes({record,sessionRev,expanded,options,locate,review,ongoing,dismiss,activate,removed,memory=record}:Props){
@@ -107,6 +70,7 @@ export function MeetingMinutes({record,sessionRev,expanded,options,locate,review
   const [title,rename]=useState(cached?.title??'')
   const [editing,edit]=useState(false)
   const [error,warn]=useState('')
+  useMeetingActivity(busy==='send'?'summary':busy,error)
   const [saved,setSaved]=useState(cached?.saved)
   const [evidence,view]=useState<{key:string;line:number}>()
   const [showAll,expand]=useState(false)
@@ -148,8 +112,10 @@ export function MeetingMinutes({record,sessionRev,expanded,options,locate,review
         if(current()){setGenerated(data);setUseModel(true);view(undefined)}
       }else{
         if(id.current?.key!==md||removed?.has(id.current.id))id.current={key:md,id:crypto.randomUUID()}
-        await meetingRequest(sessionRev,'meetings/archive',{op:'save',confirmed:true,id:id.current.id,day,title:subject,content:md},task.signal)
-        if(current())setSaved(id.current)
+        const result=await meetingRequest<{linked:boolean}>(sessionRev,'meetings/archive',{
+          op:'save',confirmed:true,id:id.current.id,sourceId:record.id,day,title:subject,content:md
+        },task.signal)
+        if(current())setSaved({...id.current,linked:result.linked})
       }
     }catch(e){if(current())warn(issue(e))}
     finally{if(current()){setBusy(undefined);active.current=undefined}}
@@ -177,8 +143,9 @@ export function MeetingMinutes({record,sessionRev,expanded,options,locate,review
           <label>纪要标题<input value={title} maxLength={60} placeholder={brief.title} onChange={e=>rename(e.target.value)}/></label>
           <label>我的补充<textarea rows={3} value={notes} maxLength={3000} placeholder="核对时发现的更正和遗漏，随纪要一起保存" onChange={e=>annotate(e.target.value)}/></label>
         </div>:notes&&<p className="mm-notes">{notes}</p>}
+        {containsPrivateGoal(title+'\n'+notes)&&<p className="meet-warning" role="status">标题或补充可能含有会议链接或访问资料。保存或导出前，请先检查并移除敏感内容。</p>}
         {!!autoCount&&<small>本场曾自动建立 {autoCount} 项提醒。可查看已有职责，其他问题仍可逐条核对。</small>}
-        {audio&&<small>含机器转写，请先核对人名、数字和时间。混合音轨没有身份信息。</small>}
+        {audio&&<small>含机器转写，请先核对人名、数字和时间。独立入会的姓名由参会者填写。多人共用麦克风或混合音轨时，无法区分发言人。</small>}
         {brief.limited&&<small>内容较多，当前展示部分要点。请同时保留完整原文。</small>}
       </div>
       {!groups.length?<p>还没有可整理的有效发言，请补充原话。</p>:<div className="mm-groups">
@@ -216,12 +183,13 @@ export function MeetingMinutes({record,sessionRev,expanded,options,locate,review
           <button className="text-button" onClick={()=>download(day+' 会议原文',raw,'txt')}>导出原文</button>
         </div>
       </div>
-      <small>只在本标签页暂存。{raw.length>transcriptLimit?'长记录使用本机提炼，联网整理请分成三万字以内的片段。':'保存和导出包含引用原话，不含音频。'}</small>
+      {stored?<small role="status">{saved?.linked?'可在已存纪要中核对原话和跟进进度。保存不会新增职责。':'已保存可查阅的副本。未核实原会议来源，请在本页核对跟进。'}</small>:
+        <small>只在本标签页暂存。{raw.length>transcriptLimit?'长记录使用本机提炼，联网整理请分成三万字以内的片段。':'保存和导出包含引用原话，不含音频。'}</small>}
       {error&&<p className="meet-warning" role="alert">{error}</p>}
     </>}
     {ask==='send'&&<Confirm title="仅这一次交给 Codex 整理" copy={'将会议日期和当前 '+raw.length.toLocaleString()+' 字原文发给联网 Codex，使用当前账号额度。请确认你有权分享这些发言。不会发送录音、私人补充或其他岗位资料。'}
       ok="确认发送本次原文" close={()=>confirm(undefined)} onConfirm={()=>void perform('send')}/>}
-    {ask==='save'&&<Confirm title="保存这份纪要到本机" copy="纪要、引用的原话和你的补充将保存在当前工作区的本机数据库。切回本岗位可以查看，直至手动删除。"
+    {ask==='save'&&<Confirm title="保存这份纪要到本机" copy="本机仅为当前岗位保存纪要、引用原话和你的补充，直至手动删除。能核实原会议时，也会保存场次编号、是否含音频转写和已有提醒数，方便以后查看跟进。不会新增职责或通知他人。"
       ok="确认保存纪要" close={()=>confirm(undefined)} onConfirm={()=>void perform('save')}/>}
     {ask==='clear'&&<Confirm title="移除本场记录" copy="当前标签页里的本场转写和未保存纪要会一并清除。已保存的纪要和职责不受影响。"
       ok="移除记录" close={()=>confirm(undefined)} onConfirm={()=>{confirm(undefined);dismiss?.()}}/>}

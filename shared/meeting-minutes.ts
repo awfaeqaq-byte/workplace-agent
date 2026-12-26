@@ -1,3 +1,4 @@
+import type {LiveJob} from './live.ts'
 import {fragments,longMinuteLimits,minuteCandidates,transcriptLimit,type MeetingItem} from './meeting-desk.ts'
 
 export type AudioSource='mic'|'tab'|'room'|'file'
@@ -8,7 +9,30 @@ export type MinuteItem={kind:MinuteKind;text:string;refs:number[];fragmentIds?:s
 export type MinuteBrief={method:'local'|'codex';title:string;items:MinuteItem[];limited?:boolean}
 export type MinuteRecord={id:string;day:string;raw:string;audio:boolean;autoCount:number}
 export {meetingIntent,meetingLink,type MeetingIntent} from './meeting-links.ts'
-export type StoredMinutes={id:string;day:string;title:string;at:string;content:string}
+export type MinuteSource=Pick<MinuteRecord,'id'|'audio'|'autoCount'>
+export type StoredMinutes={id:string;day:string;title:string;at:string;content:string;source?:MinuteSource|null}
+
+// A free-form note which happens to mention a meeting is not a duty marker.
+// Keep only the meeting and the original speaker's first quote as identity.
+const uuid=/^[a-f\d]{8}-[a-f\d]{4}-[1-8][a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/
+export const reminderRoles={mine:'跟进范围　我本人负责，只提醒我核查进度。',other:'跟进范围　由我私下核实，不通知或指派给其他人。'}
+export function meetingClaim(notes:string,jobId?:string){
+  if(!notes.startsWith('会议跟进 ')&&!notes.startsWith('会议核查 '))return
+  const [marker,date,...rows]=notes.split('\n')
+  const parts=/^会议(跟进|核查) ([a-f\d-]+)\/([a-f\d-]+)$/.exec(marker)
+  if(!parts||!uuid.test(parts[2]))return
+  const [,kind,room,id]=parts
+  const automatic=kind==='核查'
+  if(automatic){
+    if(!jobId||jobId!==id||!/^提醒时间（北京时间） \d{4}-\d\d-\d\d \d\d:\d\d$/.test(date))return
+  }else if((!uuid.test(id)&&!/^\d+-\d+$/.test(id))||!/^会议日期　\d{4}-\d\d-\d\d$/.test(date)||!/^责任人　.+/.test(rows[0]))return
+  const quotes=automatic?rows:rows.flatMap(row=>{
+    const match=/^第 [1-9]\d* 行(?: \d{1,2}:\d\d(?::\d\d)?)?　(.+)$/.exec(row)
+    return match?[match[1]]:[]
+  })
+  if(!quotes.length||quotes.some(q=>!/^.+　.+$/.test(q)))return
+  return {room,anchor:quotes[0],evidence:quotes.join('\n')}
+}
 
 const two=(n:number)=>String(n).padStart(2,'0')
 export function offsetLabel(ms:number){
@@ -33,6 +57,22 @@ function short(s:string,n=180){
   return chars.length<=n?s:chars.slice(0,n-1).join('')+'…'
 }
 const clean=(s:string)=>s.replace(/\s+/g,' ').trim()
+export const minuteExcerpt=(line:string)=>short(clean(line),320)
+// Only the generated evidence block is eligible. Private notes and summary
+// prose can contain arbitrary text and must never become proposed actions.
+export function minuteReferences(content:string){
+  const rows=content.split(/\r?\n/)
+  const header=rows.lastIndexOf('## 发言依据')
+  const quotes=new Map<string,string>()
+  if(header<0)return quotes
+  for(const row of rows.slice(header+1)){
+    if(!row||row==='>')continue
+    const part=/^> 第 ([1-9]\d{0,6}) 行　(.+)$/.exec(row)
+    if(!part||quotes.has(part[1]))return new Map<string,string>()
+    quotes.set(part[1],part[2].replace(/\\([<>\\*_[\]!|#~\x60/])/g,'$1'))
+  }
+  return quotes
+}
 const visible=(s:string)=>short(clean(s))
 function row(item:MeetingItem,long:boolean):MinuteItem{
   const initial=item.quotes[0],last=item.quotes.at(-1)!
@@ -142,7 +182,34 @@ export function minutesMarkdown(brief:MinuteBrief,raw:string,day:string,notes=''
   const evidence=[...new Set(brief.items.flatMap(x=>x.refs))].sort((a,b)=>a-b)
   if(evidence.length){
     md.push('','## 发言依据','')
-    for(const ref of evidence)md.push('> 第 '+ref+' 行　'+quote(short(clean(lines[ref-1]??''),320)),'>')
+    for(const ref of evidence)md.push('> 第 '+ref+' 行　'+quote(minuteExcerpt(lines[ref-1]??'')),'>')
   }
   return md.join('\n')+'\n'
+}
+
+// Re-extract from the verified evidence only. A Markdown heading, an LLM
+// summary or a private annotation cannot appoint a person or set a deadline.
+export function archivedItems(record:Pick<StoredMinutes,'content'|'day'>){
+  const refs=[...minuteReferences(record.content)]
+  const raw=refs.map(([,text])=>text).join('\n')
+  const {items}=minuteCandidates(raw,record.day)
+  const used=new Set(items.flatMap(item=>item.quotes.map(q=>q.id)))
+  for(const quote of fragments(raw)){
+    if(!used.has(quote.id)&&/[？?]$/.test(quote.text))
+      items.push({id:quote.id,kind:'question',owner:'',action:quote.text,due:'',deadline:'',condition:'',quotes:[quote]})
+  }
+  return items.map(item=>{
+    const clipped=item.quotes.some(q=>refs[q.line-1][1].endsWith('…'))
+    const quotes=item.quotes.map(q=>({...q,line:Number(refs[q.line-1][0])}))
+    return {...item,quotes,clipped}
+  }).sort((a,b)=>a.quotes[0].line-b.quotes[0].line)
+}
+
+export type ArchivedItem=ReturnType<typeof archivedItems>[number]
+export type ArchivedJob=Pick<LiveJob,'id'|'status'|'nextAt'|'reviewAt'|'reviewedAt'|'error'>&{
+  summary?:string;checkedAt?:string;role?:keyof typeof reminderRoles|'auto';owner?:string;condition?:string
+}
+export type ArchiveProgress={
+  id:string;at:string;sourceId:string
+  rows:Array<{item:ArchivedItem;prior?:ArchivedJob;eligible:boolean;ambiguous:boolean;revised:boolean}>
 }

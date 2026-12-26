@@ -2,6 +2,7 @@ import {useEffect,useImperativeHandle,useLayoutEffect,useRef,useState,type Ref} 
 import {AudioLines,Check,Headphones,LoaderCircle,Mic,MicOff,RefreshCw,Square,SquareArrowOutUpRight} from 'lucide-react'
 import {connectVoice,voiceStatus,type LocalRole,type OnVoice,type VoicePresence,type VoiceStatus} from './livekit-session.ts'
 import {acquireCapture} from './meeting-audio.ts'
+import {useMeetingActivity} from './meeting-leave.tsx'
 import './livekit-meeting.css'
 
 type Props={ref?:Ref<{stop:(holdUntil?:AbortSignal)=>void}>;roomId:string;sessionRev:number;name:string;onTrack:OnVoice}
@@ -25,6 +26,8 @@ export default function LiveKitMeeting({ref,roomId,sessionRev,name,onTrack}:Prop
   const latest=useRef(onTrack)
   latest.current=onTrack
   const agent=state.agent,voice=state.speaker
+  const receiving=voice==='active'||people.some(p=>p.receiving)
+  useMeetingActivity(agent==='active'?receiving?'listening':'room':voice==='active'?'speaker':agent||voice?'requesting':undefined)
   const supported=['localhost','127.0.0.1'].includes(location.hostname)&&window.isSecureContext&&typeof RTCPeerConnection!=='undefined'
 
   function stop(holdUntil?:AbortSignal){

@@ -1,4 +1,7 @@
-import {workspaceFetch} from './workspace-intent.ts'
+import {editorMemory,workspaceFetch,workspaceOwner} from './workspace-intent.ts'
+import {containsPrivateGoal} from './workbench-intent.ts'
+import {useMeetingActivity,useMeetingControl} from './meeting-leave.tsx'
+import {Confirm} from './ui.tsx'
 import {useEffect,useRef,useState} from 'react'
 import {ArrowUpRight,Check,ChevronDown,FileText,Radio,ShieldCheck,ExternalLink} from 'lucide-react'
 import type {LiveState,LiveJob} from '../shared/live.ts'
@@ -12,6 +15,13 @@ import {ownLocalJob} from '../shared/meeting-guests.ts'
 
 type Props={sessionRev:number;name:string;review:(note:RoomNote)=>void;focusSource:()=>void;importing:boolean;onDraft:(goal:string,notes:string,reviewAt?:string)=>void
   entry?:MeetingIntent;onMinutes:(record:MinuteRecord)=>void}
+type CaptionDraft={roomId:string;text:string;eventId:string}
+const captions=editorMemory<CaptionDraft>()
+// A scratch caption is scoped to this authenticated tab and room. Do not
+// carry invitations, tickets, file references or access codes across pages.
+function canRemember(text:string){
+  return !containsPrivateGoal(text)&&!/(?:\w+:\/\/|www\.|口令|密码|令牌|密钥|验证码|入会码|\b(?:ticket|lease|bearer|secret|token|api[_ -]?key|password|passcode)\b)/i.test(text.normalize('NFKC'))
+}
 const labels:Record<RoomNote['state'],string>={
   uncertain:'需要确认',created:'已安排',suggested:'可跟进',conflict:'安排冲突',changed:'已改期',paused:'已暂停',
   linked:'已关联',recheck:'已安排复查',blocked:'暂不执行'
@@ -59,6 +69,7 @@ function Event({note,review,disabled}:{note:RoomNote;review:Props['review'];disa
 }
 
 export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importing,entry,onMinutes}:Props){
+  const owner=workspaceOwner()
   const [room,setRoom]=useState<RoomView>()
   const guests=useMeetingGuests(sessionRev,room)
   const [share,setShare]=useState(false)
@@ -69,6 +80,7 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   const [minutes,setMinutes]=useState(true)
   const capture=useRef<CaptureControl>(null)
   const [finishing,setFinishing]=useState(false)
+  useMeetingControl(capture)
   const ending=useRef(false)
   const [consent,setConsent]=useState(false)
   const [auto,setAuto]=useState(false)
@@ -78,11 +90,13 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   const [read,setRead]=useState(false)
   const [sendingNow,setBusy]=useState(false)
   const busy=sendingNow||finishing
-  const [draft,setDraft]=useState<{roomId:string;text:string;eventId:string}>()
+  const [draft,setDraft]=useState<CaptionDraft>()
+  const [discard,setDiscard]=useState<string>()
   const [changeNotice,announce]=useState('')
   const [ticket,setTicket]=useState('')
   const [message,setMessage]=useState('')
   const [error,setError]=useState('')
+  useMeetingActivity(finishing?'closing':sendingNow?'sending':undefined,error)
   const [all,setAll]=useState(false)
   const [closing,setClosing]=useState(false)
   const latest=useRef<RoomView|undefined>(undefined)
@@ -114,10 +128,14 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       if(changed||state.room?.rev!==before?.rev)setTicket('')
       if(changed||cmd?.op==='invite'||cmd?.op==='end'||cmd?.op==='revoke'){
         setClosing(false);setConsent(false);setAuto(false);setChoice('');setRead(false);setAlias('');setShare(false)
-        setDraft(undefined);setTicket('');setMessage('');setAll(false);setError('')
+        const previous=!before&&!cmd&&state.room?.state==='listening'?captions.read(owner):undefined
+        const restored=previous&&previous.roomId===state.room?.id?previous:undefined
+        if(!restored)captions.save(owner,undefined)
+        setDraft(restored);setDiscard(undefined);setTicket('');setMessage(restored?'已恢复本场未发送的字幕。核对后可送入本场。':'');setAll(false);setError('')
         announce(!cmd&&before?state.room?.state==='listening'?'已切换到另一场会议。上场未发送的字幕和许可已清空，请核对本场设置。':
           '上一场会议已停止接收。已清空未发送的字幕和本场许可。':'')
       }else if(cmd?.op==='caption'&&cmd.id===state.room?.id&&state.room.state==='listening'){
+        captions.save(owner,undefined)
         setDraft(undefined);announce('')
         setMessage('已处理这段字幕。只列出识别到的事项。')
       }else if(cmd?.op==='issue'&&cmd.id===state.room?.id&&state.ticket){
@@ -158,8 +176,9 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
     void refresh({op:'invite',grant:{consent:true,auto,link,minutes:minutes?true:undefined,share:share&&guests.view?.enabled?true:undefined}})
   }
   const send=(op:'issue'|'disconnect')=>room&&void refresh({op,id:room.id,rev:room.rev})
-  async function finish(revoke=false){
+  async function finish(revoke=false,confirmed?:string){
     if(!room||busy||sending.current||ending.current)return
+    if(!revoke&&text.trim()&&draft&&confirmed!==draft.eventId){setDiscard(draft.eventId);return}
     ending.current=true;setFinishing(true);setError('')
     const lock=new AbortController()
     try{
@@ -181,6 +200,11 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   function append(){
     if(!active||busy||!text.trim()||draft?.roomId!==room.id||latest.current?.state!=='listening')return
     void refresh({op:'caption',id:draft.roomId,rev:room.rev,eventId:draft.eventId,text})
+  }
+  function writeCaption(roomId:string,value:string){
+    const change={roomId,eventId:crypto.randomUUID(),text:value}
+    setDraft(change);setMessage('')
+    captions.save(owner,value.trim()&&canRemember(value)?change:undefined)
   }
   return <><section className="panel mr" aria-label="进行中的会议">
     <div className="mr-heading">
@@ -271,15 +295,16 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       <div className="mr-grid">
         <div className="mr-options">
           <label>追加定稿字幕
-            <textarea aria-label="追加定稿字幕" rows={5} maxLength={roomLimits.batch} value={text} disabled={busy}
+            <textarea aria-label="追加定稿字幕" autoComplete="off" rows={5} maxLength={roomLimits.batch} value={text} disabled={busy}
               placeholder="按「发言人：原话」分行，日期和时间按北京时间识别。"
-              onChange={e=>{setDraft({roomId:room.id,eventId:crypto.randomUUID(),text:e.target.value});setMessage('')}}/>
+              onChange={e=>writeCaption(room.id,e.target.value)}/>
           </label>
           <div className="meet-line">
             <small>{text.length.toLocaleString()} / {roomLimits.batch.toLocaleString()} 字，本场上限 50 万字。</small>
             <button className="btn primary" disabled={busy||!text.trim()} onClick={append}>送入本场</button>
           </div>
           {!!message&&<small role="status"><Check size={13}/> {message}</small>}
+          {!!text.trim()&&!message&&<small>{canRemember(text)?'尚未发送。同一标签页返回本场时，可恢复最近 15 分钟编辑的字幕。':'包含链接或访问资料，离开本页后不会保留此段。'}</small>}
           {room.link&&<p>已关联「{room.link.alias}」 · {room.checked?'复查已使用':room.link.recheck?'可自动复查一次':'仅关联'}</p>}
           <details>
             <summary>接入本机字幕流</summary>
@@ -311,6 +336,8 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       </div>
     </div>}
     {error&&<p role="alert" className="meet-warning">{error}</p>}
+    {discard&&active&&draft?.eventId===discard&&<Confirm title="还有字幕未送入本场" copy="返回后可先送入这段字幕，再结束会议。直接结束会舍弃这段文字。"
+      close={()=>setDiscard(undefined)} ok="舍弃这段并结束" onConfirm={()=>{setDiscard(undefined);void finish(false,discard)}}/>}
   </section>
     <MeetingGuests key={room?.id+'-'+room?.state} state={guests} sessionRev={sessionRev} onDraft={onDraft}/>
   </>

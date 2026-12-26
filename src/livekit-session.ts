@@ -34,7 +34,10 @@ export function voiceStatus(id:string,rev:number,signal:AbortSignal){
 
 export function connectVoice(input:Join){
   const agent=input.role==='agent'
-  const room=new CoreRoom()
+  // The SDK otherwise disconnects during beforeunload, even when the user
+  // cancels the browser prompt. Our own pagehide handler below releases both
+  // the transport and the microphone on an actual departure.
+  const room=new CoreRoom({disconnectOnPageLeave:false})
   const lease=crypto.randomUUID()
   const tracks=new Map<string,{owner:string;live:()=>boolean;stop:()=>void}>()
   let mic:MediaStream|undefined,ended=false,listener='',heartbeat=0,watch=0,deadline=0

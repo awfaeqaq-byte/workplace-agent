@@ -70,7 +70,7 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
     return r.view
   }
   const stopMedia=registerMedia(app,identity,listening,apply,paired)
-  registerBriefs(app,pool,identity,paired)
+  const noteClosed=registerBriefs(app,pool,identity,paired)
   async function apply(s:Context,command:RoomCommand|Heard,ticket?:string):Promise<RoomResponse>{
     sweep()
     const key=owner(s)
@@ -146,6 +146,7 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
         return room
       })
       rooms.set(key,current)
+      if(command.op==='end'||command.op==='revoke')noteClosed(s,current.view,original?.transcript)
       if(command.op==='end'||command.op==='revoke')await stopMedia(current.view.id).catch(()=>{})
       return {room:current.view,ticket:renewed,transcript}
     }finally{

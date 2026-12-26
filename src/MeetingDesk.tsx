@@ -8,6 +8,8 @@ import {Confirm,Overlay} from './ui.tsx'
 import {MeetingRoom} from './MeetingRoom.tsx'
 import {meetingEntry} from './meeting-intent.ts'
 import {useOpeningDraft} from './use-opening-draft.ts'
+import {containsPrivateGoal} from './workbench-intent.ts'
+import {MeetingLeave,useMeetingActivity,useMeetingExit} from './meeting-leave.tsx'
 import {MeetingMinutes,MinutesArchive,useMinuteOptions} from './MeetingMinutes.tsx'
 import type {MinuteItem,MinuteRecord} from '../shared/meeting-minutes.ts'
 import {workspaceOwner,workspaceFetch} from './workspace-intent.ts'
@@ -103,7 +105,9 @@ export function MeetingDesk(props:Props){
   const owner=workspaceOwner()
   let memory=sessions.get(owner)
   if(!memory){memory={id:crypto.randomUUID()};sessions.set(owner,memory)}
-  return <Desk key={memory.id+'-'+props.actor+'-'+props.sessionRev} owner={owner} memory={memory} {...props}/>
+  return <MeetingLeave key={memory.id+'-'+props.actor+'-'+props.sessionRev} owner={owner}>
+    <Desk owner={owner} memory={memory} {...props}/>
+  </MeetingLeave>
 }
 function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory:DeskMemory}){
   const key=actor+'-'+sessionRev
@@ -113,6 +117,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
   const [removed,setRemoved]=useState(()=>memory.removed??new Set<string>())
   const [evidence,chooseQuote]=useState<MeetingQuote[]>()
   const [session,setSession]=useState(()=>memory.value?.key===key?memory.value:empty(key))
+  const privateText=useMemo(()=>containsPrivateGoal(session.text),[session.text])
   const [category,filter]=useState<Category>('all')
   const [person,choosePerson]=useState('')
   const [edit,setEdit]=useState<MeetingItem>()
@@ -126,6 +131,8 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
   const [pause,setPause]=useState<LiveJob>()
   const [showAll,setShowAll]=useState(false)
   const [importing,setImporting]=useState(false)
+  useMeetingActivity(active?'dictation':importing?'import':undefined,error)
+  const leave=useMeetingExit(stop)
   const speech=useRef<Speech|undefined>(undefined)
   const picker=useRef<HTMLInputElement>(null)
   const transcript=useRef<HTMLTextAreaElement>(null)
@@ -343,10 +350,12 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
   }
   function proceed(item:MeetingItem){
     if(workspaceOwner()!==owner||!canOpen||!rows.some(r=>r.canPrepare&&r.key===token(item)))return
-    stop()
-    save({drafts:{...session.drafts,[meetingAnchor(item)]:item},selected:session.selected.filter(t=>t!==token(item))})
-    const draft=meetingDraft(item,session.id,session.day)
-    onDraft(draft.goal,draft.notes,draft.reviewAt)
+    leave(()=>{
+      if(workspaceOwner()!==owner||stored.current.id!==session.id)return
+      save({drafts:{...stored.current.drafts,[meetingAnchor(item)]:item},selected:stored.current.selected.filter(t=>t!==token(item))})
+      const draft=meetingDraft(item,session.id,session.day)
+      onDraft(draft.goal,draft.notes,draft.reviewAt)
+    })
   }
   function ongoing(point:MinuteItem){
     if(!point.fragmentIds?.length)return
@@ -394,13 +403,13 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
     <div className="page-header">
       <div className="meet-line"><h1>会议跟进</h1><span className="tag">{people[actor][0]}</span></div>
       <div className="actions-row">
-        {options?.archive&&<MinutesArchive sessionRev={sessionRev} onRemoved={id=>{
+        {options?.archive&&<MinutesArchive sessionRev={sessionRev} onDraft={(...args)=>leave(()=>onDraft(...args))} onRemoved={id=>{
           const deleted=new Set(memory.removed);deleted.add(id);memory.removed=deleted;setRemoved(deleted)
         }}/>}
         {(session.text||active)&&<button className="btn" onClick={()=>setReset(true)} disabled={importing}><Plus size={15}/>新建会后记录</button>}
       </div>
     </div>
-    <MeetingRoom name={people[actor][0]} sessionRev={sessionRev} onDraft={(...args)=>{if(workspaceOwner()===owner)onDraft(...args)}}
+    <MeetingRoom name={people[actor][0]} sessionRev={sessionRev} onDraft={(...args)=>{if(workspaceOwner()===owner)leave(()=>onDraft(...args))}}
       review={review} focusSource={focusSource} importing={importing} entry={entry} onMinutes={receive}/>
     {receipts.map(record=><MeetingMinutes key={record.id} record={record} options={options} sessionRev={sessionRev}
       removed={removed} memory={record.session?.editor??record} expanded dismiss={()=>remember(receipts.filter(r=>r.id!==record.id))}
@@ -434,6 +443,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
             }else{setError('');save({text:e.target.value})}
           }}/>
         {partial&&<p className="meet-interim">听写中　{partial}</p>}
+        {privateText&&<p className="meet-warning" role="status">原文可能包含会议链接或访问资料。请先核对并移除敏感内容，再联网整理、保存或导出。</p>}
         <div className="meet-line">
           {active?<button className="btn meet-stop" onClick={stop}><Square size={14}/>停止听写</button>:
             <button className="btn" onClick={()=>setVoice(true)} disabled={!speechEngine()||importing}><Mic size={15}/>浏览器听写（可能联网）</button>}

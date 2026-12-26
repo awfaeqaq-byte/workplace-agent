@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS meeting_archive(
  id uuid NOT NULL, day text NOT NULL, title text NOT NULL, content text NOT NULL,
  at timestamptz NOT NULL DEFAULT clock_timestamp(), PRIMARY KEY(tenant,scope,id)
 );
+-- Optional attribution only. Older clients and existing rows remain valid.
+ALTER TABLE meeting_archive ADD COLUMN IF NOT EXISTS source jsonb;
 DO $$DECLARE rel text;
 BEGIN
  FOREACH rel IN ARRAY ARRAY['flows','tasks','drafts','activity','evidence','deliveries','meeting_archive'] LOOP
