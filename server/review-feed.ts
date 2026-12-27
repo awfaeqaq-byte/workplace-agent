@@ -1,6 +1,7 @@
 import type {Pool} from 'pg'
 import type {BriefRound,BriefSubject,ReviewBriefing,ReviewEntry,ReviewFeed} from '../shared/today.ts'
 import {canRun} from './kernel/catalog.ts'
+import {briefBounds,type BriefPeriod} from '../shared/briefing-window.ts'
 import {fail,scoped,setScope,type Context} from './store.ts'
 
 const limit=30
@@ -67,22 +68,26 @@ export async function reviewFeed(pool:Pool,s:Context):Promise<ReviewFeed>{
   })
 }
 
-type Projected=Omit<BriefSubject,'rounds'|'prior'|'capped'>&{entries:(BriefRound|null)[]}
+type Projected=Omit<BriefSubject,'rounds'|'prior'>&{entries:(BriefRound|null)[]}
 function subject({entries,...item}:Projected):BriefSubject{
   const rounds=entries.filter((v):v is BriefRound=>!!v)
-  return {...item,rounds,prior:entries.length-rounds.length,capped:entries.length>=(item.area==='live'?10:12)}
+  return {...item,rounds,prior:entries.length-rounds.length}
 }
 
 // The detail log is limited globally to 30 rows. Read each retained series
 // separately so one noisy job cannot hide a failing or slower one. A null in
 // the projection stands only for a prior goal or a different file binding.
-export async function reviewBriefing(pool:Pool,s:Context,now=Date.now()):Promise<ReviewBriefing>{
+export async function reviewBriefing(pool:Pool,s:Context,now=Date.now(),period:BriefPeriod='recent',zone='UTC'):Promise<ReviewBriefing>{
   if(!canRun(s.actor))fail(403,'这个身份不能读取个人工作台。')
-  const at=new Date(now).toISOString(),start=new Date(now-86400000).toISOString()
-  const values=[start,at,subjectsPerArea+1]
+  const {at,start}=briefBounds(now,period,zone)
+  // Calendar periods include midnight. Preserve the exact rolling window
+  // contract (start, now]. Later rounds can hide past ones at the storage cap.
+  const values=[start,at,subjectsPerArea+1,period!=='recent']
   return scoped(pool,s,'live-'+s.actor,async c=>{
     const jobs=await c.query<Projected>(`
       SELECT j.id, 'live' AS area, j.body->>'goal' AS title,
+        (SELECT count(*)>=10 FROM jsonb_array_elements(j.body->'runs') r
+          WHERE r->>'at'>$1 OR ($4 AND r->>'at'=$1)) AS capped,
         CASE WHEN j.body->>'status'='failed' THEN 'failed'
              WHEN j.body->>'status' IN ('queued','running') THEN 'busy' ELSE 'watching' END AS state,
         (SELECT coalesce(jsonb_agg(
@@ -93,19 +98,21 @@ export async function reviewBriefing(pool:Pool,s:Context,now=Date.now()):Promise
             'limited',coalesce(jsonb_array_length(r->'warnings'),0)>0)
           END ORDER BY r->>'at' DESC),'[]')
          FROM jsonb_array_elements(j.body->'runs') r
-         WHERE r->>'at'>$1 AND r->>'at'<=$2) AS entries
+         WHERE (r->>'at'>$1 OR ($4 AND r->>'at'=$1)) AND r->>'at'<=$2) AS entries
       FROM live_jobs j WHERE ${liveScope}
       ORDER BY (j.body->>'status'='failed') DESC,j.body#>>'{runs,0,at}' DESC NULLS LAST,j.id LIMIT $3`,values)
     await setScope(c,s.tenant,'studio-'+s.actor)
     const watches=await c.query<Projected>(`
       SELECT w.id, 'studio' AS area, w.body->>'skillName' AS title,
+        (SELECT count(*)>=12 FROM jsonb_array_elements(w.body->'history') r
+          WHERE r->>'at'>$1 OR ($4 AND r->>'at'=$1)) AS capped,
         CASE WHEN w.body->>'status'='running' THEN 'busy' ELSE 'watching' END AS state,
         (SELECT coalesce(jsonb_agg(
           jsonb_build_object('at',r->>'at','decision',${watchDecision},
             'changed',coalesce(r->>'changed'='true',false),'limited',false)
           ORDER BY r->>'at' DESC),'[]')
          FROM jsonb_array_elements(w.body->'history') r
-         WHERE r->>'at'>$1 AND r->>'at'<=$2) AS entries
+         WHERE (r->>'at'>$1 OR ($4 AND r->>'at'=$1)) AND r->>'at'<=$2) AS entries
       FROM studio_watches w WHERE ${watchScope}
       ORDER BY w.body#>>'{history,0,at}' DESC NULLS LAST,w.id LIMIT $3`,values)
     const subjects=[jobs,watches].flatMap(v=>v.rows.slice(0,subjectsPerArea).map(subject))

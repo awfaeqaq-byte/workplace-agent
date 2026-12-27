@@ -5,7 +5,8 @@ import {people,type Actor} from '../shared/flows.ts'
 import type {TeamIdentity} from '../shared/team.ts'
 import {offerWatch} from './watch-intent.ts'
 import {InspectionButton} from './Inspection.tsx'
-import {Briefing} from './Briefing.tsx'
+import {Briefing,BriefingDialog} from './Briefing.tsx'
+import {periodLabels,type BriefPeriod} from '../shared/briefing-window.ts'
 import {meetingEntry} from './meeting-intent.ts'
 import {chatEntry,containsPrivateGoal,planGoal,reviewEntry,type GoalChoice} from './workbench-intent.ts'
 import {openDowntimeSample,sendToStudio} from './studio-client.ts'
@@ -30,6 +31,7 @@ const unsent=editorMemory<{goal:string;choice:GoalChoice}>()
 
 function routeHint(route:ReturnType<typeof planGoal>){
   switch(route.kind){
+    case 'briefing':return {next:'看简报',Icon:Radar,note:'查看'+periodLabels[route.period]+'的本岗跟进记录。不调用模型，也不修改任务。'}
     case 'disabled':return {next:'下一步',Icon:Info,note:route.reason}
     case 'meeting':return {next:'核对会议',Icon:Video,note:route.entry.url?
       '会议管家只接收邀请链接。入会和收音均需另行确认。':
@@ -63,6 +65,7 @@ function Greeting({data,team}:{data:Snapshot;team?:TeamIdentity}) {
 function Composer({actor,rev,allowComputer}:{actor:Actor;rev:number;allowComputer:boolean}) {
   const [owner]=useState(workspaceOwner)
   const [stored]=useState(()=>unsent.read(owner))
+  const [briefing,showBriefing]=useState<BriefPeriod>()
   const [goal,write]=useState(stored?.goal??'')
   const [choice,pick]=useState<GoalChoice>(stored?.choice??'auto')
   const update=(value:string,mode:GoalChoice)=>{
@@ -79,6 +82,7 @@ function Composer({actor,rev,allowComputer}:{actor:Actor;rev:number;allowCompute
       if(route.kind==='disabled'||owner!==workspaceOwner())return
       unsent.save(owner,undefined)
       switch(route.kind){
+        case 'briefing':showBriefing(route.period);write('');break
         case 'meeting':meetingEntry.offer(route.entry);location.hash='/meeting-desk';break
         case 'chat':chatEntry.offer({text});location.hash='/assistant';break
         case 'review':reviewEntry.offer({address:route.address});location.hash='/desk';break
@@ -106,6 +110,7 @@ function Composer({actor,rev,allowComputer}:{actor:Actor;rev:number;allowCompute
           disabled={!enough}><span>{next}</span><ArrowRight size={17}/></button>
       </div>
     </form>
+    {briefing&&<BriefingDialog initial={briefing} actor={actor} revision={rev} close={()=>showBriefing(undefined)}/>}
     <nav className="td-shortcuts" aria-label="常用操作">
       {links.filter(l=>allowComputer||!l.to.includes('assistant')).map(({icon:Icon,label,note,to})=>
         <a href={to} key={to} title={note}><Icon size={17}/><span>{label}</span></a>)}

@@ -2,6 +2,8 @@ import {useEffect,useState} from 'react'
 import {Activity,ArrowUpRight,ChevronDown,FileBarChart,RefreshCw,TriangleAlert} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import type {BriefRound,ReviewBriefing} from '../shared/today.ts'
+import {periodLabels,type BriefPeriod} from '../shared/briefing-window.ts'
+import {isCalendarZone} from '../shared/live-calendar.ts'
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import {briefHint,briefLabel,briefRows,briefTotals,roundNames,type BriefRow} from './briefing.ts'
 import {reviewLink} from './review-link.ts'
@@ -28,7 +30,7 @@ function Subject({item:r}:{item:BriefRow}){
   const hint=briefHint(r)
   return <li className="bf-subject">
     <header><span>{area}{r.state==='busy'&&r.latest?' · 正在处理新一轮':''}</span>
-      <strong className={r.issue?'risk':r.notice?'alert':''}>{briefLabel(r)}</strong>
+      <strong className={r.issue?'risk':r.notice?'alert':''}>{!r.latest&&r.capped?'本期记录可能已轮换':briefLabel(r)}</strong>
     </header>
     <h3>{r.title}</h3>
     {hint&&<p className="bf-hint">{showReminder&&!r.issue&&<span>上次提醒</span>}{hint}</p>}
@@ -55,20 +57,23 @@ function Subject({item:r}:{item:BriefRow}){
   </li>
 }
 
-function Content({data,refresh}:{data:ReviewBriefing;refresh:()=>void}){
+function Content({data,refresh,period,zone}:{data:ReviewBriefing;refresh:()=>void;period:BriefPeriod;zone:string}){
   const [filter,select]=useState<Filter>('all')
   const [limit,more]=useState(8)
-  const rows=briefRows(data.subjects),totals=briefTotals(rows)
+  // Busy and failed describe the live queue now. Do not attribute them to
+  // last night's checks or count them as incidents in a historical shift.
+  const past=period==='yesterday'||period==='night'
+  const rows=briefRows(past?data.subjects.map(item=>({...item,state:'watching'})):data.subjects),totals=briefTotals(rows)
   const partial=rows.some(r=>r.capped)
   const shown=rows.filter(r=>filter==='all'||(filter==='issue'?r.issue:filter==='notified'?r.notice:!r.latest))
   const title=totals.issues?'优先核实 '+totals.issues+' 项':totals.notified?totals.notified+' 项曾有提醒':
-    totals.checked?'已核对 '+totals.checked+' 项':'还没有本期核对结果'
+    totals.checked?'已核对 '+totals.checked+' 项':partial?'本期记录可能已轮换':'没有保留的本期核对结果'
   const filters:[Filter,string,number][]=[
     ['all','全部',rows.length],['issue','需核实',totals.issues],['notified','曾提醒',totals.notified],['empty','暂无结果',totals.empty]
   ]
   return <section className="bf-content">
     <div className="bf-stamp">
-      <time dateTime={data.at}>{stamp(data.start)} 至 {stamp(data.at)}</time>
+      <time dateTime={data.at}>{stamp(data.start)} 至 {stamp(data.at)}{period!=='recent'&&' · '+zone}</time>
       <button type="button" className="text-button" onClick={refresh}><RefreshCw size={14}/>更新简报</button>
     </div>
     <div className="bf-lead">
@@ -81,6 +86,7 @@ function Content({data,refresh}:{data:ReviewBriefing;refresh:()=>void}){
       {partial&&'部分事项已达到记录保留上限，实际核对次数可能更多。'}
       {data.more&&'每类只列出前 100 项，以下统计仅覆盖列出的事项。'}
     </p>}
+    {!rows.length&&<p className="bf-empty">本岗目前没有跟进中的调查或复算。<a href="#/live">打开主动调查 <ArrowUpRight size={14}/></a></p>}
     {rows.length>0&&<>
       <div className="bf-filter" role="group" aria-label="筛选简报">
         {filters.map(([key,label,n])=><button type="button" key={key} aria-pressed={filter===key}
@@ -91,13 +97,13 @@ function Content({data,refresh}:{data:ReviewBriefing;refresh:()=>void}){
       {shown.length>limit&&<button className="btn" onClick={()=>more(limit+8)}>再看 {Math.min(shown.length-limit,8)} 项</button>}
     </>}
     <footer>
-      仅统计本岗仍在跟进的调查和复算。需核实包括最近检查失败或最新资料有缺口。曾提醒包含到期复核，后续静默不表示已办结。
+      仅统计本岗仍在跟进的调查和复算。{past?'仅回顾所选时段，不计当前队列状态。':'需核实包括最近检查失败或最新资料有缺口。'}曾提醒包含到期复核，后续静默不表示已办结。
       每项调查最多保留 10 轮，复算最多 12 轮。查看时以原记录为准。
     </footer>
   </section>
 }
 
-function Brief({actor,revision}:Props){
+function Brief({actor,revision,period,zone}:Props&{period:BriefPeriod;zone:string}){
   const [data,receive]=useState<ReviewBriefing|'error'>()
   const [id,update]=useState(0)
   const refresh=()=>{receive(undefined);update(n=>n+1)}
@@ -113,7 +119,8 @@ function Brief({actor,revision}:Props){
       const ctrl=new AbortController()
       current=ctrl
       try{
-        const res=await workspaceFetch('/v1/today/briefing',{headers:{'x-session-revision':String(revision)},
+        const query=period==='recent'?'':'?'+new URLSearchParams({period,zone})
+        const res=await workspaceFetch('/v1/today/briefing'+query,{headers:{'x-session-revision':String(revision)},
           cache:'no-store',redirect:'error',signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(12000)])})
         if(!res.ok)throw Error()
         const report:ReviewBriefing=await res.json()
@@ -131,21 +138,36 @@ function Brief({actor,revision}:Props){
       window.removeEventListener('offline',load)
       window.removeEventListener('online',load)
     }
-  },[actor,revision,id])
+  },[actor,revision,id,period,zone])
   if(!data)return <p className="bf-empty" role="status">正在核对本岗记录…</p>
   if(data==='error')return <div className="bf-empty" role="alert">
     暂时无法核对工作区和岗位。请确认连接后重试。
     <button className="btn" onClick={refresh}>重新读取简报</button>
   </div>
-  return <Content data={data} refresh={refresh}/>
+  return <Content data={data} refresh={refresh} period={period} zone={zone}/>
+}
+
+export function BriefingDialog({initial,close,...props}:Props&{initial:BriefPeriod;close:()=>void}){
+  const [period,select]=useState(initial)
+  const [zone]=useState(()=>Intl.DateTimeFormat().resolvedOptions().timeZone)
+  const supported=isCalendarZone(zone)
+  return <Overlay title={periodLabels[period]+'简报'} sub="我的后台跟进" wide close={close}>
+    <div className="bf-window">
+      <div role="group" aria-label="选择简报时段" className="bf-period">
+        {(Object.keys(periodLabels) as BriefPeriod[]).map(k=>
+          <button type="button" key={k} aria-pressed={period===k} onClick={()=>select(k)}>{periodLabels[k]}</button>)}
+      </div>
+      {period==='night'&&<p>昨晚 20:00 到今早 08:00 前，未到 08:00 时只统计到现在。</p>}
+    </div>
+    {period!=='recent'&&!supported?<p className="bf-empty" role="alert">无法确定本机时区，请改看最近 24 小时。</p>:
+      <Brief {...props} key={props.actor+'/'+props.revision+'/'+period} period={period} zone={zone}/>}
+  </Overlay>
 }
 
 export function Briefing(props:Props){
   const [open,show]=useState(false)
   return <>
     <button type="button" className="bf-open" aria-haspopup="dialog" onClick={()=>show(true)}><FileBarChart size={15}/>24 小时简报</button>
-    {open&&<Overlay title="24 小时简报" sub="我的后台跟进" wide close={()=>show(false)}>
-      <Brief {...props}/>
-    </Overlay>}
+    {open&&<BriefingDialog {...props} initial="recent" close={()=>show(false)}/>}
   </>
 }

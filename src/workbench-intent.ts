@@ -5,12 +5,16 @@ import {chatMeeting} from './meeting-intent.ts'
 import {unrecognizedPeriod,watchDraft} from './watch-intent.ts'
 import {pendingDraft} from './workspace-intent.ts'
 
+import {briefIntent} from './briefing-intent.ts'
+import type {BriefPeriod} from '../shared/briefing-window.ts'
+
 export type GoalChoice='auto'|'live'|'studio'
 type RoomEntry=NonNullable<ReturnType<typeof chatMeeting>>
 type GoalRoute=
   | {kind:'disabled';reason?:string}
   | {kind:'meeting';entry:RoomEntry}
   | {kind:'review';address:string}
+  | {kind:'briefing';period:BriefPeriod}
   | {kind:'chat';web:boolean}
   | {kind:'live';draft:NonNullable<ReturnType<typeof watchDraft>>}
   | {kind:'studio'}
@@ -42,6 +46,8 @@ export function planGoal(value:string,choice:GoalChoice,canChat:boolean):GoalRou
   }
   if(containsPrivateGoal(goal))return {kind:'disabled',reason:'请移除密钥、密码或带凭证的链接。'}
   if(choice==='studio')return {kind:'studio'}
+  const period=choice==='auto'&&briefIntent(goal)
+  if(period)return {kind:'briefing',period}
   const watch=watchDraft(goal)
   if(choice==='live'||watch)return {kind:'live',draft:watch??{goal,urls:[],...unrecognizedPeriod(goal,60)}}
   if(entry)return {kind:'meeting',entry}

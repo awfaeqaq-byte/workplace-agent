@@ -125,6 +125,18 @@ test('后台记录 · 两种来源按核对时间排列，只发本岗必要元�
     assert.deepEqual(subjects.find(x=>x.id===edge)?.rounds.map(r=>r.at),[stamp(140),stamp(141-1440)])
     const later=await reviewBriefing(pool,user,Date.parse(stamp(2000)))
     assert.ok(later.subjects.every(x=>!x.capped&&!x.rounds.length))
+    const yesterday=await reviewBriefing(pool,user,Date.parse(stamp(1440)),'yesterday','UTC')
+    assert.equal(yesterday.start,'2026-12-24T00:00:00.000Z')
+    assert.equal(yesterday.at,'2026-12-24T23:59:59.999Z')
+    assert.deepEqual(yesterday.subjects.find(x=>x.id===edge)?.rounds.map(r=>r.at),[stamp(141),stamp(140)])
+    const boundary=await addLive('跨日复查',[-601,-600,600,601,1319,1320].map(i=>result(i)))
+    const night=await reviewBriefing(pool,user,Date.parse(stamp(1440)),'night','UTC')
+    assert.deepEqual(night.subjects.find(x=>x.id===boundary)?.rounds.map(v=>v.at),[stamp(1319),stamp(601),stamp(600)])
+    const current=await reviewBriefing(pool,user,Date.parse(stamp(1440)),'today','UTC')
+    assert.deepEqual(current.subjects.find(x=>x.id===boundary)?.rounds.map(v=>v.at),[stamp(1320),stamp(1319)])
+    const previous=await reviewBriefing(pool,user,Date.parse(stamp(140)),'yesterday','UTC')
+    assert.equal(previous.subjects.filter(x=>x.capped&&!x.rounds.length).length,4)
+    assert.deepEqual(previous.subjects.find(x=>x.id===boundary)?.rounds.map(v=>v.at),[stamp(-601)])
     const topics={
       due:{reviewAt:stamp(13)},bidResult:{bid:{state:'result'}},bidCandidate:{bid:{state:'candidate'}},
       bidHold:{bid:{state:'withdrawn'}},policyDraft:{policy:{stage:'draft'}},policyHold:{policy:{stage:'expired'}},

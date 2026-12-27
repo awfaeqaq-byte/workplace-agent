@@ -75,6 +75,23 @@ function firstOccurrence(zone:Intl.DateTimeFormat,target:number){
   return first
 }
 
+// A date boundary is unlike a scheduled task. A skipped midnight must still
+// delimit that day at its first existing local time, including a clock gap.
+export function calendarBoundary(ms:number,timeZone:string,dayOffset:0|-1,hour:0|8|20){
+  checkStamp(ms)
+  const zone=clock(timeZone)
+  const target=(Math.floor(wall(zone,ms)/day)+dayOffset)*day+hour*60*minute
+  const exact=firstOccurrence(zone,target)
+  if(Number.isFinite(exact))return exact
+  let lo=target-day,hi=target+day
+  while(hi-lo>1){
+    const mid=Math.floor((lo+hi)/2)
+    if(wall(zone,mid)<target)lo=mid
+    else hi=mid
+  }
+  return hi
+}
+
 export function nextCalendarAt(schedule:CalendarSchedule,afterMs:number):number{
   if(!isCalendarSchedule(schedule))throw RangeError('请核对复查日期、时间和时区。')
   checkStamp(afterMs)

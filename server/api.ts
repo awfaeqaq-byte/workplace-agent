@@ -12,6 +12,7 @@ import { randomBytes,createHash } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import type { Pool,PoolClient } from 'pg'
 import { z } from 'zod'
+import {isCalendarZone} from '../shared/live-calendar.ts'
 import { people, type Actor } from '../shared/flows.ts'
 import { execute, fresh, getDraft, insertTask, load, project } from './sales.ts'
 import { changeFlow,flowView,oaRoute } from './flows.ts'
@@ -177,7 +178,12 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     const user=await auth(req)
     if(req.headers['x-session-revision']!==String(user.rev))fail(409,'请刷新后查看当前岗位。')
     reply.header('Cache-Control','private, no-store')
-    return reviewBriefing(pool,user)
+    if(!Object.keys(req.query as object).length)return reviewBriefing(pool,user)
+    const query=z.strictObject({
+      period:z.enum(['yesterday','today','night']),zone:z.string().max(80).refine(isCalendarZone)
+    }).safeParse(req.query)
+    if(!query.success)fail(422,'请核对简报时段和本机时区。')
+    return reviewBriefing(pool,user,Date.now(),query.data.period,query.data.zone)
   })
   app.get('/v1/health',async()=>{
     await pool.query('SELECT 1')

@@ -4,6 +4,7 @@ import {
   Database,FileCheck2,Globe2,ListChecks,Mail,MessagesSquare,Monitor,Radar,
   RefreshCw,Search,Square,Terminal,TrendingUp,Workflow,Wrench,X,FileAudio,Video,Plus,
 } from 'lucide-react'
+import {periodLabels,type BriefPeriod} from '../shared/briefing-window.ts'
 import {sources,type Engine,type Source,type Turn} from '../shared/chat.ts'
 import {localSearchSite,type WebTask} from '../shared/web-intent.ts'
 import {draftIssue,limits,watchInput,type ChatMode} from './chat-draft.ts'
@@ -64,6 +65,7 @@ const mayNeedComputer=(text:string)=>/打开(?:网址|浏览器|网页|\s*https?
   &&!/[?？「」“”"‘’]|不要|不用|不必|禁止|别|怎么|能否|可以吗|请问|如何|解释/.test(text)
 
 type Props={
+  period?:BriefPeriod
   text:string;source:Source;mode:ChatMode;minutes?:number;team?:boolean
   web:WebTask|null
   empty:boolean;computer:boolean;browserOnly:boolean;fileOnly?:boolean;disabled:boolean;sending:boolean
@@ -146,7 +148,7 @@ function resize(el:HTMLTextAreaElement){
 
 export function ChatComposer({
   text,source,mode,minutes,team,empty,computer,web,browserOnly,fileOnly,disabled,sending,engine,last,blocked,input,
-  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewAddress,reviewWeb,
+  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewAddress,reviewWeb,period,
 }:Props){
   const composing=useRef(false)
   const [shortcuts,showShortcuts]=useState(false)
@@ -161,7 +163,7 @@ export function ChatComposer({
   // A previous model error must not block independent browser navigation.
   // Missing also covers an unpaired browser, which cannot send any action.
   const localWeb=!!web&&!web.summarize
-  const cannotSubmit=disabled||!q||!!issue||!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
+  const cannotSubmit=disabled||!q||!!issue||!period&&!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
   const watch=chatting&&!meeting&&!issue&&!computer&&!disabled?watchDraft(text||last?.text||''):undefined
   const nextStep=watch||chatting&&!issue&&!computer&&!disabled&&source!=='general'&&mayNeedComputer(text)
   const canTransfer=chatting&&!issue&&!meeting&&!computer&&!disabled&&!reviewAddress&&q.length>=2&&q.length<=limits.studio&&!nextStep
@@ -175,8 +177,8 @@ export function ChatComposer({
     detected&&![60,1440,10080].includes(detected.minutes)?'每 '+detected.minutes+' 分钟':''
   const cadence=minutes??(suggested?'suggested':detected?.minutes??1440)
   const scheduleSummary=detected?.calendar?calendarLabel(detected.calendar):detected?.cadenceNote
-  const needsModel=chatting&&!meeting&&(!reviewAddress||codex)&&!watch&&(missing||engine.state==='error'&&!localWeb)
-  const description=[issue&&'nx-input-issue',needsModel&&'nx-model-issue',(reviewAddress||codex)&&'nx-codex-scope'].filter(Boolean).join(' ')
+  const needsModel=chatting&&!period&&!meeting&&(!reviewAddress||codex)&&!watch&&(missing||engine.state==='error'&&!localWeb)
+  const description=[issue&&'nx-input-issue',needsModel&&'nx-model-issue',(reviewAddress||codex||period)&&'nx-codex-scope'].filter(Boolean).join(' ')
   const hint=computer&&fileOnly?'告诉我想核对的工作文件或计算内容…':
     localChoices?'可以先核阅网页、整理会议或设置长期跟进。':
     placeholder(mode,empty,computer,browserOnly)
@@ -199,7 +201,10 @@ export function ChatComposer({
   return <>
     <div className="nx-editor">
       {needsModel&&<ModelIssue engine={engine} retry={retry} retrying={retrying} hideLink={!!reviewAddress||!!web||!!blocked}/>}
-      {reviewAddress?<div className="nx-switch-tip nx-web-intent nx-review-link" role="status">
+      {period&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
+        <Clock3 size={16}/><span>查看{periodLabels[period]}简报 · 本岗记录</span>
+        <button type="button" onClick={()=>setSource('general')}>仅对话</button>
+      </div>:reviewAddress?<div className="nx-switch-tip nx-web-intent nx-review-link" role="status">
         <Globe2 size={16} aria-hidden="true"/>
         <span>{new URL(reviewAddress).hostname}{missing?' · 可单独核阅':' · 发送消息仅作对话'}</span>
         <button type="button" onClick={reviewWeb}>转到网页核阅<ArrowUpRight size={15}/></button>
@@ -236,7 +241,7 @@ export function ChatComposer({
           </button>}
         </div>}
         {auto&&shortcuts&&<div className="nx-shortcuts" id="nx-shortcuts" role="group" aria-label="选择要填入的指令">
-          {[...quickWork,...meetingShortcuts].map(({title,prompt,icon:Icon})=>
+          {[...quickWork,...meetingShortcuts,{title:'查看昨晚简报',prompt:'昨晚你查了什么？',icon:Clock3}].map(({title,prompt,icon:Icon})=>
             <button key={title} type="button" disabled={disabled} onClick={()=>{showShortcuts(false);fill(prompt)}}>
               <Icon size={15}/>{title}
             </button>)}
@@ -273,11 +278,11 @@ export function ChatComposer({
             </label>}
           <div className="nx-right">
             {showCount?<small className="nx-count">{q.length} / {limits[mode]}</small>:
-              canTransfer&&!web?<button className="nx-studio-open" type="button" onClick={()=>submit('studio',q)}>转到执行中心<ArrowUpRight size={14}/></button>:
+              canTransfer&&!period&&!web?<button className="nx-studio-open" type="button" onClick={()=>submit('studio',q)}>转到执行中心<ArrowUpRight size={14}/></button>:
               <small className="nx-shortcut">Shift + Enter 换行</small>}
             {/* Aborting may turn this button back into a submit button before the click completes. */}
             {sending?<button type="button" onClick={event=>{event.preventDefault();stop()}} className="nx-send nx-stop" aria-label="停止生成" title="停止生成"><Square size={14} fill="currentColor"/></button>:
-              chatting?<button type="submit" className="nx-send" disabled={cannotSubmit} aria-label="发送消息" title="发送消息"><ArrowUp size={21}/></button>:
+              chatting?<button type="submit" className="nx-send" disabled={cannotSubmit} aria-label={period?'查看简报':'发送消息'} title={period?'查看简报':'发送消息'}><ArrowUp size={21}/></button>:
               <button type="submit" className="nx-next" disabled={cannotSubmit}>{mode==='watch'?'核对跟进设置':'转到执行中心'}<ArrowRight size={16}/></button>}
           </div>
         </div>

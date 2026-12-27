@@ -19,6 +19,9 @@ import {chatEntry,reviewEntry,simpleReviewAddress} from './workbench-intent.ts'
 import {Workspace,workspaceClient as client,type WorkspaceHandle} from './Workspace.tsx'
 import {sendToStudio} from './studio-client.ts'
 import {offerWatch} from './watch-intent.ts'
+import {BriefingDialog} from './Briefing.tsx'
+import {briefIntent} from './briefing-intent.ts'
+import type {BriefPeriod} from '../shared/briefing-window.ts'
 import {chatMeeting,meetingEntry} from './meeting-intent.ts'
 import {useOpeningDraft} from './use-opening-draft.ts'
 import {hasMeetingAccess} from '../shared/meeting-links.ts'
@@ -103,6 +106,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const [mode,setMode]=useState<ChatMode>(entry?'chat':restored?.mode??'chat')
   const [minutes,setMinutes]=useState<number|undefined>(restored?.minutes)
   const [live,setLive]=useState<Live&{stamp:string;id:string}>()
+  const [briefing,showBriefing]=useState<BriefPeriod>()
   const [operation,setOperation]=useState<Operation>()
   const [review,setReview]=useState<Review>()
   const [transfer,setTransfer]=useState<Transfer>()
@@ -146,6 +150,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const unsaved=view.turns.some(t=>!t.saved&&edits.has(t.key)&&edits.get(t.key)!==t.output)
   // Only explicit navigation in a local, paired chat can opt into the desk.
   // The visible preview and the request must use the same decision.
+  const briefPeriod=mode==='chat'&&!live&&!computer&&source==='auto'?briefIntent(text):undefined
   const meeting=mode==='chat'&&!live?chatMeeting(text.trim(),source,computer):null
   const plan=!meeting&&!hasMeetingAccess(text)&&!team&&engine.provider==='codex'&&mode==='chat'&&(computer||source==='auto')?
     webTask((live?.text??text).trim(),last):null
@@ -367,6 +372,13 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   function submit(next:ChatMode,value:string){
     const q=value.trim()
     if(!q||draftIssue(next,q)||active.current)return
+    if(next==='chat'&&source==='auto'&&!computer){
+      const period=briefIntent(q)
+      if(period){
+        if(workspaceOwner()===owner){showBriefing(period);setText('')}
+        return
+      }
+    }
     const entry=next==='chat'&&chatMeeting(q,source,computer)
     if(entry)return leaveWithDraft({mode:'meeting',goal:q,stamp})
     if(next==='chat')return void send(q)
@@ -448,14 +460,16 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
         {!pane&&<button type="button" onClick={revealWorkspace}>查看工作区</button>}
         {!computer&&web&&!disabled&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
       </div>}
-      <ChatComposer text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
+      <ChatComposer period={briefPeriod} text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
         browserOnly={browserOnly} fileOnly={workspace?.fileOnly} disabled={disabled} sending={!!live} engine={engine} last={last} blocked={blocked} input={input}
         update={next=>{setText(next);if(!next.trim())setMinutes(undefined);if(notice?.undo)clearUndo()}} setSource={setSource}
         setMode={next=>{setMode(next);focus()}} setMinutes={setMinutes} toggleComputer={toggleComputer}
         retrying={retrying} retry={()=>{setRetrying(true);setRetry(n=>n+1)}} stop={()=>void stop()} submit={submit} fill={fill}
         reviewAddress={blocked?undefined:reviewAddress} reviewWeb={()=>leaveWithDraft({mode:'review',goal:text,stamp})}/>
     </div></div>
-    {meeting||hasMeetingAccess(text)?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">本次在会议管家处理，不会传给聊天模型或搜索引擎。</span></p>:
+    {briefing&&<BriefingDialog initial={briefing} actor={actor} revision={sessionRev} close={()=>showBriefing(undefined)}/>}
+    {briefPeriod?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">只读本岗跟进记录。不发送给模型，不保存为对话。</span></p>:
+      meeting||hasMeetingAccess(text)?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">本次在会议管家处理，不会传给聊天模型或搜索引擎。</span></p>:
       reviewAddress&&!blocked?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">仅带入网址。点「开始核阅」后，目标网站才会收到访问请求。</span></p>:
       browserNeeded&&blocked&&!live?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">恢复工作区后请自行确认，管家不会自动重试。</span></p>:
       web&&engine.state==='missing'&&!live?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">检查连接不会发送消息或访问网站。</span></p>:

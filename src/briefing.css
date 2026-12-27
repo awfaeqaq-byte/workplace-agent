@@ -2,7 +2,16 @@
 .bf-actions{flex-wrap:wrap;justify-content:flex-end}
 .td-section .bf-actions .bf-open{color:#006553;font-weight:600;background:#e5f3ed;padding-inline:11px;margin:0}
 .td-section .bf-actions .bf-open:hover{background:#d9ece3}
-.modal.wide:has(.bf-content){width:min(680px,calc(100vw - 24px))}
+.modal.wide:has(.bf-window){width:min(680px,calc(100vw - 24px))}
+.bf-window{padding:16px 22px 0;color:#49655d;font-size:13px;line-height:1.6}
+.bf-window p{margin:9px 0 0}
+.bf-period{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:3px;gap:2px;background:#f1f5f3;border-radius:11px}
+.bf-period button{border:1px solid transparent;color:#426258;min-height:36px;border-radius:8px;font-size:13px;font-weight:550;padding:4px 1px}
+.bf-period button:hover{color:#005442;background:#e1efe9}
+.bf-period button[aria-pressed=true]{color:#005442;border-color:#d5e4dd;background:white;box-shadow:0 1px 3px #12372b12}
+.bf-window+.bf-content{padding-top:12px}
+.bf-empty a{display:inline-flex;align-items:center;gap:4px;color:#006451}
+@media(max-width:520px){.bf-window{padding:12px 12px 0}.bf-period button{min-height:41px;font-size:12px}}
 .bf-content{display:grid;grid-template-columns:minmax(0,1fr);gap:15px;line-height:1.65;overflow-wrap:anywhere;--sub:#516d65;--line:#dfe9e3;--caution:#9c4d19}
 .bf-stamp,.bf-subject>header{justify-content:space-between;font-size:13px;color:var(--sub);flex-wrap:wrap}
 .bf-stamp time,.bf-links a,.bf-subject time,.bf-filter span,.bf-subject summary{font-variant-numeric:tabular-nums}
