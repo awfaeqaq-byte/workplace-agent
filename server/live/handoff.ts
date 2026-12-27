@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto'
 import type {FastifyInstance,FastifyRequest} from 'fastify'
 import type {Pool} from 'pg'
 import {z} from 'zod'
-import {correspondents,type HandoffState,type HandoffTopic,type Ticket} from '../../shared/handoff.ts'
+import {correspondents,type HandoffState,type HandoffTopic,type QuestionSelection,type Ticket} from '../../shared/handoff.ts'
 import type {LiveJob} from '../../shared/live.ts'
 import type {Actor} from '../../shared/flows.ts'
 import {type Client,type Context,fail,scoped,setScope,tx} from '../store.ts'
@@ -205,9 +205,36 @@ async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promis
   return state(c)
 }
 
-async function board(pool:Pool,s:Context,cmd?:Command):Promise<HandoffState>{
+const selection=z.strictObject({job:z.uuid(),revision:z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).refine(n=>n<=2_147_483_647)})
+type Selection=z.infer<typeof selection>
+async function board(pool:Pool,s:Context,cmd?:Command,source?:Selection):Promise<HandoffState>{
   const work=async(c:Client,recipients:()=>Actor[])=>{
+    if(source){
+      // Keep the source lock through preview/send. The narrow form does not
+      // accept an excerpt-bearing preview produced by a different surface.
+      const j=await own(c,source.job)
+      if(j.rev!==source.revision||j.status!=='active'||!j.runs[0]||j.bindingLost)
+        fail(409,'原调查已变化、暂停或撤回。请回到主动调查看最新结果。')
+      if(cmd?.op==='preview'){
+        if(cmd.excerpt)fail(422,'本入口只允许发送核查问题。')
+        if(cmd.job!==j.id||cmd.revision!==j.rev)fail(409,'请核对原调查版本。')
+      }else if(cmd?.op==='send'){
+        const match=await c.query("SELECT 1 FROM live_handoffs WHERE id=$1 AND sender=$2 AND job=$3 AND source_rev=$4 AND excerpt='' AND status='preview'",
+          [cmd.id,s.actor,j.id,j.rev])
+        if(!match.rowCount)fail(404)
+      }else if(cmd)fail(422,'本入口仅供预览或确认核查问题。')
+    }
     const result=cmd?await act(c,s,cmd,recipients):await state(c)
+    if(source){
+      const selection:QuestionSelection={
+        team:!!s.device,recipients:recipients(),tickets:[],
+        jobs:result.jobs.filter(j=>j.id===source.job&&j.rev===source.revision),
+        links:result.tickets.filter(t=>t.job===source.job&&t.sender===s.actor&&t.status!=='withdrawn')
+          .map(({id,recipient,status,expires})=>({id,recipient,status,expires})),
+        preview:result.preview
+      }
+      return selection
+    }
     return {...result,recipients:recipients(),team:!!s.device}
   }
   if(!s.device)return scoped(pool,s,'live-'+s.actor,c=>work(c,()=>correspondents.filter(a=>a!==s.actor)))
@@ -232,6 +259,16 @@ export async function registerHandoff(app:FastifyInstance,pool:Pool,auth:(req:Fa
     const s=await session(req)
     return board(pool,s)
   })
+  app.route({method:['GET','POST'],url:path+'/question',async handler(req,reply){
+    const s=await session(req)
+    reply.header('Cache-Control','private, no-store')
+    const src=selection.safeParse(req.query)
+    if(!src.success)fail(422,'请从相应的调查结果发起核查。')
+    if(req.method==='GET'||req.method==='HEAD')return board(pool,s,undefined,src.data)
+    const parsed=schema.safeParse(req.body)
+    if(!parsed.success)fail(422,'请核对问题和有效期，勿包含凭据。')
+    return board(pool,s,parsed.data,src.data)
+  }})
   app.get(path+'/count',async req=>{
     const s=await session(req)
     return scoped(pool,s,'live-'+s.actor,async c=>{

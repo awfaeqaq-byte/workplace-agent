@@ -6,6 +6,7 @@ import {textFile} from '../shared/workspace.ts'
 import {offerWatch} from './watch-intent.ts'
 import {Overlay} from './ui.tsx'
 import {workspaceOwner} from './workspace-intent.ts'
+import {ReportQuestion} from './ReportQuestion.tsx'
 
 type Props={r:Run;actor:Actor;revision:number;catalog:Pick<StudioState,'files'|'jobs'>;original?:string;disabled:boolean}
 
@@ -15,7 +16,10 @@ export function StudioFollowup({r,actor,revision,catalog,original,disabled}:Prop
   const [goal,write]=useState(r.goal.length<=300?r.goal:'')
   if(r.status!=='done'||r.summaryOnly||r.issue||r.mode==='mcp'||!r.dataVersion)return null
   const investigation=catalog.jobs.find(j=>j.id+'@'+j.rev===r.dataVersion)
-  if(investigation)return <a className="btn" href={'#/live?job='+encodeURIComponent(investigation.id)}>查看原调查 <ArrowRight size={15}/></a>
+  if(investigation)return <>
+    <ReportQuestion key={r.dataVersion} job={investigation} revision={revision} disabled={disabled||owner!==workspaceOwner()}/>
+    <a className="btn" href={'#/live?job='+encodeURIComponent(investigation.id)}>查看原调查 <ArrowRight size={15}/></a>
+  </>
   const file=catalog.files.find(f=>f.name===r.source&&f.version===r.dataVersion&&f.size>0&&textFile.test(f.name))
   const note=r.source==='本次提供的资料'&&original&&original.length<=30000?original:undefined
   const label=file?'跟进工作文件':note?'跟进本次资料':'起草跟进目标'

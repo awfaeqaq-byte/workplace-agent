@@ -40,6 +40,9 @@ export type HandoffState={
   draft?:{goal:string;notes:string}
 }
 type Stamp={id:string;rev:number}
+export type QuestionSelection=HandoffState&{
+  links:Pick<Ticket,'id'|'recipient'|'status'|'expires'>[]
+}
 export type HandoffCommand=
   | {op:'preview';job:string;revision:number;recipient:Actor;question:string;excerpt:string;hours:number}
   | Stamp & {op:'send';confirmed:true}

@@ -96,12 +96,29 @@ test('协作 · 两个岗位独立查证、预览和撤权，拒绝重放、冒�
     const preview={op:'preview',job:job.id,revision:job.rev,recipient:'finance',hours:24,question,excerpt:'客户申请 90 天'}
     const op=(t:Ticket,op:string)=>({id:t.id,rev:t.rev,op})
     const first=(s:{tickets:Ticket[]})=>s.tickets[0]
+    const narrow='live/handoffs/question?job='+job.id+'&revision='+job.rev
+    await call(undefined,404,narrow,other,1)
+    await call(undefined,409,narrow,cookies,rev+1)
+    await call(undefined,422,narrow+'&role=finance')
+    await call(undefined,409,narrow.replace(/revision=\d+$/,'revision='+(job.rev+1)))
+    const only=await call(undefined,200,narrow)
+    assert.equal(only.jobs.length,1)
+    assert.deepEqual(only.jobs[0].topics,['credit'])
+    assert.deepEqual(only.links,[])
+    assert.deepEqual(only.tickets,[])
+    assert.doesNotMatch(JSON.stringify(only),/私有原信|申请 90/)
+    await call(preview,422,narrow)
+    await call({...preview,excerpt:'',revision:job.rev+1},409,narrow)
+    await call({op:'accept',id:job.id,rev:1},422,narrow)
     await call({...preview,recipient:'lin'},422)
     await call({...preview,recipient:'guest'},422)
     await call({...preview,sender:'boss'},422)
     await call({...preview,excerpt:'无关原文'},422)
     await call({...preview,revision:job.rev-1},409)
     const p=(await call(preview)).preview
+    // A preview of an excerpt made in the full desk cannot be confirmed as
+    // a question-only request, even by the same sender in another tab.
+    await call({...op(p,'send'),confirmed:true},404,narrow)
     await call(op(p,'send'),422)
     await who('finance')
     assert.deepEqual((await call()).tickets,[])

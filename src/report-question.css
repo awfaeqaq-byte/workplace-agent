@@ -1,0 +1,20 @@
+.modal.wide:has(.rq-body){width:min(650px,calc(100vw - 24px))}
+.rq-body{display:grid;grid-template-columns:minmax(0,1fr);gap:15px;line-height:1.6;overflow-wrap:anywhere;padding:20px 23px 23px}
+.rq-body .ho-compose{padding:0;border:none;min-width:0}
+.rq-body .ho-compose fieldset{min-width:0}
+.rq-body .ho-line h2{font-size:16px}
+.rq-body .ho-scope-job,.rq-warning,.rq-sent{border-radius:10px;padding:12px 15px}
+.rq-body .ho-scope-job,.rq-sent{background:#eef7f3;color:#204c41}
+.rq-body .ho-scope-job p{font-weight:570;font-size:14px}
+.rq-warning{color:#7e4d14;background:#fff5e4;font-size:14px}
+.rq-sent{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;align-items:center}
+.rq-sent p{font-size:13px;grid-column:2}
+.rq-links{font-size:14px}
+.rq-links header,.rq-links a{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rq-links header{padding:0 2px 8px}
+.rq-links header span{font-size:12px;color:#536c64}
+.rq-links header button{margin-left:auto;min-height:30px}
+.rq-links a{padding:10px 12px;color:#145944;background:#f2f6f4;border-radius:7px;margin:0 0 5px}
+.rq-links a:hover{background:#e3f3eb}
+.rq-links a span{margin-left:auto;font-weight:560}
+@media(max-width:520px){.rq-body{padding:14px 14px 18px}.rq-links a small{order:2;width:100%}}

@@ -4,10 +4,10 @@ import type {Actor} from '../shared/flows.ts'
 import {appendQuestion,handoffQuestions,type HandoffState,type Ticket} from '../shared/handoff.ts'
 import {confirmBy,Disclosure,role,time,type SendCommand} from './HandoffScope.tsx'
 
-type Props={state:HandoffState;busy:boolean;initialJob:string;send:SendCommand}
+type Props={state:HandoffState;busy:boolean;initialJob:string;send:SendCommand;questionOnly?:boolean}
 type Preview={ticket:Ticket;revision:number}
 
-export function HandoffCompose({state,busy,initialJob,send}:Props){
+export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:Props){
   const {jobs,recipients,team}=state
   const [job,setJob]=useState(initialJob)
   const [recipient,setRecipient]=useState<Actor|''>('')
@@ -84,6 +84,7 @@ export function HandoffCompose({state,busy,initialJob,send}:Props){
         <button className="btn" onClick={()=>{returnToQuestion.current=true;setPreview(undefined)}}>返回修改</button>
       </div>
     </fieldset>:<fieldset disabled={busy}>
+      {questionOnly?<div className="ho-scope-job"><small>仅本人可见的关联调查</small><p>{selected?.goal}</p></div>:
       <label className="live-field">关联我的职责
         <select value={selected?.id||''} onChange={e=>{
           if(job)clearText(question||excerpt?'已更换职责，原问题和摘录已清除。':'')
@@ -92,7 +93,7 @@ export function HandoffCompose({state,busy,initialJob,send}:Props){
           <option value="">选择一项职责</option>
           {jobs.map(j=><option key={j.id} value={j.id}>{j.goal}</option>)}
         </select>
-      </label>
+      </label>}
       <div className="ho-fields">
         <label className="live-field">接收岗位<select aria-label="接收岗位" value={recipient} disabled={!recipients.length} onChange={e=>{
           if(recipient)clearText(question||excerpt?'已更换接收岗位，原问题和摘录已清除。':'')
@@ -121,11 +122,12 @@ export function HandoffCompose({state,busy,initialJob,send}:Props){
         <textarea ref={questionBox} rows={3} maxLength={260} value={question} onChange={e=>{setQuestion(e.target.value);setNotice('')}}
           aria-label="要请对方核实什么？" placeholder="只写核查目的和必需的业务信息。"/>
       </label>
+      {questionOnly?<p className="ho-private"><LockKeyhole size={15}/>只提交问题与工单信息。不会自动附上原表、报告或模型的回答。请核对问题中有无敏感内容。</p>:<>
       <label className="live-field"><span className="ho-line">获准摘录 · 可选<span aria-hidden="true">{excerpt.length} / 160</span></span>
         <textarea rows={2} maxLength={160} value={excerpt} onChange={e=>{setExcerpt(e.target.value);setNotice('')}}
           placeholder="可粘贴本机资料或最近一轮原文中的一句话。"/>
       </label>
-      <p className="ho-private"><LockKeyhole size={15}/>只发送问题、摘录和工单信息。更换职责或接收岗位会清空文字。</p>
+      <p className="ho-private"><LockKeyhole size={15}/>只发送问题、摘录和工单信息。更换职责或接收岗位会清空文字。</p></>}
       <button className="btn primary" disabled={!selected||!available||question.trim().length<2} onClick={()=>void prepare()}>
         预览对方可见内容 <ArrowRight size={15}/>
       </button>
