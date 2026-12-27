@@ -164,10 +164,11 @@ function elementDetail(node:Element){
 function visibleText(){
   const root=document.body
   if(!root)return {body:'',excerpt:'',reading:'',headings:[] as Heading[],searchStatus:''}
+  const biliSearch=location.hostname==='search.bilibili.com'&&location.pathname==='/all'
   const selector=location.hostname==='www.baidu.com'&&location.pathname==='/s'?
     '#content_left h3, .result h3, .result-op h3':
     location.hostname==='www.sogou.com'&&location.pathname==='/web'?'.results h3, .result h3, h3.vr-title':
-    location.hostname==='search.bilibili.com'&&location.pathname==='/all'?'h3.bili-video-card__info--tit, .video-item h3':''
+    biliSearch?'h3.bili-video-card__info--tit, .video-item h3':''
   // Keep the complete visible text for verification gates and the planner.
   // A separate, equally visibility-checked excerpt avoids sending unrelated
   // navigation or recommendations to summaries and saved reading notes.
@@ -183,6 +184,18 @@ function visibleText(){
     '.related-search,.related-videos,.video-recommend,[data-recommend],[aria-label="猜你喜欢"],.reply,.comment,.comment-container,#comment,[data-comment],[aria-label*="评论"]'
   const sponsored='[data-tuiguang],[data-ad],[data-adpos],[data-promoted],[data-sponsor],.ec-tuiguang,.sponsored,.ad-card,.ad-banner,.promotion,.bili-video-card--ad,[aria-label="广告"]'
   const ignored=secondary+','+sponsored+',.skeleton,.loading,[aria-busy=true]'
+  // A livestream and a paid placement can use exactly the same title markup
+  // as a video. Check the destination and the badge next to the thumbnail,
+  // both when numbering cards and when validating a previously issued ref.
+  function eligibleResult(heading:HTMLElement,link:HTMLAnchorElement|null){
+    if(link?.matches('a[rel~="sponsored" i],'+sponsored))return false
+    if(!biliSearch)return true
+    if(link?.hostname==='live.bilibili.com')return false
+    const card=heading.closest('.bili-video-card,.video-item')
+    if(!card)return true
+    return link?.origin==='https://www.bilibili.com'&&/^\/video\/[^/]+/.test(link.pathname)&&
+      !link.hasAttribute('download')&&!card.querySelector('.bili-video-card__stats--ad,.ad-feedback-entry,'+sponsored)
+  }
   const notices=new Map<Element,string>()
   let searchStatus=''
   function inspectNotice(text:string){
@@ -228,7 +241,7 @@ function visibleText(){
         const inner=match.querySelectorAll<HTMLAnchorElement>('a[href]')
         const link=outer??(inner.length===1?inner[0]:null)
         const usable=link&&!link.hasAttribute('download')&&/^https?:/i.test(link.href)&&link.href.length<=500
-        if(title&&!link?.matches('a[rel~="sponsored" i],'+sponsored))
+        if(title&&eligibleResult(match,link))
           headings.push({title,href:usable?link.href:'',anchor:usable?anchors.indexOf(link):-1})
       }
     }

@@ -170,6 +170,46 @@ test('搜索匹配 · 过滤侧栏、推广、推荐与占位卡，局部登录�
   assert.match(detail.text,/定期更换零件/)
   assert.doesNotMatch(detail.text+detail.refs.at(-1)?.quote,/发表评论|没有找到|暂无相关内容/)
 })
+test('搜索匹配 · B 站视频列表跳过直播间和卡片内的推广，序号与实际打开的视频一致',async t=>{
+  const {run,context,driver,requests}=await setup(t)
+  const card=(name:string,url:string,marker='')=>'<div class="bili-video-card"><div class="bili-video-card__wrap">'+
+    '<div>'+marker+'</div><div><a href="'+url+'"><h3 class="bili-video-card__info--tit">'+name+'</h3></a></div></div></div>'
+  const video='https://www.bilibili.com/video/'
+  await context.route('https://search.bilibili.com/**',route=>route.fulfill({contentType:'text/html;charset=utf-8',
+    body:'<title>机械臂 - 检索</title>'+
+      card('升降桌直播间','https://live.bilibili.com/12345')+
+      card('赞助短片',video+'promo','<span class="bili-video-card__stats--ad"></span>')+
+      card('其他广告',video+'ad','<i class="ad-feedback-entry"></i>')+
+      card('商品落地页','https://example.org/store')+
+      card('机械臂的直播调试回放',video+'robot')+card('广告机机械臂维护',video+'maintenance')}))
+  await context.route(video+'robot',route=>route.fulfill({contentType:'text/html;charset=utf-8',
+    body:'<title>机械臂的直播调试回放</title><div id="v_desc">演示机械臂零位校准和抓取工件的完整操作。</div>'}))
+  const list=await run('在 B 站搜机械臂')
+  assert.equal(list.question,false,list.text)
+  assert.deepEqual(driver.searchResults.map(item=>item.title),['机械臂的直播调试回放','广告机机械臂维护'])
+  assert.doesNotMatch(JSON.stringify(list),/升降桌|赞助短片|其他广告|商品落地页/)
+  const detail=await run('打开第一条并读取简介')
+  assert.equal(detail.question,false,detail.text)
+  assert.match(detail.text,/零位校准/)
+  assert.ok(detail.refs.at(-1)?.quote.startsWith(video+'robot'))
+  assert.ok(!requests.some(url=>url.includes('live.bilibili.com')||url.includes('example.org/store')))
+})
+test('搜索匹配 · B 站视频出现推广标识后旧序号不再可用',async t=>{
+  const {run,context,driver,calls}=await setup(t)
+  await context.route('https://search.bilibili.com/**',route=>route.fulfill({contentType:'text/html;charset=utf-8',
+    body:'<title>视频检索</title><div class="bili-video-card"><h3 class="bili-video-card__info--tit">'+
+      '<a href="https://www.bilibili.com/video/robot">装配流程</a></h3></div>'}))
+  assert.equal((await run('在 B 站搜机械臂')).question,false)
+  const ref=driver.searchResults[0].ref
+  assert.ok(ref)
+  await context.pages()[0].locator('.bili-video-card').evaluate(el=>{
+    el.insertAdjacentHTML('beforeend','<span class="bili-video-card__stats--ad"></span>')
+  })
+  await assert.rejects(driver.describe(ref))
+  const changed=await run('打开第一条')
+  assert.equal(changed.question,true)
+  assert.deepEqual(calls.map(c=>c.tool),['open'])
+})
 test('搜索匹配 · 登录墙后不提供序号，遇到同页空态停下，换词不跨接管',async t=>{
   const {run,context,calls,steps,handoff,driver}=await setup(t)
   await run('在 B 站搜机械臂')
