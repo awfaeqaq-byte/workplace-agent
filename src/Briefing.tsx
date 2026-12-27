@@ -10,7 +10,7 @@ import {reviewLink} from './review-link.ts'
 import {Overlay} from './ui.tsx'
 import './briefing.css'
 
-type Props={actor:Actor;revision:number}
+type Props={actor:Actor;revision:number;startWatch?:()=>void}
 type Filter='all'|'notified'|'issue'|'empty'
 const format=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
 const stamp=(at:string)=>format.format(new Date(at))
@@ -57,7 +57,7 @@ function Subject({item:r}:{item:BriefRow}){
   </li>
 }
 
-function Content({data,refresh,period,zone}:{data:ReviewBriefing;refresh:()=>void;period:BriefPeriod;zone:string}){
+function Content({data,refresh,period,zone,startWatch}:{data:ReviewBriefing;refresh:()=>void;period:BriefPeriod;zone:string;startWatch?:()=>void}){
   const [filter,select]=useState<Filter>('all')
   const [limit,more]=useState(8)
   // Busy and failed describe the live queue now. Do not attribute them to
@@ -86,7 +86,7 @@ function Content({data,refresh,period,zone}:{data:ReviewBriefing;refresh:()=>voi
       {partial&&'部分事项已达到记录保留上限，实际核对次数可能更多。'}
       {data.more&&'每类只列出前 100 项，以下统计仅覆盖列出的事项。'}
     </p>}
-    {!rows.length&&<p className="bf-empty">本岗目前没有跟进中的调查或复算。<a href="#/live">打开主动调查 <ArrowUpRight size={14}/></a></p>}
+    {!rows.length&&<p className="bf-empty">本岗目前没有跟进中的调查或复算。{startWatch?<button className="text-button" type="button" onClick={startWatch}>开始跟进</button>:<a href="#/live">打开主动调查 <ArrowUpRight size={14}/></a>}</p>}
     {rows.length>0&&<>
       <div className="bf-filter" role="group" aria-label="筛选简报">
         {filters.map(([key,label,n])=><button type="button" key={key} aria-pressed={filter===key}
@@ -103,7 +103,7 @@ function Content({data,refresh,period,zone}:{data:ReviewBriefing;refresh:()=>voi
   </section>
 }
 
-function Brief({actor,revision,period,zone}:Props&{period:BriefPeriod;zone:string}){
+function Brief({actor,revision,period,zone,startWatch}:Props&{period:BriefPeriod;zone:string}){
   const [data,receive]=useState<ReviewBriefing|'error'>()
   const [id,update]=useState(0)
   const refresh=()=>{receive(undefined);update(n=>n+1)}
@@ -144,14 +144,22 @@ function Brief({actor,revision,period,zone}:Props&{period:BriefPeriod;zone:strin
     暂时无法核对工作区和岗位。请确认连接后重试。
     <button className="btn" onClick={refresh}>重新读取简报</button>
   </div>
-  return <Content data={data} refresh={refresh} period={period} zone={zone}/>
+  return <Content data={data} startWatch={startWatch} refresh={refresh} period={period} zone={zone}/>
 }
 
 export function BriefingDialog({initial,close,...props}:Props&{initial:BriefPeriod;close:()=>void}){
   const [period,select]=useState(initial)
+  return <Overlay title={periodLabels[period]+'简报'} sub="我的后台跟进" wide close={close}>
+    <BriefingBody {...props} initial={period} onPeriod={select}/>
+  </Overlay>
+}
+
+export function BriefingBody({initial,onPeriod,...props}:Props&{initial:BriefPeriod;onPeriod?:(value:BriefPeriod)=>void}){
+  const [period,choose]=useState(initial)
+  function select(value:BriefPeriod){choose(value);onPeriod?.(value)}
   const [zone]=useState(()=>Intl.DateTimeFormat().resolvedOptions().timeZone)
   const supported=isCalendarZone(zone)
-  return <Overlay title={periodLabels[period]+'简报'} sub="我的后台跟进" wide close={close}>
+  return <>
     <div className="bf-window">
       <div role="group" aria-label="选择简报时段" className="bf-period">
         {(Object.keys(periodLabels) as BriefPeriod[]).map(k=>
@@ -161,7 +169,7 @@ export function BriefingDialog({initial,close,...props}:Props&{initial:BriefPeri
     </div>
     {period!=='recent'&&!supported?<p className="bf-empty" role="alert">无法确定本机时区，请改看最近 24 小时。</p>:
       <Brief {...props} key={props.actor+'/'+props.revision+'/'+period} period={period} zone={zone}/>}
-  </Overlay>
+  </>
 }
 
 export function Briefing(props:Props){

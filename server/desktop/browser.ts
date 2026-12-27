@@ -1,0 +1,367 @@
+import {existsSync} from 'node:fs'
+import {chmod,lstat,mkdir,readdir,writeFile} from 'node:fs/promises'
+import {once} from 'node:events'
+import {createConnection,createServer,type Socket} from 'node:net'
+import {isAbsolute,join} from 'node:path'
+import {setTimeout as wait} from 'node:timers/promises'
+import {chromium,type BrowserContext,type Page} from 'playwright'
+import {home,publicAddress,resolvePublic} from '../agent/network.ts'
+import {sensitive} from '../chat/content.ts'
+import {linkCarriesCredential} from '../upstream/orca/support.ts'
+import {desktopAddress,type DesktopInput,type DesktopObservation,type FeedResult} from '../../shared/desktop.ts'
+import {DesktopObserver,unseen} from './observe.ts'
+import {controlFeed} from './feed.ts'
+import {BrowserDisplay,displaySize,type BrowserFrame} from './display.ts'
+
+const invalid='请使用公开网页地址，不能访问本机、私网或保留域名。'
+const unreadable='无法安全读取当前标签。请只保留一个浏览器窗口，切换到不含密码、验证码或其他凭证的公开网页。'
+const privatePage=/(?:^|[./_#?&=-])(?:log-?in|sign-?(?:in|up)|auth|oauth2?|sso|password|passkey|otp|mfa|verify|verification|checkout|payment|reset|callback|token|ticket|session)(?:[./_#?&=-]|$)/i
+const privateText=/验证码|动态码|密码|口令|密钥|令牌|\b(?:password|passcode|verification code|one.time code|otp|bearer)\b|(?:ticket|token|cookie|session(?:id)?|secret|api[_ -]?key)\s*[:：=]/i
+
+function checkHost(host:string){
+  // Reuse the read-only browser's host rules, excluding its synthetic homepage.
+  // Login paths are allowed here because the user controls this browser.
+  if(!/^[a-z0-9.-]{1,253}$/i.test(host)||host.includes('..')||'https://'+host+'/'===home)throw Error(invalid)
+  publicAddress('https://'+host+'/')
+}
+
+function address(raw:string){
+  let url:URL,decoded:string
+  try{
+    if(typeof raw!=='string'||raw.length>4096||!/^https?:\/\//i.test(raw)||/[\p{Cc}\\]/u.test(raw))throw Error()
+    url=new URL(raw)
+    decoded=decodeURIComponent(url.href)
+  }catch{throw Error('网址格式不正确，请检查公开网页的地址。')}
+  if(url.port)throw Error('公开网页仅支持 HTTP 和 HTTPS 的默认端口。')
+  if(linkCarriesCredential(url.href)||sensitive(decoded)||/[?#&](?:code|ticket|key|sid|state)=/i.test(decoded))
+    throw Error('请使用不含凭证或入会信息的公开网页地址。')
+  try{checkHost(url.hostname)}catch{throw Error(invalid)}
+  return url
+}
+
+async function prepareProfile(dir:string){
+  const marker='.nexus-browser'
+  if(!isAbsolute(dir))throw Error('请使用独立的专属浏览器目录。')
+  await mkdir(dir,{recursive:true,mode:0o700})
+  if(!(await lstat(dir)).isDirectory())throw Error('请使用独立的专属浏览器目录。')
+  const files=await readdir(dir)
+  if(!files.length)await writeFile(join(dir,marker),'Nexus\n',{flag:'wx',mode:0o600})
+  else if(!files.includes(marker)||!(await lstat(join(dir,marker))).isFile())throw Error('请为专属浏览器提供空目录。')
+  await chmod(dir,0o700)
+}
+
+// Chromium's SOCKS5 client sends an unauthenticated greeting followed by a
+// domain-name CONNECT. Pin the socket to the validated address on every dial,
+// including 30x hops that Playwright route handlers do not see. Chromium owns
+// the TLS session. This tunnel does not parse or store requests or responses.
+function tunnel(client:Socket){
+  client.setTimeout(12000,()=>client.destroy())
+  client.on('error',()=>client.destroy())
+  let hello=true,pending=Buffer.alloc(0)
+  client.on('data',handshake)
+  function handshake(chunk:Buffer){
+    pending=Buffer.concat([pending,chunk])
+    if(hello){
+      if(pending.length<3)return
+      if(!pending.subarray(0,3).equals(Buffer.from([5,1,0])))return client.destroy()
+      client.write(Buffer.from([5,0]))
+      pending=pending.subarray(3)
+      hello=false
+    }
+    if(pending.length<5)return
+    const size=pending[4]
+    if(pending.length<7+size)return
+    client.pause()
+    client.off('data',handshake)
+    if(pending.length!==7+size||!pending.subarray(0,4).equals(Buffer.from([5,1,0,3])))return client.destroy()
+    const host=pending.toString('latin1',5,5+size).toLowerCase()
+    const port=pending.readUInt16BE(5+size)
+    void connect(host,port).catch(()=>client.destroy())
+  }
+  async function connect(host:string,port:number){
+    if(port!==80&&port!==443)throw Error(invalid)
+    checkHost(host)
+    const ip=await resolvePublic(host)
+    if(client.destroyed)return
+    const upstream=createConnection({host:ip,port,family:4})
+    client.once('close',()=>upstream.destroy())
+    upstream.on('error',()=>client.destroy())
+    upstream.once('connect',()=>{
+      client.setTimeout(0)
+      client.write(Buffer.from([5,0,0,1,0,0,0,0,0,0]))
+      client.pipe(upstream).pipe(client)
+    })
+  }
+}
+
+async function publicProxy(){
+  const sockets=new Set<Socket>()
+  const server=createServer(client=>{
+    sockets.add(client)
+    client.once('close',()=>sockets.delete(client))
+    tunnel(client)
+  })
+  server.maxConnections=256
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const bound=server.address()
+  if(!bound||typeof bound==='string')throw Error(invalid)
+  return {
+    server:'socks5://127.0.0.1:'+bound.port,
+    stop(){
+      server.close()
+      for(const socket of sockets)socket.destroy()
+    }
+  }
+}
+
+async function start(dir:string,headless:boolean){
+  await prepareProfile(dir)
+  const proxy=await publicProxy()
+  const env:Record<string,string>={}
+  for(const key of ['PATH','HOME','LANG','LC_ALL','TMPDIR','TMP','TEMP','XDG_RUNTIME_DIR','DISPLAY','WAYLAND_DISPLAY']){
+    if(process.env[key])env[key]=process.env[key]
+  }
+  try{
+    const context=await chromium.launchPersistentContext(dir,{
+      channel:existsSync(chromium.executablePath())?'chromium':'chrome',
+      headless,chromiumSandbox:true,env,viewport:headless?displaySize:null,timeout:15000,
+      acceptDownloads:false,serviceWorkers:'block',permissions:[],
+      proxy:{server:proxy.server,bypass:'<-loopback>'},
+      ignoreDefaultArgs:['--disable-popup-blocking','--disable-prompt-on-repost'],
+      args:['--disable-background-networking','--disable-sync','--disable-component-update',
+        '--disable-quic','--disable-notifications','--force-webrtc-ip-handling-policy=disable_non_proxied_udp']
+    })
+    context.once('close',proxy.stop)
+    function guard(page:Page){
+      page.once('close',()=>{
+        if(!context.pages().length)void context.close().catch(()=>{})
+      })
+      page.on('popup',popup=>{void popup.close().catch(()=>{})})
+      page.on('download',file=>{void file.cancel().catch(()=>{})})
+      page.on('filechooser',()=>{/* Intercept native file input; never supply a file. */})
+    }
+    context.on('page',guard)
+    context.pages().forEach(guard)
+    return context
+  }catch{
+    proxy.stop()
+    throw Error('专属浏览器启动失败，请确认已安装 Chrome，且专属资料目录未被占用。')
+  }
+}
+
+// Run only on an explicit read, in an isolated world. Site scripts cannot
+// replace our visibility checks or turn a form value into a DOM getter.
+function visibleText(labels?:Map<Element,string>){
+  if(!document.body||document.querySelector('input[type=password i],[autocomplete*="password" i],[autocomplete*="one-time-code" i],[autocomplete*="cc-" i]'))return
+  const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT)
+  const range=document.createRange()
+  let text='',checked=0
+  for(let n=0;n<15000&&(labels||text.length<4000)&&checked<18000;n++){
+    const node=walk.nextNode()
+    if(!node)break
+    const p=node.parentElement
+    if(!p||p.closest('input,textarea,select,script,style,template,noscript,[contenteditable],[role=textbox],[hidden],[inert],[aria-hidden=true]'))continue
+    const value=node.nodeValue
+    if(!value?.trim()||!p.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue
+    if(/^rgba\(.+, 0\)$/.test(getComputedStyle(p).color))continue
+    range.selectNodeContents(node)
+    const r=range.getBoundingClientRect()
+    if(!r.width||!r.height||r.top>=innerHeight||r.bottom<=0||r.left>=innerWidth||r.right<=0)continue
+    // A single text node may extend outside the viewport, behind a login
+    // overlay, or past a clipped scroll container. Hit-test bounded glyphs.
+    let offset=0,part=''
+    for(const char of value){
+      if(++checked>18000||!labels&&text.length+part.length>=4000)break
+      range.setStart(node,offset)
+      offset+=char.length
+      range.setEnd(node,offset)
+      const box=range.getBoundingClientRect()
+      if(box.width&&box.height&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===p)part+=char
+    }
+    if(part.trim()){
+      if(text.length<4000)text+=(text?'\n':'')+part.trim()
+      if(labels){
+        const link=p.closest('a[href]')
+        if(link)labels.set(link,(labels.get(link)??'')+part)
+      }
+    }
+  }
+  return {title:document.title.slice(0,200),text:text.slice(0,4000)}
+}
+
+async function inspect(page:Page,expression:string){
+  const session=await page.context().newCDPSession(page)
+  try{
+    // Playwright otherwise reports every background tab as focused.
+    await session.send('Emulation.setFocusEmulationEnabled',{enabled:false})
+    const {frameTree:{frame}}=await session.send('Page.getFrameTree')
+    const {executionContextId}=await session.send('Page.createIsolatedWorld',{frameId:frame.id})
+    const {result,exceptionDetails}=await session.send('Runtime.evaluate',{
+      expression,contextId:executionContextId,returnByValue:true,timeout:1200
+    })
+    if(exceptionDetails)throw Error(unreadable)
+    return result.value
+  }finally{await session.detach().catch(()=>{})}
+}
+
+async function current(context:BrowserContext){
+  const pages=context.pages()
+  const states=await Promise.all(pages.map(page=>inspect(page,
+    'document.visibilityState==="visible" ? (document.hasFocus()?2:1) : 0')))
+  const active=pages.filter((_,i)=>states[i]===(states.includes(2)?2:1))
+  if(active.length!==1)throw Error(unreadable)
+  return active[0]
+}
+
+async function snapshot(context:BrowserContext){
+  const page=await current(context)
+  const raw=page.url()
+  const url=address(raw)
+  if(privatePage.test(decodeURIComponent(url.href)))throw Error(unreadable)
+  const result=await inspect(page,'location.href==='+JSON.stringify(raw)+'&&('+visibleText.toString()+')()')
+  if(!result||page!==await current(context)||raw!==page.url())throw Error(unreadable)
+  const content=result.title+'\n'+result.text
+  if(sensitive(content)||privateText.test(content))throw Error(unreadable)
+  return {title:result.title as string,url:url.origin+url.pathname,text:result.text as string}
+}
+
+export class LocalDesktopBrowser{
+  private profileDir:string
+  private headless:boolean
+  private context?:BrowserContext
+  private pending=Promise.resolve()
+  private display?:BrowserDisplay
+  private observer=new DesktopObserver(visibleText,url=>{
+    const checked=address(publicAddress(url))
+    if(privatePage.test(decodeURIComponent(checked.href)))throw Error(unreadable)
+    return checked
+  },value=>sensitive(value)||privateText.test(value))
+  private pulling?:Promise<BrowserFrame|undefined>
+  private seq=0
+  constructor(profileDir:string,headless=false){
+    this.profileDir=profileDir
+    this.headless=headless
+  }
+  get connected(){
+    return !!this.context?.pages().some(page=>!page.isClosed())
+  }
+  private serialize<T>(task:()=>Promise<T>){
+    const result=this.pending.then(task)
+    this.pending=result.then(()=>{},()=>{})
+    return result
+  }
+  private async visible(context:BrowserContext){
+    const pages=context.pages()
+    const page=pages.length===1?pages[0]:await current(context)
+    if(!page||page.isClosed()||context!==this.context)throw Error(unreadable)
+    return page
+  }
+  // Only the paired human viewer gets these pixels. This lane stays live
+  // while navigation or a feed operation is waiting for the site to load.
+  frame():Promise<BrowserFrame|undefined>{
+    if(!this.pulling)this.pulling=this.pull().finally(()=>{this.pulling=undefined})
+    return this.pulling
+  }
+  private async pull(){
+    const context=this.context
+    if(!context||!this.connected||!this.headless)return
+    try{
+      const page=await this.visible(context)
+      if(!this.display?.matches(page)){
+        this.display?.stop()
+        this.observer.clear()
+        const url=new URL(page.url())
+        if(url.href!=='about:blank'){
+          if(!['http:','https:'].includes(url.protocol)||url.port||url.username||url.password)return
+          checkHost(url.hostname)
+        }
+        if(await page.opener()||context!==this.context||page.isClosed()||page.url()!==url.href)return
+        this.display=new BrowserDisplay(page,url.hostname,()=>++this.seq)
+      }
+      const display=this.display
+      const frame=await display.frame()
+      if(context===this.context&&display.matches(page))return frame
+    }catch{this.display?.stop()}
+  }
+  async input(view:string,input:DesktopInput):Promise<void>{
+    return this.serialize(async()=>{
+      try{
+        const context=this.context,display=this.display
+        if(!context||!display||!this.headless||!display.matches(await this.visible(context)))throw Error()
+        await display.input(view,input)
+      }catch{throw Error('画面已变化或操作未完成，请核对当前页面后重试。')}
+    })
+  }
+  observe(view:string,target?:string,signal?:AbortSignal):Promise<DesktopObservation>{
+    return this.inspectScreen(view,{target},signal)
+  }
+  follow(view:string,ref:string,signal?:AbortSignal):Promise<DesktopObservation>{
+    return this.inspectScreen(view,{ref},signal)
+  }
+  private inspectScreen(view:string,request:{target?:string;ref?:string},signal?:AbortSignal){
+    return this.serialize(async()=>{
+      const context=this.context
+      if(!context||!this.headless||!view||signal?.aborted)return unseen('stale')
+      try{
+        const page=await this.visible(context)
+        const liveView=async()=>{
+          if(signal?.aborted||page.isClosed()||context!==this.context)return
+          const frame=await this.frame()
+          if(!signal?.aborted&&this.display?.matches(page))return frame?.view
+        }
+        return await this.observer.run(page,liveView,view,request,signal)
+      }catch{return unseen('stale')}
+    })
+  }
+  async feed(action:'inspect'|'next'|'previous'):Promise<FeedResult>{
+    return this.serialize(async():Promise<FeedResult>=>{
+      const context=this.context
+      if(!context||!this.connected)return {state:'wrongPage',changed:false}
+      try{
+        const page=await current(context)
+        if(!page.url().startsWith('https://www.douyin.com/'))return {state:'wrongPage',changed:false}
+        const result=await controlFeed(page,action)
+        if(page===await current(context))return result
+      }catch{/* A closed or changed document is never evidence of a successful move. */}
+      return {state:'unavailable',changed:false}
+    })
+  }
+  async open(raw:string,{reuse=false}={}):Promise<void>{
+    const target=desktopAddress(raw)
+    const url=target?address(target).href:'about:blank'
+    return this.serialize(async()=>{
+      const existing=this.connected
+      if(!existing){
+        await this.context?.close().catch(()=>{})
+        const context=await start(this.profileDir,this.headless)
+        this.context=context
+        context.once('close',()=>{
+          if(this.context===context){this.display?.stop();this.observer.clear();this.context=undefined}
+        })
+      }
+      const context=this.context!
+      try{
+        this.display?.stop()
+        this.observer.clear()
+        const page=existing&&!reuse?await context.newPage():context.pages()[0]??await context.newPage()
+        await page.bringToFront()
+        if(url!==page.url()||existing&&reuse)await page.goto(url,{waitUntil:'domcontentloaded',timeout:18000})
+      }catch{throw Error('网页无法打开，请确认窗口仍然开启、地址可公开访问且不是下载链接。')}
+    })
+  }
+  async read():Promise<{title:string;url:string;text:string}>{
+    if(!this.context||!this.connected)throw Error('请先打开专属浏览器。')
+    try{
+      return await Promise.race([snapshot(this.context),wait(5000,null,{ref:false}).then(()=>{throw Error(unreadable)})])
+    }catch{throw Error(unreadable)}
+  }
+  async close():Promise<void>{
+    return this.serialize(async()=>{
+      this.observer.clear()
+      this.display?.stop()
+      await this.context?.close()
+      this.context=undefined
+    })
+  }
+}

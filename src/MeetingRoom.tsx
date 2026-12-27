@@ -2,7 +2,9 @@ import {editorMemory,workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import {containsPrivateGoal} from './workbench-intent.ts'
 import {useMeetingActivity,useMeetingControl} from './meeting-leave.tsx'
 import {Confirm} from './ui.tsx'
-import {useEffect,useLayoutEffect,useRef,useState} from 'react'
+import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react'
+import {FeishuForm,FeishuProgress} from './FeishuMeeting.tsx'
+import type {FeishuJoin} from '../shared/feishu-meeting.ts'
 import {ArrowUpRight,Check,ChevronDown,FileText,Radio,ShieldCheck,ExternalLink} from 'lucide-react'
 import type {LiveState,LiveJob} from '../shared/live.ts'
 import {dayAt,roomLimits,wall,type RoomCommand,type RoomNote,type RoomResponse,type RoomView} from '../shared/meeting-room.ts'
@@ -14,7 +16,7 @@ import {MeetingGuests,useMeetingGuests} from './MeetingGuests.tsx'
 import {ownLocalJob} from '../shared/meeting-guests.ts'
 
 type Props={sessionRev:number;name:string;review:(note:RoomNote)=>void;focusSource:()=>void;importing:boolean;onDraft:(goal:string,notes:string,reviewAt?:string)=>void
-  entry?:MeetingIntent;onMinutes:(record:MinuteRecord)=>void;stopDictation?:()=>void}
+  entry?:MeetingIntent;onMinutes:(record:MinuteRecord)=>void;stopDictation?:()=>void;inline?:{onUpdate:()=>void}}
 type CaptionDraft={roomId:string;text:string;eventId:string}
 const captions=editorMemory<CaptionDraft>()
 // A display preference only. Never remember a microphone or screen grant,
@@ -30,7 +32,7 @@ const labels:Record<RoomNote['state'],string>={
   linked:'已关联',recheck:'已安排复查',blocked:'暂不执行'
 }
 class RequestRefused extends Error{}
-async function request<T>(rev:number,path:string,body?:RoomCommand):Promise<T>{
+async function request<T>(rev:number,path:string,body?:object):Promise<T>{
   const r=await workspaceFetch('/v1/'+path,{method:body?'POST':'GET',cache:'no-store',
     headers:{'x-session-revision':String(rev),...(body?{'content-type':'application/json'}:{})},
     body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(12_000)})
@@ -71,7 +73,7 @@ function Event({note,review,disabled}:{note:RoomNote;review:Props['review'];disa
   </article>
 }
 
-export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importing,entry,onMinutes,stopDictation}:Props){
+export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importing,entry,onMinutes,stopDictation,inline}:Props){
   const owner=workspaceOwner()
   const [room,setRoom]=useState<RoomView>()
   const guests=useMeetingGuests(sessionRev,room)
@@ -79,6 +81,8 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   const [open,setOpen]=useState(entry?.mode==='listen')
   const [preferred,method]=useState<MeetingMethod>(entry?.url?'tab':entry?.preferred??'room')
   const [onlyText,showText]=useState(false)
+  const [feishu,chooseFeishu]=useState(entry?.platform==='飞书')
+  const [connection,configure]=useState<FeishuJoin>()
   const captionInput=useRef<HTMLTextAreaElement>(null)
   const soundControls=useRef<HTMLDivElement>(null)
   const preparation=useRef<HTMLDivElement>(null)
@@ -91,6 +95,7 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   useMeetingControl(capture)
   const ending=useRef(false)
   const [consent,setConsent]=useState(false)
+  const changeFeishu=useCallback((value?:FeishuJoin)=>{configure(value);setConsent(false)},[])
   const [auto,setAuto]=useState(false)
   const [jobs,setJobs]=useState<LiveJob[]>([])
   const [choice,setChoice]=useState('')
@@ -111,7 +116,7 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   const sending=useRef(false)
   const seq=useRef(0)
   const active=room?.state==='listening'
-  const textMode=active?!room.minutes||onlyText:!minutes||onlyText
+  const textMode=active?!!room.feishu||!room.minutes||onlyText:feishu||!minutes||onlyText
   useLayoutEffect(()=>{
     if(!orient.current||!active||busy)return
     orient.current=false
@@ -125,12 +130,14 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   }
   function selectText(){
     if(busy)return
+    chooseFeishu(false);configure(undefined)
     showText(true);setConsent(false);setOpen(true)
     if(active){sourceView.save(owner,{id:room.id,mode:'caption'});orient.current=true}
     else showPreparation()
   }
   function selectSound(mode:MeetingMethod){
     if(busy)return
+    chooseFeishu(false);configure(undefined)
     method(mode);showText(false);setOpen(true);setConsent(false)
     if(!active){setMinutes(true);showPreparation()}
     else{sourceView.save(owner,{id:room.id,mode});orient.current=onlyText}
@@ -138,29 +145,34 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   const text=active&&draft?.roomId===room.id?draft.text:''
   const forReview=room?.notes.filter(n=>!n.jobId&&n.quote).length??0
   const selected=jobs.find(j=>j.id===choice)
-  const ready=consent&&!busy&&(!choice||!!selected&&alias.trim().length>=2)
-  async function refresh(cmd?:RoomCommand){
+  const ready=consent&&!busy&&(!feishu||!!connection&&minutes)&&(!choice||!!selected&&alias.trim().length>=2)
+  async function refresh(cmd?:RoomCommand,join?:FeishuJoin){
     if(sending.current)return
     if(cmd&&'id' in cmd&&cmd.id!==latest.current?.id)return
     const current=++seq.current
     if(cmd){sending.current=true;setBusy(true);setError('')}
     try{
-      const state=await meetingState(sessionRev,cmd)
+      const state=join&&cmd?.op==='invite'?
+        await request<RoomResponse>(sessionRev,'chat/meeting-feishu',{grant:cmd.grant,connection:join}):
+        await meetingState(sessionRev,cmd)
       if(current!==seq.current)return
       const before=latest.current
       const changed=before?.id!==state.room?.id||before?.state!==state.room?.state
       latest.current=state.room
       setRoom(state.room)
+      if(cmd||before&&before.created!==state.room?.created)inline?.onUpdate()
       if(cmd?.op==='end'&&state.room?.id===cmd.id&&state.transcript?.length){
         onMinutes({id:cmd.id,day:dayAt(state.room.started),raw:formatTranscript(state.transcript),
           audio:state.transcript.some(l=>l.source!=='caption'),autoCount:state.room.created})
       }
       if(before?.state==='listening'&&changed)setUrl('')
+      if(inline&&cmd?.op==='end')setOpen(false)
       if(state.room?.state==='listening'&&changed){
+        configure(undefined);chooseFeishu(false)
         setOpen(true)
         if(cmd?.op==='invite'){
           sourceView.save(owner,{id:state.room.id,mode:textMode?'caption':preferred})
-          orient.current=true
+          orient.current=!state.room.feishu
         }else{
           const previous=!entry&&!before?sourceView.read(owner):undefined
           const mode=previous?.id===state.room.id?previous.mode:undefined
@@ -218,7 +230,7 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   function invite(){
     if(!ready)return
     const link=selected?{id:selected.id,rev:selected.rev,alias:alias.trim(),recheck:read}:undefined
-    void refresh({op:'invite',grant:{consent:true,auto,link,minutes:minutes?true:undefined,share:share&&guests.view?.enabled?true:undefined}})
+    void refresh({op:'invite',grant:{consent:true,auto,link,minutes:minutes?true:undefined,share:share&&guests.view?.enabled?true:undefined}},feishu?connection:undefined)
   }
   const send=(op:'issue'|'disconnect')=>room&&void refresh({op,id:room.id,rev:room.rev})
   async function finish(revoke=false,confirmed?:string){
@@ -256,7 +268,7 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       <span className="mr-radio"><Radio size={21}/></span>
       <div>
         <h2>{active?'本场管家 · '+name:'邀请管家参加会议'}</h2>
-        <small>{active?open?textMode?'本页只接收定稿字幕，未接入本场声音。':'接入声音或追加定稿字幕，结束时整理决议、待办和分歧。':'已收到 '+room.batches+' 段，建立 '+room.created+' 项核查提醒。':
+        <small>{active&&room.feishu?'飞书实时转写 · 不采集本机声音':!active&&feishu?'用飞书应用接收本场字幕，无需麦克风。':active?open?textMode?'本页只接收定稿字幕，未接入本场声音。':'接入声音或追加定稿字幕，结束时整理决议、待办和分歧。':'已收到 '+room.batches+' 段，建立 '+room.created+' 项核查提醒。':
           '先选参会方式，再确认本场权限。邀请后需另行开启收音。'}</small>
       </div>
       <div className="actions-row">
@@ -264,7 +276,7 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
         {active&&room.minutes&&onlyText&&<button className="btn" disabled={busy} onClick={()=>selectSound(preferred)}>接入声音</button>}
         {active&&room.minutes&&<button className="btn primary" disabled={busy} onClick={()=>void finish()}>{finishing?'正在收尾…':'结束并生成纪要'}</button>}
         {active&&<button className="text-button mr-revoke" disabled={busy} onClick={()=>setClosing(true)}>撤销会议授权</button>}
-        {(!active||!room.minutes)&&<button className={open?'btn':'btn primary'} aria-expanded={open} onClick={()=>setOpen(!open)}>
+        {(!active||!room.minutes)&&<button className={open?'btn':'btn primary'} aria-expanded={open} onClick={()=>{if(feishu)changeFeishu();setOpen(!open)}}>
           {open?'收起':active?'查看进展':'设置邀请'} <ChevronDown size={15}/>
         </button>}
       </div>
@@ -278,14 +290,17 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       </div>
     </div>}
     {changeNotice&&<p role="status" className="meet-warning">{changeNotice}</p>}
+    {room?.checkFeishuRoster&&<p role="alert" className="meet-warning">本机已停止接收，尚未确认管家离会。请在飞书检查参会名单，必要时请主持人移出管家。</p>}
     {stopDictation&&<div className="meet-line meet-warning">
       <span role="status">下方浏览器听写正单独使用麦克风，可能联网。</span>
       <button className="btn" onClick={stopDictation}>关闭浏览器听写</button>
     </div>}
-    {!active&&<MeetingMethods disabled={busy} value={open?textMode?'caption':preferred:undefined}
+    {!active&&(!inline||open)&&<MeetingMethods disabled={busy} value={open?feishu?'feishu':textMode?'caption':preferred:undefined}
+      feishu={()=>{chooseFeishu(true);showText(false);setMinutes(true);setOpen(true);setConsent(false);showPreparation()}}
       captions={selectText} pick={selectSound}/>}
     {open&&!active&&<div ref={preparation} className="mr-preparation">
-      {textMode?<div className="meet-line"><small>逐段输入定稿字幕，无需语音组件或麦克风。</small>
+      {feishu?<FeishuForm sessionRev={sessionRev} url={url} disabled={busy} change={changeFeishu}/>:
+        textMode?<div className="meet-line"><small>逐段输入定稿字幕，无需语音组件或麦克风。</small>
         <button className="text-button" onClick={focusSource} disabled={importing}>直接核对原文</button>
       </div>:<MeetingPreparation sessionRev={sessionRev} method={preferred} captions={selectText}/>}
     </div>}
@@ -307,7 +322,7 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
         <div className="mr-options">
           <div className="meet-line"><strong>本场权限 · {name}</strong>
             <small>最多 {roomLimits.hours} 小时 · 暂存最近 {roomLimits.items} 条候选</small></div>
-          <label className="mr-check"><input type="checkbox" checked={minutes} onChange={e=>setMinutes(e.target.checked)}/>
+          <label className="mr-check"><input type="checkbox" disabled={feishu} checked={minutes} onChange={e=>setMinutes(e.target.checked)}/>
             <span>结束时生成本机纪要
               <small>文字暂存于内存，结束交给本页，撤销清空暂存。已转出的原话单独保留。</small>
             </span></label>
@@ -337,11 +352,12 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       </div>
       <div className="meet-line mr-consent">
         <label className="mr-check"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>
-          我已获准将本场{textMode?'定稿字幕':'转写和定稿字幕'}交给当前岗位管家临时处理</label>
-        <button className="btn primary" disabled={!ready} onClick={invite}><ShieldCheck size={16}/>邀请入会</button>
+          我已获准将本场{feishu?'飞书转写和发言人信息':textMode?'定稿字幕':'转写和定稿字幕'}交给当前岗位管家临时处理</label>
+        <button className="btn primary" disabled={!ready} onClick={invite}><ShieldCheck size={16}/>{feishu?connection?.mode==='follow'?'开始跟随':'加入飞书会议':'邀请入会'}</button>
       </div>
     </>}
     {active&&open&&<>
+      {room.feishu&&<FeishuProgress connection={room.feishu} received={room.batches>0}/>}
       <div className="mr-progress">
         <span>已收 {room.batches} 段 · {room.characters.toLocaleString()} 字</span>
         <span>{room.auto?'已建 '+room.created+' 项提醒':'仅建议'}</span>
@@ -350,11 +366,11 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       </div>
       {room.share&&<small>结束或撤销本场会立即停止其他岗位对选段的后续读取，不影响对方已独立确认的跟进。</small>}
       {room.minutes&&<>
-        {!onlyText&&<div className="mr-sound" ref={soundControls} tabIndex={-1} aria-label="本场收音设置" role="group">
+        {!textMode&&<div className="mr-sound" ref={soundControls} tabIndex={-1} aria-label="本场收音设置" role="group">
           <MeetingCapture key={room.id} ref={capture} room={room} sessionRev={sessionRev} name={name} preferred={preferred}
             busy={busy} finish={()=>void finish()} refresh={()=>void refresh()} captions={selectText} select={selectSound}/>
         </div>}
-        <TranscriptFeed key={'lines-'+room.id+'-'+(room.edits??0)} room={room} sessionRev={sessionRev} busy={busy}
+        <TranscriptFeed key={'lines-'+room.id} room={room} sessionRev={sessionRev} busy={busy}
           verify={async cmd=>!!await refresh(cmd)}/>
       </>}
       <div className="mr-grid">
@@ -371,14 +387,14 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
           {!!message&&<small role="status"><Check size={13}/> {message}</small>}
           {!!text.trim()&&!message&&<small>{canRemember(text)?'尚未发送。同一标签页返回本场时，可恢复最近 15 分钟编辑的字幕。':'包含链接或访问资料，离开本页后不会保留此段。'}</small>}
           {room.link&&<p>已关联「{room.link.alias}」 · {room.checked?'复查已使用':room.link.recheck?'可自动复查一次':'仅关联'}</p>}
-          <details>
+          {!room.feishu&&<details>
             <summary>接入本机字幕流</summary>
             <p>限当前登录会话通过同源接口推送定稿字幕。每次许可只能使用一次，2 分钟后失效。未连接第三方会议服务。</p>
             <button className="text-button" disabled={busy} onClick={()=>send('issue')}>生成一次性字幕许可</button>
             <button className="text-button" disabled={busy} onClick={()=>send('disconnect')}>断开字幕流</button>
             {ticket&&<><small>仅交给本机可信接入程序，调用约定见 docs/meeting-room.md。</small>
               <textarea readOnly aria-label="本机字幕接入参数" rows={4} value={JSON.stringify({id:room.id,rev:room.rev,sessionRev,ticket})}/></>}
-          </details>
+          </details>}
           {!!forReview&&!room.minutes&&<small className="mr-before-close">结束后清除未转入核对区的原话。需跟进时，请先选择「放到下方逐条核对」。</small>}
           <div className="actions-row">
             <button className="btn" disabled={busy} onClick={()=>void finish()}>结束接收，保留提醒</button>

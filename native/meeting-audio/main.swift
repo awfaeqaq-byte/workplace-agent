@@ -147,6 +147,11 @@ final class ProcessTap {
     private let lock = NSLock()
     private var lastBuffer = Date(), lastSound = Date()
     private var heard = false
+    private var outputBytes = 0
+    var positionMS: Int {
+        lock.lock(); defer { lock.unlock() }
+        return outputBytes / 32 // 16 kHz mono PCM16
+    }
     var stalled: Bool {
         lock.lock(); defer { lock.unlock() }
         return Date().timeIntervalSince(lastBuffer) > 10 || Date().timeIntervalSince(lastSound) > (heard ? 75 : 15)
@@ -181,6 +186,7 @@ final class ProcessTap {
                 DispatchQueue.main.async(execute: failed); return
             }
             lock.lock()
+            outputBytes += data.count
             lastBuffer = Date()
             if data.contains(where: { $0 != 0 }) { lastSound = lastBuffer; heard = true }
             lock.unlock()
@@ -217,6 +223,8 @@ final class ProcessTap {
 
 final class Listener: NSObject {
     private let target: Target
+    private let speakerHints: Bool
+    private var speaker: TencentSpeaker?
     private var lastPing = Date()
     private var ids = [AudioObjectID]()
     private var output: AudioObjectID = 0
@@ -226,10 +234,14 @@ final class Listener: NSObject {
     private var approved = false
     private var panel: NSPanel?
     private var timer: Timer?
-    init(target: Target) { self.target = target }
+    init(target: Target, speakerHints: Bool) {
+        self.target = target
+        self.speakerHints = speakerHints
+    }
 
     func close(_ reason: Problem? = nil) -> Never {
         timer?.invalidate()
+        speaker?.stop()
         FileHandle.standardInput.readabilityHandler = nil
         if let reason { report(reason.rawValue) }
         tap.close(flush: reason == nil)
@@ -299,6 +311,9 @@ final class Listener: NSObject {
         active = true
         panel?.title = "● Nexus 正在听会 · " + label
         report("listening")
+        if speakerHints {
+            speaker = TencentSpeaker(target) { [tap] in tap.positionMS }
+        }
     }
     func run() throws {
         _ = try target.app()
@@ -318,6 +333,9 @@ final class Listener: NSObject {
         let alert = NSAlert()
         alert.messageText = "允许 Nexus 听取 " + label + " 的声音吗？"
         alert.informativeText = "仅处理本次选定应用及其同签名音频进程的输出，包括应用内其他声音。不会采集麦克风或其他应用。请先取得参会人同意。"
+        if speakerHints {
+            alert.informativeText += "\n本场还将通过辅助功能读取腾讯会议「正在讲话」中的昵称，作为待核对的发言人。若无权限，只转写声音。"
+        }
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: "确认本次听会")
         guard alert.runModal() == .alertSecondButtonReturn else { throw Problem.cancelled }
@@ -332,6 +350,12 @@ final class Listener: NSObject {
 }
 
 func selfTest() throws {
+    guard TencentSpeaker.supports("com.tencent.meeting"), !TencentSpeaker.supports("us.zoom.xos"),
+          TencentSpeaker.isField("QApplication.wemeet://page/inmeeting_revision.DialogWidget.PureAudioWidget.SpeakingMembersStatic"),
+          !TencentSpeaker.isField("QApplication.wemeet://page/chat.SpeakingMembersStatic"),
+          TencentSpeaker.name("正在讲话: 林岚") == "林岚", TencentSpeaker.name("正在讲话： ") == "",
+          TencentSpeaker.name("正在讲话：林岚、张明") == "", TencentSpeaker.name("聊天：林岚") == nil,
+          TencentSpeaker.name("正在讲话: 林岚\n张明") == "" else { throw Problem.failed }
     let graph: [pid_t: pid_t] = [102: 101, 101: 100, 100: 1, 202: 201, 201: 1]
     guard belongsTo(102, 100, parent: { graph[$0] }), !belongsTo(202, 100, parent: { graph[$0] }),
           !belongsTo(102, 1, parent: { graph[$0] }), !validIDs([]), !validIDs([0]), validIDs([1, 2]),
@@ -357,11 +381,12 @@ if args.count == 2, args[1] == "--self-test" {
     let targets = NSWorkspace.shared.runningApplications.compactMap(Target.init)
         .filter { signingTeam($0.pid, bundle: $0.bundle) != nil }
     do { try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(targets)) } catch { exit(1) }
-} else if args.count == 5, args[1] == "--listen", allowed[args[2]] != nil,
+} else if (args.count == 5 || (args.count == 6 && args[5] == "--tencent-speakers" && TencentSpeaker.supports(args[2]))),
+          args[1] == "--listen", allowed[args[2]] != nil,
           let pid = pid_t(args[3]), pid > 1, let stamp = Int64(args[4]), stamp > 0,
           let app = NSRunningApplication(processIdentifier: pid), let target = Target(app),
           target.bundle == args[2], stamp == target.launch, signingTeam(pid, bundle: target.bundle) != nil {
-    let listener = Listener(target: target)
+    let listener = Listener(target: target, speakerHints: args.count == 6)
     do { try listener.run() }
     catch let reason as Problem { listener.close(reason) }
     catch { listener.close(.failed) }

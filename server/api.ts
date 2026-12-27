@@ -24,6 +24,7 @@ import {registerStudio} from './kernel/http.ts'
 import {registerMeetings} from './meetings/http.ts'
 import { registerLive } from './live/http.ts'
 import {registerCodexAccess} from './chat/pairing.ts'
+import {registerDesktop} from './desktop/http.ts'
 import {registerPeers} from './peers/http.ts'
 import {codexEnabled} from './chat/codex.ts'
 import { registerAssistant } from './chat/http.ts'
@@ -158,8 +159,9 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     return s
   }
   const paired=registerCodexAccess(app,instance)
+  const desktop=registerDesktop(app,pool,auth,paired,instance)
   registerPeers(app,pool,auth,paired)
-  const workspaces=registerAssistant(app,pool,auth,paired)
+  const workspaces=registerAssistant(app,pool,auth,paired,!!desktop)
   await registerTeam(app,pool,auth,{key:cookieId,secure:!!proxy,expire:s=>workspaces.expire(s)})
   await registerLive(app,pool,auth)
   const meetings=await registerMeetings(app,pool,auth,paired)
@@ -219,7 +221,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     // A fresh local cookie can have the same role and revision as the previous
     // one. Distinguish their in-memory forms without exposing a tenant or token.
     const localScope=localSessionLabel(s.tenant)
-    return {actor:s.actor,rev:s.rev,workers:workers(),localScope,uiBuild}
+    return {actor:s.actor,rev:s.rev,workers:workers(),localScope,uiBuild,localDesktop:desktop?true:undefined,peerContacts:codexEnabled()||undefined}
   })
   // This is the one explicit simulator control, not an enterprise sign-in endpoint.
   app.post('/v1/demo/actor',async(req)=>{
@@ -232,7 +234,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
       await notify(c,s.tenant,'identity')
       return r.rows[0]
     })
-    await workspaces.expire(s)
+    await Promise.all([workspaces.expire(s),desktop?.expire(s)])
     return result
   })
   app.get('/v1/stream',async(req,reply)=>{

@@ -8,6 +8,8 @@ import {registerMacAudio} from '../server/meetings/mac-audio.ts'
 import {MacFrames, parseTargets} from '../server/meetings/mac-audio-stream.ts'
 import type {RoomView} from '../shared/meeting-room.ts'
 import type {TranscriptLine} from '../shared/meeting-minutes.ts'
+import {formatTranscript,localMinutes} from '../shared/meeting-minutes.ts'
+import {fragments} from '../shared/meeting-desk.ts'
 
 const target = {bundle:'us.zoom.xos',pid:7351,launch:1700333300000}
 test('Mac 听会 · 只允许明确会议应用和有效进程号', () => {
@@ -39,7 +41,7 @@ test('Mac 听会 · 不完整 PCM 帧保留到下个包，结束补尾，撤销�
   assert.equal(chunks[1].length,3*3200+16000+6*3200)
 })
 
-async function serve(mode:string){
+async function serve(mode:string,appTarget=target){
   const app = Fastify({logger:false, forceCloseConnections:true})
   const id=randomUUID(), lease=randomUUID()
   const room:RoomView={id,rev:1,state:'listening',started:new Date().toISOString(),
@@ -54,9 +56,10 @@ async function serve(mode:string){
     if(mode==='write-failed')throw Error('storage unavailable')
     lines.push(line)
   }, {
-    list:async()=>parseTargets(JSON.stringify([mode==='changed'&&listedTimes++>0 ? {...target,launch:target.launch+30} : target])),
-    start:app=>{
+    list:async()=>parseTargets(JSON.stringify([mode==='changed'&&listedTimes++>0 ? {...appTarget,launch:appTarget.launch+30} : appTarget])),
+    start:(app,hints)=>{
       assert.equal(app.pid,7351)
+      assert.equal(hints,mode==='tencent'||mode==='ax-denied')
       launched++
       const child=spawn(process.execPath,['test/meeting-mac-helper.mjs',mode],{stdio:'pipe'})
       child.once('close',()=>ended++)
@@ -76,10 +79,54 @@ async function serve(mode:string){
   const post=(data:object,origin=base)=>fetch(base+'/v1/chat/meeting-mac-audio',{method:'POST',
     headers:{origin,'content-type':'application/json','x-session-revision':'1'},body:JSON.stringify({id,...data})})
   const listed=await (await post({op:'list'})).json()
-  assert.equal(listed.apps[0].name,'Zoom')
+  const tencent=appTarget.bundle==='com.tencent.meeting'
+  assert.equal(listed.apps[0].name,tencent?'腾讯会议':'Zoom')
   const start={op:'start',lease,choice:listed.apps[0].choice,consent:true}
-  return {app,room,lines,post,start,id,lease,stop,revoke:()=>{allowed=false},stats:()=>({launched,ended})}
+  return {app,room,lines,post,start,id,lease,stop,option:listed.apps[0],revoke:()=>{allowed=false},stats:()=>({launched,ended})}
 }
+
+test('腾讯会议 · 候选姓名只进入待核对纪要，已校对的原句不被重新标记',()=>{
+  const raw=formatTranscript([{source:'mac',at:1000,speaker:'林岚',text:'我明天核对设备报价。'},
+    {source:'mac',at:2000,text:'好的。'},{source:'caption',reviewed:true,at:3000,text:'林岚：已核对。'}])
+  assert.equal(raw,'[00:01] 发言人待核（林岚）：我明天核对设备报价。\n[00:02] 好的。\n[00:03] 林岚：已核对。')
+  assert.deepEqual([...fragments(raw)].map(f=>f.speaker),['发言人待核（林岚）','','林岚'])
+})
+
+test('腾讯会议 · 同一条承诺仅在人工确认姓名后才能作为具名跟进事项',()=>{
+  const text='我明天下午三点核对设备报价。'
+  const minutes=(line:TranscriptLine)=>localMinutes(formatTranscript([line]),'2026-12-27').items[0]
+  const pending=minutes({source:'mac',at:1000,speaker:'林岚',text})
+  assert.equal(pending.kind,'open')
+  assert.equal(pending.owner,undefined)
+  const corrected=minutes({source:'caption',at:1000,reviewed:true,text:'周然：'+text})
+  assert.equal(corrected.kind,'action')
+  assert.equal(corrected.owner,'周然')
+})
+
+test('腾讯会议 · 禁止其他应用启用和网页注入发言人',async t=>{
+  const h=await serve('tail')
+  t.after(async()=>{await h.stop(h.id);await h.app.close()})
+  assert.ok(!h.option.speakerHints)
+  assert.equal((await h.post({...h.start,speakerHints:true})).status,422)
+  assert.equal((await h.post({...h.start,speaker:'林岚'})).status,422)
+  assert.equal(h.stats().launched,0)
+})
+
+for(const mode of ['tencent','ax-denied','hints-off'])test('腾讯会议 · '+mode+' 只为本人选择的本场音轨标注姓名',async t=>{
+  const h=await serve(mode,{...target,bundle:'com.tencent.meeting'})
+  t.after(async()=>{await h.stop(h.id);await h.app.close()})
+  assert.equal(h.option.speakerHints,true)
+  const stream=await h.post({...h.start,...mode!=='hints-off'?{speakerHints:true}:{}})
+  assert.equal(stream.status,200)
+  for(let n=0;n<45&&!h.lines.length;n++)await wait(15)
+  await h.post({op:'finish',lease:h.lease})
+  const report=await stream.text()
+  assert.equal(h.lines.length,1)
+  assert.equal(h.lines[0].speaker,mode==='tencent'?'林岚':undefined)
+  assert.doesNotMatch(report,/林岚|周五核对|张明/)
+  if(mode==='ax-denied')assert.match(report,/辅助功能/)
+  if(mode==='hints-off')assert.doesNotMatch(report,/辅助功能|发言人/)
+})
 
 for(const mode of ['asr-revoked','write-revoked','write-failed'])test('Mac 听会 · '+mode+' 区分撤权与音频故障，清空在途片段并释放采集',async t=>{
   const h=await serve(mode)

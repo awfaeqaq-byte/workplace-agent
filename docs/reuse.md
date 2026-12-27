@@ -28,6 +28,12 @@ node scripts/check-reference.mjs "完整路径\Nexus-Implementation-v0.14.html"
 - [Hermes Proactive Radar](https://github.com/Naroh091/hermes-proactive-radar/blob/f045ed4bca412f6113b0e2be50aae360345af8df/radar/pipeline/process.py#L658-L700) 是第三方项目。把到期重查和工具限制改写为 [TypeScript 适配器](../server/upstream/radar/review.ts)，只开放本地只读与私稿动作。附 [MIT 许可](../server/upstream/radar/LICENSE)。
 - [nanoMuse](https://github.com/nano-muse/nanoMuse/tree/85b5b789224bc308ec37446fdecffdcc2afab07e) 按下表对照观察、意图、引用及主题发现。此版本为 GPL 项目。这里只将行为与岗位需求逐项核对，用独立的本地实现验证差异，未打包上游源码或运行其外部服务。
 
+### 云电脑如何读取当前网页
+
+- **直接复用 Orca**　[上游无障碍树遍历](https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/browser/cdp/snapshots/snapshot-ax-tree-walk.ts) 对应 [本地文件](../server/upstream/orca/snapshot-ax-tree-walk.ts)，保留 [MIT 许可](../server/upstream/orca/LICENSE)。[观察器](../server/desktop/observe.ts) 在当前画面的 Chrome 标签页取快照，将 Orca 的链接编号按浏览器内部节点标识与当前可见元素配对。
+- **参考 nanoMuse**　参照 [浏览器工具](https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/nanomuse/tools/browser.py) 的读取、按编号操作、再次读取流程。Nexus 仍使用同一个本机浏览器，沿用自己的输入接管、单次操作票据与身份检查。
+- **Nexus 实现**　[对话分流](../src/desktop-navigation.ts) 在发送时绑定当前画面。明确标题在本机匹配，语义选择由 [Codex 协助](../server/desktop/assist.ts) 通过结构化输出指定一个候选编号或放弃。原页面、可见性、目标和权限在跳转前重新检查。结果依据实际新页面另行生成。模型没有通用鼠标、脚本或任意网址工具。见 [端到端测试](../test/desktop-dialogue.mjs)。
+
 ## 14 组设计对照
 
 |设计|参考或复用点|本版落实与可验证的差异|

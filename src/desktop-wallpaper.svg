@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 1050" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="dawn" x2=".84" y2="1">
+      <stop stop-color="#74c7d1"/><stop offset=".35" stop-color="#b9ede5"/>
+      <stop offset=".61" stop-color="#fff1ce"/><stop offset=".86" stop-color="#fdad77"/>
+    </linearGradient>
+    <linearGradient id="silk" x1="0" y1=".3" x2=".79" y2=".75">
+      <stop stop-color="#317f9d"/><stop offset=".47" stop-color="#6bbfbf"/>
+      <stop offset=".87" stop-color="#dffbdb"/><stop offset="1" stop-color="#fffbd0"/>
+    </linearGradient>
+    <linearGradient id="light" x1=".1" x2=".82" y1=".2" y2=".63">
+      <stop stop-color="#165a83"/><stop offset=".65" stop-color="#4bcac0"/><stop offset="1" stop-color="#b6fdd9"/>
+    </linearGradient>
+    <linearGradient id="sea" x1=".1" y1=".55" x2=".87" y2=".17">
+      <stop stop-color="#075563"/><stop offset=".55" stop-color="#219a95"/><stop offset=".85" stop-color="#98e3c4"/><stop offset="1" stop-color="#efface"/>
+    </linearGradient>
+    <linearGradient id="deep" x1="0" x2=".8" y1=".85" y2=".2">
+      <stop stop-color="#082544"/><stop offset=".42" stop-color="#104d62"/>
+      <stop offset=".78" stop-color="#007d80"/><stop offset="1" stop-color="#41bea3"/>
+    </linearGradient>
+    <linearGradient id="curl" x1=".98" y1=".85" x2=".12" y2=".18">
+      <stop stop-color="#092c43"/><stop offset=".6" stop-color="#167382"/><stop offset=".89" stop-color="#69d2c0"/><stop offset="1" stop-color="#bbf7d2"/>
+    </linearGradient>
+    <linearGradient id="shadow" x1=".4" y1="0" x2=".55" y2="1">
+      <stop stop-color="#107989"/><stop offset="1" stop-color="#082949"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#fffde3"/><stop offset="1" stop-color="#fffcd8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#dawn)" d="M0 0H1100V1050H0z"/>
+  <ellipse fill="url(#glow)" cx="837" cy="360" rx="375" ry="305"/>
+  <path fill="url(#silk)" d="M0 492C389 342 580 675 814 346 938 171 994 99 1100 62V1050H0z"/>
+  <path fill="url(#light)" d="M0 498C341 354 637 729 901 357Q1003 199 1100 170V1050H0z"/>
+  <path fill="url(#sea)" d="M0 478C239 383 405 578 603 591C853 607 896 297 1100 276V1050H0z"/>
+  <path fill="url(#deep)" d="M0 441C352 333 444 894 825 562C951 452 1024 425 1100 422V1050H0z"/>
+  <path fill="url(#shadow)" d="M0 520C182 452 386 804 610 790Q753 780 1100 523V1050H0z"/>
+  <path fill="url(#curl)" d="M0 876C575 1134 576 533 1100 500V1050H0z"/>
+  <path fill="url(#deep)" d="M0 955C542 1098 775 623 1100 647V1050H0z"/>
+</svg>

@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { Suspense, lazy, useEffect, useLayoutEffect, useState, useRef, useCallback, type ComponentType } from 'react'
+import { Suspense, lazy, useEffect, useLayoutEffect, useState, useRef, useCallback, type ComponentType, type MouseEvent as ReactMouseEvent } from 'react'
 import { Network, PanelLeftClose, PanelLeftOpen, Search, ChevronDown, House, Workflow, Users, PlugZap, Inbox, ArrowLeftRight, BookOpenText, Boxes, BriefcaseBusiness, Building2, ChevronRight, ClipboardCheck, Cpu, FileCheck2, LineChart, Menu, MessagesSquare, PanelsTopLeft, Radar, RotateCcw, Settings2, ShieldCheck, Truck, Video, X, type LucideIcon } from 'lucide-react'
 import type {TeamIdentity} from '../shared/team.ts'
 const previewBuild=import.meta.env.NEXUS_PREVIEW_BUILD as string|undefined
@@ -12,6 +12,9 @@ import type { ChatView } from '../shared/chat.ts'
 import {readChat} from './chat-client.ts'
 import './base.css'
 import './shell.css'
+import {PeerContacts,type PeerTarget} from './PeerContacts.tsx'
+const PeerConversation=lazy(async()=>({default:(await import('./PeerConversation.tsx')).PeerConversation}))
+const refreshContacts=()=>window.dispatchEvent(new Event('nexus-peers-changed'))
 import { QuickFind } from './QuickFind.tsx'
 import { VersionNotice } from './VersionNotice.tsx'
 import {bindWorkspace,invalidateWorkspace,workspaceFetch} from './workspace-intent.ts'
@@ -66,12 +69,14 @@ const personal:Record<string,{title:string;desk:string;icon:LucideIcon}>={today:
   desk:{title:'浏览器工作区',desk:'个人管家',icon:PanelsTopLeft}}
 const canChat=(actor?:Actor)=>actor==='director'||actor==='lin'
 const peerHref='#/handoff?peers=1'
+const isChat=(name:string)=>name==='home'||name==='assistant'
 const current=()=>{
   const [name,query]=location.hash.replace(/^#\/?/,'').split('?')
   if(name==='handoff'&&new URLSearchParams(query).get('peers')==='1')return 'peers'
+  if(!name||name==='home')return 'home'
   return name==='assistant'||Object.hasOwn(personal,name)||Object.hasOwn(pages,name)?name:'today'
 }
-type Session={rev:number;actor:Actor;workers:number;team?:TeamIdentity|null;localScope?:string;uiBuild?:string}
+type Session={rev:number;actor:Actor;workers:number;team?:TeamIdentity|null;localScope?:string;uiBuild?:string;peerContacts?:boolean;localDesktop?:boolean}
 function sessionKey(s?:Session){
   return JSON.stringify([s?.team?.device,s?.localScope,s?.actor,s?.rev])
 }
@@ -134,8 +139,22 @@ type SideProps = {
   find:()=>void
   compact:boolean
   toggle:()=>void
+  contacts?:boolean
+  contact?:PeerTarget
+  chooseContact:(target:PeerTarget)=>void
+  closeContact:()=>void
+  changeIdentity:()=>void
 }
-function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,toggle}:SideProps){
+function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,toggle,contacts,contact,chooseContact,closeContact,changeIdentity}:SideProps){
+  const homeHref=chatHref&&!team?'#/home':'#/today'
+  function goHome(event:ReactMouseEvent<HTMLAnchorElement>){
+    if(page==='home'&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){
+      event.preventDefault()
+      if(contact)closeContact()
+      else window.dispatchEvent(new Event('nexus-return-home'))
+    }
+    close()
+  }
   const badges=useBadges(revision)
   const aside=useRef<HTMLElement>(null)
   const first=useRef<HTMLButtonElement>(null)
@@ -166,7 +185,7 @@ function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,togg
     <aside className={'side'+(open?' open':'')} id="primary-navigation" ref={aside}
       role={open?'dialog':undefined} aria-modal={open||undefined} aria-label="工作台导航">
       <div className="wordmark">
-        <a href="#/today" onClick={close} aria-label="Nexus 主页"><img src="/nexus.svg" width={31} height={31} alt=""/><span>Nexus</span></a>
+        <a href={homeHref} onClick={goHome} aria-label="Nexus 主页"><img src="/nexus.svg" width={31} height={31} alt=""/><span>Nexus</span></a>
         <button className="icon mobile" ref={first} onClick={close} aria-label="关闭导航"><X size={18}/></button>
         <button className="icon rail-toggle" onClick={toggle} aria-label={compact?'展开侧栏':'收起侧栏'} title={compact?'展开侧栏':'收起侧栏'}>
           {compact?<PanelLeftOpen size={17}/>:<PanelLeftClose size={17}/>}
@@ -183,8 +202,9 @@ function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,togg
               {routes.map(key=>{
                 if(!visibleRoute(key,!!chatHref,!!team))return null
                 const {icon:Icon,title}=destinations[key]
-                return <a key={key} href={key==='peers'?peerHref:'#/'+key} className={'nav-link'+(key==='assistant'?' chat-nav':'')}
-                  aria-current={page===key?'page':undefined} title={title} onClick={close}>
+                return <a key={key} href={key==='peers'?peerHref:key==='today'?homeHref:'#/'+key} className={'nav-link'+(key==='assistant'?' chat-nav':'')}
+                  aria-current={!contact&&(page===key||key==='today'&&page==='home')?'page':undefined} title={title}
+                  onClick={key==='today'?goHome:()=>{if(contact&&page===key)closeContact();close()}}>
                   <Icon size={18}/><span>{title}</span>
                   {key==='studio'&&revision&&<StudioBadge sessionRev={revision}/>}
                   {key==='companion'&&revision&&<CompanionBadge sessionRev={revision}/>}
@@ -192,6 +212,8 @@ function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,togg
                   {key==='live'&&badges>0&&<b className="live-badge" aria-label={badges+' 条新提醒'}>{badges}</b>}
                 </a>
               })}
+              {index===0&&contacts&&revision&&chatHref&&!team&&<PeerContacts revision={revision} compact={compact&&!open} active={contact} choose={chooseContact}
+                close={()=>{if(contact)closeContact();close()}} changeIdentity={changeIdentity}/>}
             </div>)}
             {!team&&<details className="demo-fold" open={Object.hasOwn(pages,page)?true:undefined}>
               <summary title="场景演练"><BriefcaseBusiness size={17}/><span>场景演练</span><ChevronDown size={15}/></summary>
@@ -209,7 +231,7 @@ function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,togg
           {!team&&<button className="nav-link" title="演示指南" onClick={()=>{close();guide()}}><BookOpenText size={18}/><span>演示指南</span></button>}
           <a className="tenant" href="#/team" title={team?.name||'远帆科技 · 管理工作区'} onClick={close}>
             <div><Building2 size={17}/></div><span><strong>{team?.name||'远帆科技'}</strong>
-              <small>{team?'团队工作区':Object.hasOwn(personal,page)||page==='assistant'?'本机工作区':'演示工作区'}</small>
+              <small>{team?'团队工作区':Object.hasOwn(personal,page)||isChat(page)?'本机工作区':'演示工作区'}</small>
             </span><ChevronRight size={14}/>
           </a>
         </div>
@@ -220,6 +242,21 @@ function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,togg
 function App(){
   const [page,setPage]=useState(current)
   const [session,sessionSet]=useState<Session>()
+  const [selected,selectContact]=useState<PeerTarget&{scope:string}>()
+  const contact=selected?.scope===sessionKey(session)?selected:undefined
+  const identity=useRef<HTMLButtonElement>(null)
+  const closeContact=()=>selectContact(undefined)
+  function chooseContact(target:PeerTarget){
+    if(!session?.peerContacts||session.team||!canChat(session.actor))return
+    setMobile(false)
+    const scope=sessionKey(session)
+    const enter=()=>{
+      selectContact({...target,scope})
+      window.scrollTo(0,0)
+    }
+    const event=new CustomEvent('nexus-before-contact',{cancelable:true,detail:enter})
+    if(window.dispatchEvent(event))enter()
+  }
   const [packet,setPacket]=useState<{name:string;owner:string;sessionRev:number;rev:number;data:any}|null>(null)
   const [mobile,setMobile]=useState(false)
   const [finding,setFinding]=useState(false)
@@ -308,7 +345,7 @@ function App(){
   useEffect(()=>{
     alive.current=true
     const route=()=>{
-      setPage(current());setFinding(false);setConfirm(false);setMobile(false);setGuide(false);setToast('');setError('')
+      selectContact(undefined);setPage(current());setFinding(false);setConfirm(false);setMobile(false);setGuide(false);setToast('');setError('')
       window.scrollTo(0,0)
     }
     window.addEventListener('hashchange',route)
@@ -335,16 +372,17 @@ function App(){
   const load=useCallback(async()=>{
     if(!session||session.team===null||session.team&&Object.hasOwn(pages,page)||page!==current()||Object.hasOwn(personal,page))return
     const token=++generation.current
-    if(page==='assistant'&&!session.team&&!canChat(session.actor)){
+    if(page==='home'&&(session.team||!canChat(session.actor))){location.replace('#/today');return}
+    if(isChat(page)&&!session.team&&!canChat(session.actor)){
       setPacket({name:page,owner:sessionKey(session),sessionRev:session.rev,rev:0,data:null})
       setError('')
       return
     }
     try{
-      const path=page==='assistant'?'chat':page==='sales'?'sales':'flows/'+page
+      const path=isChat(page)?'chat':page==='sales'?'sales':'flows/'+page
       const d=await api(path,undefined,session.rev)
       if(token!==generation.current||!alive.current||page!==current())return
-      setPacket({name:page,owner:sessionKey(session),sessionRev:session.rev,rev:d.rev,data:page==='assistant'?readChat(d):page==='sales'?d:d.data})
+      setPacket({name:page,owner:sessionKey(session),sessionRev:session.rev,rev:d.rev,data:isChat(page)?readChat(d):page==='sales'?d:d.data})
       setError('')
     }catch(err){
       if(token!==generation.current)return
@@ -367,7 +405,7 @@ function App(){
     return ()=>window.removeEventListener('keydown',shortcut)
   },[session,disconnected,finding,find,closeFind])
   useLayoutEffect(()=>{if(disconnected)setFinding(false)},[disconnected])
-  useLayoutEffect(()=>{setFinding(false);setToast('');setConfirm(false);setGuide(false);setMobile(false)},[session?.rev,session?.actor,session?.localScope,session?.team?.device])
+  useLayoutEffect(()=>{selectContact(undefined);setFinding(false);setToast('');setConfirm(false);setGuide(false);setMobile(false)},[session?.rev,session?.actor,session?.localScope,session?.team?.device])
   useEffect(()=>{
     if(!session||session.team===null)return
     if(session.team&&Object.hasOwn(pages,page)){location.hash='/today';return}
@@ -383,9 +421,9 @@ function App(){
     return ()=>{generation.current++;stream.close();clearInterval(interval);document.removeEventListener('visibilitychange',refresh)}
   },[session?.actor,session?.rev,session?.localScope,session?.team?.device,page])
   useEffect(()=>{if(toast){const id=setTimeout(()=>setToast(''),5200);return ()=>clearTimeout(id)}},[toast])
-  const chatting=page==='assistant'
+  const chatting=isChat(page)
   const real=Object.hasOwn(personal,page)
-  const {title,desk}=real?personal[page]:chatting?assistant:pages[page]
+  const {title,desk}=contact?{title:'管家对话',desk:'小组管家'}:page==='home'?{title:'管家主页',desk:'个人管家'}:page==='today'&&!session?.team&&canChat(session?.actor)?{title:'工作概览',desk:'个人管家'}:real?personal[page]:chatting?assistant:pages[page]
   const chatHref=session?.team||canChat(session?.actor)?assistant.href:undefined
   useEffect(()=>{document.title=title+' · Nexus 企业 AI 管家'+(previewBuild?' · 独立预览':'')},[title])
   const active=packet?.name===page && packet.owner===sessionKey(session)?packet:null
@@ -403,7 +441,7 @@ function App(){
     finally{mutating.current=false;busySet(false)}
   }
   const perform=useCallback(async(cmd:Record<string,unknown>,reset=false,afterSuccess?:()=>void)=>{
-    if(!session||!active||page==='assistant'||mutating.current)return
+    if(!session||!active||isChat(page)||mutating.current)return
     busySet(true);mutating.current=true
     try{
       const sales=page==='sales'
@@ -429,11 +467,19 @@ function App(){
   const jumps:Jump[]=finding?sections.flatMap(group=>group.routes)
     .filter(key=>visibleRoute(key,!!chatHref,!!session?.team))
     .map(key=>key==='peers'?{href:peerHref,title:personal.peers.title,note:personal.peers.desk,words:'小组 互联 互通 加入 邀请码 邀请队友 中继 委托 自动答复'}:
+      key==='today'&&chatHref&&!session?.team?{...pageJump(key,destinations[key].title,destinations[key].desk),href:'#/home'}:
       pageJump(key,destinations[key].title,destinations[key].desk)):[]
-  if(finding&&chatHref)jumps.push({title:'管家电脑',href:'#/assistant?computer=1',note:'打开管家的浏览器与文件区',words:'云电脑 工作区 浏览器 文件 computer'})
+  if(finding&&chatHref&&!session?.team)jumps.push(pageJump('today','工作概览','全部进度与历史'))
+  if(finding&&chatHref){
+    const hasDesktop=session?.localDesktop&&!session.team
+    if(hasDesktop)jumps.push({title:'云电脑',href:'#/home?desktop=1',note:'当前管家的专属终端、文件和浏览器',words:'管家电脑 本机电脑 Python 终端 文件 desktop'})
+    jumps.push({title:hasDesktop?'网页工作区':'管家电脑',href:'#/assistant?computer=1',note:'打开管家的浏览器与文件区',words:'工作区 浏览器 文件 computer'})
+  }
   if(finding&&!session?.team)jumps.push(...Object.entries(pages).map(([key,p])=>pageJump(key,p.title,'场景演练 · '+p.desk)))
   return <><div className={'app'+(compact?' rail-compact':'')} inert={disconnected} key={sessionKey(session)}>
-    <Sidebar team={session?.team} revision={['guest','status'].includes(actor)?undefined:session?.rev} page={page} open={mobile} close={closeMobile} find={find} compact={compact} toggle={toggle} guide={()=>setGuide(true)} chatHref={chatHref}/>
+    <Sidebar contacts={session?.peerContacts} contact={contact} closeContact={closeContact} chooseContact={chooseContact}
+      changeIdentity={()=>{closeMobile();requestAnimationFrame(()=>identity.current?.click())}}
+      team={session?.team} revision={['guest','status'].includes(actor)?undefined:session?.rev} page={page} open={mobile} close={closeMobile} find={find} compact={compact} toggle={toggle} guide={()=>setGuide(true)} chatHref={chatHref}/>
     <div className="frame" inert={mobile}>
       <header className="top">
         <div className="crumb"><button className="icon mobile" onClick={()=>setMobile(true)} id="navigation-button" aria-controls="primary-navigation" aria-expanded={mobile} aria-label="展开导航"><Menu size={21}/></button><PanelsTopLeft size={17} className="desk-icon"/><span>{desk}</span><ChevronRight size={14}/><b>{title}</b></div>
@@ -441,11 +487,17 @@ function App(){
           {session&&<button className="icon mobile small-find" onClick={find} aria-label="搜索功能与近期事项"><Search size={19}/></button>}
           <span className={'health'+(online&&session?.workers?'':' off')} title="服务状态"><i/>{!online?'连接中':session?.workers?'后台在线':'后台启动中'}</span>
           {real||chatting?<span className="demo-tag" title={previewBuild?'预览版本 '+previewBuild+' · 与原工作区的数据分开':undefined}>{session?.team?'团队服务':previewBuild?'独立预览':chatting?'管家工作区':'本机运行'}</span>:<button className="demo-tag" title="打开演示指南" onClick={()=>setGuide(true)}>本地演示</button>}
-          {session?.team?<a className="demo-tag" href="#/team">{people[actor][1]}</a>:<Identity actor={actor} change={change}/>}
+          {session?.team?<a className="demo-tag" href="#/team">{people[actor][1]}</a>:<Identity actor={actor} change={change} buttonRef={identity}/>}
         </div>
       </header>
       <VersionNotice key={session?.uiBuild} running={session?.uiBuild}/>
-      <main className={chatting?'main chat-main':'main'} key={page+'-'+session?.rev} tabIndex={-1}>
+      {contact&&session&&<main className="main chat-main pr-main" tabIndex={-1}>
+        <Suspense fallback={<Loading/>}>
+          <PeerConversation key={contact.self+'/'+contact.name} self={contact.self} name={contact.name} sessionRev={session.rev}
+            closeLabel={chatting?undefined:'返回上一页'} onClose={closeContact} onUpdate={refreshContacts}/>
+        </Suspense>
+      </main>}
+      <main hidden={!!contact} inert={!!contact} className={chatting?'main chat-main':'main'} key={page+'-'+session?.rev} tabIndex={-1}>
         {!chatting&&!real&&page!=='sales'&&<div className="page-header"><h1>{title}</h1>{active?.data&&actor==='director'&&<button className="btn" onClick={()=>setConfirm(true)} disabled={busy}><RotateCcw size={15}/>重置场景</button>}</div>}
         <Suspense fallback={<Loading/>}>{error?<div role="alert" className="panel no-access"><h2>暂时无法读取</h2><p>{error}</p><button className="btn primary" onClick={()=>{void sync();void load()}}>重新连接</button></div>:
           real?(!session?<Loading/>:<Suspense fallback={<Loading/>}>
@@ -458,7 +510,7 @@ function App(){
              page==='handoff'?<Handoff actor={actor} sessionRev={session.rev} onDraft={onDraft}/>:
              page==='live'?<Live sessionRev={session.rev} actor={actor}/>:<LiveDesk sessionRev={session.rev} actor={actor}/>}
           </Suspense>):!active?<Loading/>:active.data===null?<Hidden change={change}/>:
-            chatting?<Chat team={!!session?.team} data={active.data as ChatView} actor={actor} sessionRev={active.sessionRev} reload={load}/>:
+            chatting?<Chat home={page==='home'} localDesktop={session?.localDesktop} team={!!session?.team} data={active.data as ChatView} actor={actor} sessionRev={active.sessionRev} reload={load}/>:
             <Screen key={resets[page]??0} data={active.data} actor={actor} busy={busy} ask={ask} chatHref={chatHref} send={(cmd,done)=>perform(cmd,false,done)} switchActor={change}/>}</Suspense>
         {!real&&!chatting&&<footer className="bottom"><ShieldCheck size={14}/>合成业务数据，未连接真实企业系统<span>·</span>所有操作只在本机演示</footer>}
       </main>

@@ -1,13 +1,15 @@
 // Test-only process. Do not attach to an existing workbench or default data.
-import {access,mkdir,mkdtempDisposable} from 'node:fs/promises'
+import {access,mkdir,mkdtempDisposable,readFile,writeFile} from 'node:fs/promises'
 import {createServer} from 'node:net'
+import {resolve} from 'node:path'
+import {randomBytes} from 'node:crypto'
 import {once} from 'node:events'
 import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
 import assert from 'node:assert/strict'
 
-export async function withTestWorkbench(check){
+export async function withTestWorkbench(check,{codex=false,desktopFixture=false}={}){
   const out='.local/research-check'
   await mkdir(out,{recursive:true})
   const build=process.env.NEXUS_UI_DIR ?? 'dist'
@@ -23,8 +25,25 @@ export async function withTestWorkbench(check){
   await new Promise(resolve=>reserve.close(resolve))
   assert.notEqual(port,4321)
   const root='http://127.0.0.1:'+port
-  const service=spawn(process.execPath,['server/main.ts'],{stdio:['ignore','inherit','inherit'],env:{
-    ...process.env,NEXUS_PORT:String(port),NEXUS_UI_DIR:build,NEXUS_DISABLE_LOCAL_MODEL:'1',NEXUS_DATA_DIR:dir,NEXUS_LIVE_MODEL:'0'
+  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('NEXUS_')))
+  if(codex){
+    const stub=resolve(dir,'fixture.cjs')
+    const fixture=new URL('./fixtures/desktop-pages.mjs',import.meta.url)
+    await writeFile(stub,desktopFixture?`#!${process.execPath}\nimport(${JSON.stringify(fixture.href)})\n`:`#!${process.execPath}
+if(process.argv[2]==='login')process.exit(0)
+const prompt=require('node:fs').readFileSync(0,'utf8')
+if(prompt.includes('给我一句问候，说明你的云电脑能做什么')&&!prompt.includes('JSON Schema')&&
+  (!prompt.includes('你有自己的云电脑')||prompt.includes('价格.csv')||prompt.includes('echo started')))process.exit(3)
+const desk=prompt.includes('用 Python 计算价格.csv 的合计，生成汇总.txt')&&prompt.includes('单次操作')&&prompt.includes('JSON Schema')
+if(!desk&&!prompt.includes('给我一句问候')||!process.argv.includes('read-only'))process.exit(2)
+console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:desk?JSON.stringify({"action":"run","summary":"计算价格合计，保存到汇总.txt。","value":"python3 - <<'PY'\\nfrom pathlib import Path\\nn=sum(map(int,Path('价格.csv').read_text().splitlines()))\\nwith open('汇总.txt','x') as f: f.write(str(n))\\nprint('合计',n)\\nPY"}):prompt.includes('JSON Schema')?JSON.stringify({action:'none',target:''}):'祝你今天工作顺利。'}}))
+console.log(JSON.stringify({type:'turn.completed'}))
+`,{mode:0o700,flag:'wx'})
+    Object.assign(env,{NEXUS_CODEX_CHAT:'1',NEXUS_CODEX_BIN:stub})
+  }
+  const preload=desktopFixture?['--import','./test/fixtures/desktop-pages.mjs']:[]
+  const service=spawn(process.execPath,[...preload,'server/main.ts'],{stdio:['ignore','inherit','inherit'],env:{
+    ...env,NEXUS_PORT:String(port),NEXUS_UI_DIR:build,NEXUS_DISABLE_LOCAL_MODEL:'1',NEXUS_DATA_DIR:dir,NEXUS_LIVE_MODEL:'0'
   }})
   const closed=once(service,'exit')
   let browser
@@ -66,7 +85,16 @@ export async function withTestWorkbench(check){
       await node.screenshot({path:out+'/'+name+'.png',animations:'disabled'})
       assert.ok(await node.evaluate(n=>n.scrollWidth<=n.clientWidth+1))
     }
-    await check({root,out,browser,ctx,p,api,btn,settled,clip,session})
+    const pairHome=async()=>{
+      assert(codex)
+      const {pid,instance}=JSON.parse(await readFile(resolve(dir,'service.json'),'utf8'))
+      assert.equal(pid,service.pid)
+      const id=randomBytes(24).toString('hex')
+      await writeFile(resolve(dir,'.codex-pair-'+instance+'-'+id),'',{mode:0o600,flag:'wx'})
+      await p.goto(root+'/codex-pair/'+id+'?to=home')
+      await p.waitForURL(root+'/#/home')
+    }
+    await check({root,out,browser,ctx,p,api,btn,settled,clip,session,pairHome})
     assert.deepEqual(errors,[])
   }finally{
     await browser?.close()

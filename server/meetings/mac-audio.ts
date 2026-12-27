@@ -10,20 +10,21 @@ import {fail} from '../store.ts'
 import {sensitive} from '../chat/content.ts'
 import {speechStatus, transcribeSpeech} from './speech.ts'
 import {verifyMacBuild, macHelper} from '../../scripts/meeting-mac.mjs'
-import {MacFrames,parseTargets,type MeetingTarget} from './mac-audio-stream.ts'
+import {canReadSpeaker,MacFrames,parseTargets,type MeetingTarget} from './mac-audio-stream.ts'
+import {TencentSpeakers} from './tencent-speaker.ts'
 
 const endpoint='/v1/chat/meeting-mac-audio'
 const base={id:z.uuid(),lease:z.uuid()}
 const command=z.union([
   z.strictObject({id:base.id,op:z.literal('list')}),
-  z.strictObject({...base,op:z.literal('start'),choice:z.uuid(),consent:z.literal(true)}),
+  z.strictObject({...base,op:z.literal('start'),choice:z.uuid(),consent:z.literal(true),speakerHints:z.boolean().optional()}),
   z.strictObject({...base,op:z.enum(['cancel','finish','pulse'])})
 ])
 type Current=(req:FastifyRequest,id:string)=>Promise<RoomView>
 type Write=(req:FastifyRequest,id:string,eventId:string,line:TranscriptLine)=>Promise<void>
 type Driver={
   list:()=>Promise<MeetingTarget[]>
-  start:(target:MeetingTarget)=>ChildProcessWithoutNullStreams
+  start:(target:MeetingTarget,speakerHints:boolean)=>ChildProcessWithoutNullStreams
   transcribe:typeof transcribeSpeech
   tickMs:number
   leaseMs:number
@@ -40,7 +41,8 @@ const native:Driver={
       return parseTargets(out.stdout)
     }catch{fail(424,'请在本机项目目录运行 node scripts/meeting-mac.mjs install，然后重新查看应用。')}
   },
-  start:target=>spawn(macHelper,['--listen',target.bundle,String(target.pid),String(target.launch)],{stdio:'pipe',env:{}}),
+  start:(target,hints)=>spawn(macHelper,['--listen',target.bundle,String(target.pid),String(target.launch),
+    ...hints?['--tencent-speakers']:[]],{stdio:'pipe',env:{}}),
   transcribe:transcribeSpeech, tickMs:2000, leaseMs:15000
 }
 const messages:Record<string,string>={
@@ -100,7 +102,7 @@ export function registerMacAudio(app:FastifyInstance,current:Current,write:Write
       const apps=targets.map(target=>{
         const choice=randomUUID()
         options.set(choice,{target,until:Date.now()+60000})
-        return {choice,name:target.name,pid:target.pid}
+        return {choice,name:target.name,pid:target.pid,...canReadSpeaker(target)?{speakerHints:true}:{}}
       })
       choices.set(cmd.id,options)
       return {apps}
@@ -117,12 +119,13 @@ export function registerMacAudio(app:FastifyInstance,current:Current,write:Write
     const chosen=choices.get(cmd.id)?.get(cmd.choice)
     choices.delete(cmd.id)
     if(!chosen||Date.now()>=chosen.until)fail(409,'应用选择已失效，请重新查看。')
+    if(cmd.speakerHints&&!canReadSpeaker(chosen.target))fail(422,'仅腾讯会议支持读取当前发言人。')
     // Re-check PID, launch time and signature right before creating a tap.
     const fresh=(await driver.list()).find(t=>t.pid===chosen.target.pid&&t.bundle===chosen.target.bundle&&t.launch===chosen.target.launch)
     if(!fresh)fail(409,messages.changed)
     await validate(req,cmd.id)
     if(active||closing||reply.raw.destroyed)fail(409,'本次选择已失效。')
-    active=listen(req,reply,room,cmd.lease,fresh,driver,validate,write,session=>{
+    active=listen(req,reply,room,cmd.lease,fresh,cmd.speakerHints===true,driver,validate,write,session=>{
       if(active===session)active=undefined
     })
     return reply
@@ -130,10 +133,11 @@ export function registerMacAudio(app:FastifyInstance,current:Current,write:Write
   return Object.assign(stop,{active:(id:string)=>active?.id===id})
 }
 
-function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string,target:MeetingTarget,
+function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string,target:MeetingTarget,hints:boolean,
   driver:Driver,validate:Current,write:Write,release:(session:Session)=>void):Session {
   const id=room.id
-  const child=driver.start(target)
+  const child=driver.start(target,hints)
+  const speakers=hints?new TencentSpeakers():undefined
   const abort=new AbortController()
   let permit:'waiting'|'checking'|'granted'='waiting'
   let live=false,finishing=false,ended=false,checking=false
@@ -151,8 +155,9 @@ function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string
   const emit=(state:string,detail='')=>{
     if(!res.destroyed&&!res.writableEnded)res.write(JSON.stringify({state,count,detail})+'\n')
   }
-  const frames=new MacFrames((pcm,offset)=>{
+  const frames=new MacFrames((pcm,offset,from,until)=>{
     if(ended||pending>=8){pcm.fill(0);end('busy');return}
+    const speaker=speakers?.match(from,until)
     pending++
     queue=queue.then(async()=>{
       if(ended)return
@@ -165,7 +170,7 @@ function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string
         await validate(req,id)
         if(ended)return
         const at=Math.max(0,Math.min(14400000,started-Date.parse(room.started)+offset))
-        await write(req,id,randomUUID(),{source:'mac',at,text})
+        await write(req,id,randomUUID(),{source:'mac',at,text,...speaker?{speaker}:{}})
       }catch(error){
         const status=(error as {statusCode?:number}|null)?.statusCode
         end(status&&[401,403,404,409,410].includes(status)?'expired':'failed')
@@ -182,6 +187,7 @@ function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string
     ended=true
     abort.abort()
     frames.cancel()
+    speakers?.clear()
     clearInterval(timer)
     clearTimeout(tailTimer)
     kill()
@@ -248,6 +254,10 @@ function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string
       }else if(code==='listening'||code==='approved'){
         end('failed')
       }else if(Object.hasOwn(messages,code))end(code)
+      else if(live&&!ended&&speakers){
+        const detail=speakers.read(code)
+        if(detail)emit('speaker',detail)
+      }
     }
   })
   child.stdout.on('data',(pcm:Buffer)=>{

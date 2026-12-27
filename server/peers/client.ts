@@ -36,6 +36,31 @@ const ticket=z.strictObject({
 })
 const mailbox=z.strictObject({name:label,peers:z.array(label),tickets:z.array(ticket).max(200),now:time})
 type Ticket=z.infer<typeof ticket>
+type Contact={
+  name:string
+  pending:number
+  lastAt?:number
+  last?:'sent'|'received'|'answered'|'replied'|'cancelled'
+}
+
+// The relay supplies creation time only. A response changes the direction
+// label but does not invent a newer timestamp or extend the retention window.
+function contactList({name,now,peers,tickets}:z.infer<typeof mailbox>){
+  const contacts=new Map<string,Contact>()
+  for(const peer of peers)if(peer!==name)contacts.set(peer,{name:peer,pending:0})
+  for(const t of tickets){
+    const received=t.to===name
+    const contact=contacts.get(received?t.from:t.to)
+    if(!contact||t.expires<=now)continue
+    if(received&&t.status==='pending')contact.pending++
+    if(contact.lastAt!==undefined&&contact.lastAt>t.created)continue
+    contact.lastAt=t.created
+    contact.last=t.status==='cancelled'?'cancelled':t.status==='answered'?
+      (received?'replied':'answered'):(received?'received':'sent')
+  }
+  return [...contacts.values()].sort((a,b)=>
+    (b.lastAt??-1)-(a.lastAt??-1)||a.name.localeCompare(b.name))
+}
 const permission=z.strictObject({
   from:label,question,answer,after:time,until:time,expires:time,revision:time,id:z.uuid().optional(),
 })
@@ -124,13 +149,18 @@ export function peerClient(root:string,endpoint:string|undefined,
     }finally{await unlink(tmp).catch(()=>{})}
   }
   const send=(op:string,body:object,b:Binding)=>request(transport,b.origin,op,body,op==='join'?undefined:b.token,stop.signal)
+  function parseMailbox(b:Binding,value:unknown){
+    const parsed=mailbox.safeParse(value)
+    if(!parsed.success||parsed.data.name!==b.name||
+       parsed.data.tickets.some(t=>t.to!==b.name&&t.from!==b.name))return
+    return parsed.data
+  }
   async function sync(b:Binding){
     const data=await send('sync',{},b)
     confirmed(data.status)
-    const parsed=mailbox.safeParse(data.value)
-    if(!parsed.success||parsed.data.name!==b.name||
-       parsed.data.tickets.some(t=>t.to!==b.name&&t.from!==b.name))throw new Offline(unavailable)
-    return parsed.data
+    const box=parseMailbox(b,data.value)
+    if(!box)throw new Offline(unavailable)
+    return box
   }
   const runtime=workRuntime<Binding>({read,save,sync,authorized,signal:stop.signal,
     exclusive:fn=>serial(fn,true),
@@ -249,6 +279,21 @@ export function peerClient(root:string,endpoint:string|undefined,
     }
   }
   return {
+    // Sidebar polling must not run view()/operate(): those paths can reconcile
+    // work, expire permissions or clear local state on an authorization error.
+    contacts:(s:Context)=>serial(async()=>{
+      const current=()=>authorized(s.tenant,s.actor,s.rev)
+      if(!await current())fail(409,'身份已更新，请刷新后重试。')
+      const {device:b}=await owned(s)
+      if(!b?.name)return {enabled:true,contacts:[]}
+      const data=await send('sync',{},b).catch(error=>{
+        if(!(error instanceof Offline))throw error
+      })
+      if(!await current())fail(409,'身份已更新，请刷新后重试。')
+      const box=data?.status===200?parseMailbox(b,data.value):undefined
+      if(!box)return {enabled:true,name:b.name,offline:true,revoked:data?.status===401,contacts:[]}
+      return {enabled:true,name:b.name,contacts:contactList(box)}
+    }),
     invite:(s:Context,input:unknown)=>serial(async()=>{
       const cmd=peerInvite.parse(input)
       const {device:b}=await owned(s)

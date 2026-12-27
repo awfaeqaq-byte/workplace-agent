@@ -11,6 +11,7 @@ export function registerPeers(app:FastifyInstance,pool:Pool,auth:(req:FastifyReq
   const endpoint=process.env.NEXUS_PEER_ORIGIN
   if(!codexEnabled()){
     app.get(path,async()=>({enabled:false}))
+    app.get(path+'/contacts',async()=>({enabled:false,contacts:[]}))
     return
   }
   const client=peerClient(localRoot,endpoint,async(tenant,actor,rev)=>{
@@ -35,6 +36,7 @@ export function registerPeers(app:FastifyInstance,pool:Pool,auth:(req:FastifyReq
     return s
   }
   app.get(path,async req=>client.invoke(await owner(req)))
+  app.get(path+'/contacts',async req=>client.contacts(await owner(req)))
   app.post(path,{bodyLimit:8192},async req=>{
     const s=await owner(req)
     const body=req.body as {op?:unknown;origin?:unknown}|null

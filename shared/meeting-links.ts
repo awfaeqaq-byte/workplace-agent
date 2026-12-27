@@ -10,7 +10,7 @@ const links:Record<string,[string,RegExp]>={
   'zoom.us':['Zoom',/^\/(?:j|my|wc|s|w|join|meetings)\b/i],
   'zoom.com':['Zoom',/^\/(?:j|my|wc|s|w|join|meetings)\b/i],
   'meet.jit.si':['Jitsi',/^\/[^/?#]+/],
-  'feishu.cn':['飞书',/^\/(?:vc\/(?:meeting|join)|share\/(?:base\/)?(?:meeting|vc)|meeting)\b/i],
+  'feishu.cn':['飞书',/^\/(?:j\/\d{9}|vc\/(?:meeting|join)|share\/(?:base\/)?(?:meeting|vc)|meeting)\b/i],
   'larksuite.com':['Lark',/^\/(?:vc\/(?:meeting|join)|share\/(?:base\/)?(?:meeting|vc)|meeting)\b/i],
   'webex.com':['Webex',/^\/(?:meet\/|join\/|(?:[\w-]+\/)?j\.php|wbx\/|webappng\/sites\/)/i],
   'dingtalk.com':['钉钉',/^\/(?:meeting|conference|action\/join_video_conference)\b/i]
@@ -65,9 +65,10 @@ export function meetingIntent(input:string):MeetingIntent|null{
   const text=input.trim(),all=findLinks(text)
   const body=text.replace(urls,'').trim()
   const prompt=body.split(/\n|[：:]/)[0]
-  if(/不要|取消|停止|别去|禁止|不想|不用|不需要|无需|别帮/.test(prompt)||all.length>1)return null
+  if(/不要|取消|停止|先别|别(?:去|帮|开会|整理|入会|参加|加入|转写)|禁止|不想|不用|不需要|无需/.test(prompt)||all.length>1)return null
   if(all.length)return {mode:'listen',...all[0]}
   if(/(?:什么|怎么|如何|能不能|可以吗|哪些|哪种|介绍|推荐|搜|查一下|对比|为什么|模板|开源项目)/.test(prompt))return null
+  if(/(?:参加|加入|进入|接入|听|代我开|打开|跟随).{0,12}飞书会议|^飞书会议$/.test(prompt))return {mode:'listen',platform:'飞书'}
   if(/(?:录音|音频).{0,10}(?:转写|转成|整理|纪要|总结)|(?:整理|导入|总结|转写|上传|提取).{0,12}(?:录音|音频)/.test(prompt)){
     if(/[：:\n]\s*\S/.test(body))return {mode:'minutes'}
     return {mode:'listen',preferred:'file'}

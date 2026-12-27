@@ -4,6 +4,7 @@ import type {LiveJob} from '../../shared/live.ts'
 import {ownLocalJob} from '../../shared/meeting-guests.ts'
 import {sameMeetingObject} from '../../shared/meeting-desk.ts'
 import type {Sharing} from './guests.ts'
+import type {FeishuLine} from './feishu.ts'
 import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
 import {markAutomaticMeeting,untouchedReminder} from './followup.ts'
 import {roomLimits,statements,wall,type RoomInvite,type RoomView,type RoomNote,type Statement} from '../../shared/meeting-room.ts'
@@ -13,6 +14,7 @@ export type Room={
   view:RoomView;events:Map<string,string>;holds:Set<string>;jobs:RecordRef[]
   permit?:{value:string;expires:number}
   transcript?:TranscriptLine[]
+  feishuRows?:Map<string,{index:number;end?:number}>
   deliveryId?:string
   sharing?:Sharing
 }
@@ -183,6 +185,7 @@ export function duplicate(r:Room,eventId:string,text:unknown){
   return !!prior
 }
 export async function closeRoom(c:Client,r:Room,now:number,revoke:boolean){
+  delete r.feishuRows
   delete r.permit
   delete r.transcript
   delete r.sharing
@@ -213,5 +216,28 @@ export function recordSpeech(r:Room,eventId:string,line:TranscriptLine){
   r.events.set(eventId,hash(content))
   v.characters+=line.text.length
   v.batches++
+  return true
+}
+
+// Feishu may revise a sentence several times, even after another speaker starts.
+// A human correction always wins. Machine updates never execute room actions.
+export function recordFeishu(r:Room,{key,line,end}:FeishuLine){
+  if(!r.transcript||!r.view.minutes||r.view.state!=='listening'||line.source!=='feishu')fail(409)
+  const rows=r.feishuRows??=new Map()
+  const found=rows.get(key)
+  if(!found){
+    recordSpeech(r,randomUUID(),line)
+    rows.set(key,{index:r.transcript.length-1,end})
+    return true
+  }
+  const old=r.transcript[found.index]
+  if(!old||old.source!=='feishu'||end!==undefined&&found.end!==undefined&&end<found.end)return false
+  if(old.text===line.text&&old.speaker===line.speaker&&(!end||end===found.end))return false
+  const size=r.view.characters-old.text.length+line.text.length
+  if(size>roomLimits.characters)fail(422,'已达本场处理上限。')
+  r.transcript[found.index]={...line,at:old.at}
+  found.end=end??found.end
+  r.view.characters=size
+  r.view.edits=(r.view.edits??0)+1
   return true
 }

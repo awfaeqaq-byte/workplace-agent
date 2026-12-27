@@ -1,5 +1,5 @@
 import {execFile} from 'node:child_process'
-import {mkdtemp,rm} from 'node:fs/promises'
+import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
 import {isAbsolute,join} from 'node:path'
 import {tmpdir} from 'node:os'
@@ -40,7 +40,7 @@ function update(state:Engine['state'],detail:string){status={...status,state,det
 
 // Only the official CLI uses its own login. Avoid inheriting database secrets,
 // API keys, app hooks, MCP servers or a user's working directory.
-async function run(args:string[],input:string,signal:AbortSignal){
+async function run(args:string[],input:string,signal:AbortSignal,schema?:Record<string,unknown>){
   const bin=process.env.NEXUS_CODEX_BIN||(existsSync(desktop)?desktop:'codex')
   if(process.env.NEXUS_CODEX_BIN&&!isAbsolute(bin))throw Error(missing)
   const env:NodeJS.ProcessEnv={PATH:'/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin',TERM:'dumb'}
@@ -49,6 +49,13 @@ async function run(args:string[],input:string,signal:AbortSignal){
   }
   const cwd=await mkdtemp(join(tmpdir(),'nexus-codex-'))
   try{
+    if(schema){
+      // Only server-generated schemas go on disk. Never put a prompt, live
+      // page, login or browser session identifier in argv or user config.
+      const path=join(cwd,'response.json')
+      await writeFile(path,JSON.stringify(schema),{mode:0o600,flag:'wx',signal})
+      args=[...args.slice(0,-1),'--output-schema',path,'-']
+    }
     signal.throwIfAborted()
     if(args[0]==='exec'&&staleLogin())throw Error(missing)
     return await new Promise<string>((resolve,reject)=>{
@@ -98,7 +105,9 @@ function answer(stdout:string){
   return text
 }
 
-export async function codexGenerate(messages:Message[],options:Generation):Promise<string>{
+// Only opt in for the strict subset supported by the CLI. Other planners
+// use broader JSON schemas as instructions and validate them locally.
+export async function codexGenerate(messages:Message[],options:Generation&{strictOutput?:boolean}):Promise<string>{
   if(!codexEnabled())throw Error(missing)
   const {signal,jsonSchema,onToken}=options
   signal.throwIfAborted()
@@ -121,7 +130,8 @@ export async function codexGenerate(messages:Message[],options:Generation):Promi
       '--effort','low','-m',codexModel,'--json','--color','never',
       '-c','model_provider="openai_http"',
       '-c','model_providers.openai_http={name="OpenAI HTTP",wire_api="responses",requires_openai_auth=true,supports_websockets=false,supports_standalone_web_search=false}',
-      ...disabled.flatMap(name=>['--disable',name]),'-'],input,AbortSignal.any([signal,timeout]))
+      ...disabled.flatMap(name=>['--disable',name]),'-'],input,AbortSignal.any([signal,timeout]),
+      options.strictOutput?jsonSchema:undefined)
     signal.throwIfAborted()
     const text=answer(result)
     if(jsonSchema){

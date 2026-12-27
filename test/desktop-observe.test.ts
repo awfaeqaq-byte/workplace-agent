@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict'
+import dns from 'node:dns/promises'
+import {mkdtemp,rm} from 'node:fs/promises'
+import {syncBuiltinESMExports} from 'node:module'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import test,{type TestContext} from 'node:test'
+import {setTimeout as wait} from 'node:timers/promises'
+import {chromium,type BrowserContext} from 'playwright'
+import {LocalDesktopBrowser} from '../server/desktop/browser.ts'
+
+const local={timeout:35000,skip:!['linux','darwin'].includes(process.platform)}
+const site='https://screen.example.org'
+const name='弹跳火柴人'
+const hidden=(state:'blocked'|'stale')=>({state,host:'',title:'',text:'',links:[]})
+async function setup(t:TestContext,html:string){
+  const profile=await mkdtemp(join(tmpdir(),'nexus-observe-'))
+  const browser=new LocalDesktopBrowser(profile,true)
+  const launch=chromium.launchPersistentContext.bind(chromium)
+  const lookup=t.mock.method(dns,'lookup',async()=>[{address:'127.0.0.1',family:4}])
+  syncBuiltinESMExports()
+  let context!:BrowserContext
+  const hits:string[]=[]
+  t.after(async()=>{
+    await browser.close()
+    lookup.mock.restore()
+    syncBuiltinESMExports()
+    await rm(profile,{recursive:true,force:true})
+  })
+  t.mock.method(chromium,'launchPersistentContext',async(...args:Parameters<typeof launch>)=>{
+    context=await launch(...args)
+    await context.route('**/*',route=>{
+      const url=new URL(route.request().url())
+      hits.push(url.href)
+      if(url.pathname==='/leave')return route.fulfill({status:302,headers:{location:'https://other.example.org/unrelated'}})
+      const body=url.pathname==='/'?html:url.pathname==='/credentials'?'<input type=password>私人内容':
+        '<title>作品详情</title><p>抵达详情</p><a href="/next">相关作品</a>'
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html>'+body})
+    })
+    return context
+  })
+  await browser.open(site)
+  async function current(){
+    for(let n=0;n<25;n++){
+      const frame=await browser.frame()
+      if(frame)return frame.view
+      await wait(40)
+    }
+    throw Error('无可用画面')
+  }
+  return {browser,page:context.pages()[0],context,hits,current,view:await current()}
+}
+
+test('云电脑观察 · Orca 引用绑定部分可见的图片链接，保留同页，跳过 onclick 和新窗口',local,async t=>{
+  const {browser,page,context,hits,view,current}=await setup(t,`
+    <title>游戏首页</title><p>正在浏览</p>
+    <a target="_blank" href="http://screen.example.org/detail"
+       onclick="window.open('/trap');return false" style="position:absolute;top:687px;left:122px;width:95px;height:91px">
+      <img width="95" height="73" alt="弹跳火柴人" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E">弹跳火柴人
+    </a>`)
+  const seen=await browser.observe(view)
+  assert.equal(seen.state,'seen')
+  assert.equal(seen.title,'游戏首页')
+  assert.match(seen.text,/正在浏览/)
+  assert.deepEqual(seen.links.map(link=>link.label),[name])
+  assert.match(seen.links[0].ref,/^@e\d+$/)
+  assert.ok(!JSON.stringify(seen).includes('/detail'))
+  const opened=await browser.follow(view,seen.links[0].ref)
+  assert.equal(opened.state,'opened')
+  assert.equal(opened.target,name)
+  assert.equal(opened.title,'作品详情')
+  assert.match(opened.text,/抵达详情/)
+  assert.equal(context.pages().length,1)
+  assert.equal(page.url(),site+'/detail')
+  assert.deepEqual(hits,[site+'/',site+'/detail'])
+  assert.notEqual(await current(),view)
+  assert.deepEqual(await browser.follow(view,seen.links[0].ref),hidden('stale'))
+})
+
+test('云电脑观察 · 先在全部可见链接中精确匹配，再限制摘要条数',local,async t=>{
+  const many=Array.from({length:110},(_,n)=>'<a href="/items/'+n+'">第'+n+'项</a> ').join('')
+  const {browser,page,view}=await setup(t,many+'<a href="/detail">'+name+'</a>')
+  const seen=await browser.observe(view)
+  assert.equal(seen.links.length,80)
+  assert.ok(!seen.links.some(link=>link.label===name))
+  assert.equal((await browser.observe(view,'火柴人')).state,'missing')
+  assert.equal((await browser.observe(view,' '+name+' ')).state,'opened')
+  assert.equal(page.url(),site+'/detail')
+})
+
+test('云电脑观察 · 同名链接、遮挡、屏外、敏感操作、按钮和外域都不触发导航',local,async t=>{
+  const {browser,page,view,hits}=await setup(t,`
+    <a href="/one">同名</a><a href="/two">同名</a>
+    <a hidden href="/hidden">隐藏</a>
+    <a style="position:absolute;top:999px" href="/low">屏外</a>
+    <div style="position:relative"><a href="/behind">背后</a><div style="position:absolute;inset:0;background:white">遮挡</div></div>
+    <form><button>动作</button><a href="/submit">提交</a></form>
+    <a href="javascript:alert(1)">程序</a><a href="/file" download>附件</a>
+    <a href="/login">账号</a><a href="/pay">支付</a><a href="/key?token=abc">凭据</a>
+    <a href="https://other.example.org/hello">其他</a><a href="http://127.0.0.1">内网</a>
+    <p>https://screen.example.org/p?ref=private</p><input value="机密值"><textarea>勿读</textarea>`)
+  const seen=await browser.observe(view,'同名')
+  assert.equal(seen.state,'ambiguous')
+  assert.deepEqual(seen.links.map(link=>link.label),['同名','同名'])
+  assert.doesNotMatch(JSON.stringify(seen),/机密值|勿读|https?:|private|屏外|背后|隐藏/)
+  assert.equal((await browser.follow(view,seen.links[0].ref)).state,'ambiguous')
+  assert.equal((await browser.observe(view,'屏外')).state,'missing')
+  assert.equal(page.url(),site+'/')
+  assert.deepEqual(hits,[site+'/'])
+})
+
+test('云电脑观察 · 已替换的链接、变化的 href、错误标签页和同址刷新不会复用上一条引用',local,async t=>{
+  const {browser,view,page,hits}=await setup(t,'<a href="/detail">详情</a>')
+  const seen=await browser.observe(view)
+  await page.locator('a').evaluate(el=>el.setAttribute('href','/other'))
+  assert.deepEqual(await browser.follow(view,seen.links[0].ref),hidden('stale'))
+  const changed=await browser.observe(view)
+  await page.locator('a').evaluate(el=>el.replaceWith(el.cloneNode(true)))
+  assert.deepEqual(await browser.follow(view,changed.links[0].ref),hidden('stale'))
+  assert.deepEqual(await browser.follow(view,'@e0'),hidden('stale'))
+  assert.deepEqual(await browser.observe(view+'x','详情'),hidden('stale'))
+  assert.deepEqual(await browser.observe(view,'详情',AbortSignal.abort()),hidden('stale'))
+  await page.reload()
+  assert.deepEqual(await browser.observe(view,'详情'),hidden('stale'))
+  assert.deepEqual(hits,[site+'/',site+'/'])
+  await browser.open(site+'/another')
+  assert.deepEqual(await browser.observe(view),hidden('stale'))
+})
+
+test('云电脑观察 · 登录、密码、验证码或认证浮层拒绝读取，输出不含页面信息',local,async t=>{
+  const {browser,page,view,current}=await setup(t,'<a href="/credentials">详情</a>')
+  for(const html of ['<input type=password>','<p>验证码 492055</p>','<input autocomplete="one-time-code">',
+    '<div role="dialog">扫码登录</div>','<h1>请先登录</h1>','<title>Bearer abcdefghijklmnopqrstuvwxyz</title>']){
+    await page.setContent('<p>私人内容</p>'+html)
+    assert.deepEqual(await browser.observe(view),hidden('blocked'),html)
+  }
+  await page.goto(site+'/login')
+  assert.deepEqual(await browser.observe(await current()),hidden('blocked'))
+  await page.goto(site+'/')
+  assert.deepEqual(await browser.observe(await current(),'详情'),hidden('blocked'))
+})
+
+test('云电脑观察 · 站内链接跳转到其他来源时中断并拒绝披露',local,async t=>{
+  const {browser,view,hits}=await setup(t,'<a href="/leave">详情</a>')
+  assert.deepEqual(await browser.observe(view,'详情'),hidden('blocked'))
+  assert.ok(!hits.some(url=>url.includes('unrelated')))
+})
+
+test('云电脑观察 · 下发动作前同名链接被调换时拒绝旧引用，临时 CDP 会话均关闭',local,async t=>{
+  const {browser,context,page,hits,view}=await setup(t,'<a href="/one">详情</a><a href="/two">更多</a>')
+  const seen=await browser.observe(view)
+  const open=context.newCDPSession.bind(context)
+  let created=0,detached=0
+  const spy=t.mock.method(context,'newCDPSession',async(...args:Parameters<typeof open>)=>{
+    const session=await open(...args)
+    const detach=session.detach.bind(session)
+    t.mock.method(session,'detach',async()=>{detached++;await detach()})
+    if(++created===2){
+      // Between observing and navigating, replace the element without changing
+      // its index, accessible name, URL, or the number of anchors.
+      await page.locator('a').first().evaluate(el=>el.replaceWith(el.cloneNode(true)))
+    }
+    return session
+  })
+  assert.deepEqual(await browser.follow(view,seen.links[0].ref),hidden('stale'))
+  assert.equal(created,2)
+  assert.equal(detached,created)
+  assert.deepEqual(hits,[site+'/'])
+  spy.mock.restore()
+  t.mock.method(context,'newCDPSession',async(...args:Parameters<typeof open>)=>{
+    const session=await open(...args)
+    const detach=session.detach.bind(session)
+    t.mock.method(session,'detach',async()=>{detached++;await detach()})
+    t.mock.method(session,'send',async()=>{throw Error('CDP failure with private content')})
+    return session
+  })
+  assert.deepEqual(await browser.observe(view),hidden('blocked'))
+  assert.equal(detached,created+1)
+})

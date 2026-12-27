@@ -71,6 +71,16 @@ try{
   const health=await serviceHealth(port)
   assert.equal(health.workers,2)
   const index=await readFile(join(root,ui,'index.html'),'utf8')
+  async function samePreviewEntry(){
+    const [base,cloud]=await Promise.all(['/', '/cloud/index.html'].map(path=>fetch(home+path)))
+    assert.equal(base.status,200)
+    assert.equal(cloud.status,200,'旧云电脑链接也应指向当前预览')
+    const html=await base.text()
+    assert.match(html,/src="\/assets\/index-[\w-]+\.js"/)
+    assert.equal(await cloud.text(),html,'两个入口必须始终使用相同的页面和静态资源')
+    return html
+  }
+  assert.equal(await samePreviewEntry(),index)
   const status=run(['--status'])
   assert.equal((await status.exited)[0],0)
   assert.match(status.log,/独立预览.*后台 2\/2.*版本 [a-f0-9]{10}/)
@@ -175,11 +185,21 @@ try{
   assert.notEqual(one.uiBuild,two.uiBuild)
   assert.notEqual(one.localScope,two.localScope)
   assert.equal(await notice(p).count()+await notice(newer).count(),0)
+  // The current UI paired with an older service can't be fixed by reloading.
+  const updated=await ctx.newPage()
+  await updated.route(peerHome+'/v1/session',async route=>{
+    const response=await route.fetch()
+    await route.fulfill({response,json:{...await response.json(),uiBuild:one.uiBuild}})
+  })
+  await updated.goto(peerHome+'/cloud/index.html#/home')
+  await notice(updated).getByText(/无需重复刷新/).waitFor({timeout:10000})
+  await updated.close()
   main.child.kill('SIGTERM')
   await main.exited
   const restarted=run([])
   await until(restarted,()=>restarted.log.includes('后台 2/2'))
   assert.notEqual((await serviceHealth(port)).instance,health.instance)
+  assert.notEqual(await samePreviewEntry(),index)
   assert.equal((await session(home)).uiBuild,two.uiBuild)
   await p.bringToFront()
   await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))

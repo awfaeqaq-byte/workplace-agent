@@ -11,17 +11,18 @@ import {correspondents} from '../shared/handoff.ts'
 import {parseSubtitles} from '../shared/meeting-subtitles.ts'
 import MeetingSubtitlePreview,{previewData,type SubtitleDraft} from './MeetingSubtitlePreview.tsx'
 import {preparePrivateDuty} from './meeting-followup.ts'
-import {meetingEntry} from './meeting-intent.ts'
+import {chatMeeting,meetingEntry} from './meeting-intent.ts'
 import {useOpeningDraft} from './use-opening-draft.ts'
 import {containsPrivateGoal} from './workbench-intent.ts'
-import {MeetingLeave,useMeetingActivity,useMeetingExit} from './meeting-leave.tsx'
+import {MeetingLeave,useMeetingActivity,useMeetingExit,type MeetingLeaveRef} from './meeting-leave.tsx'
 import {MeetingMinutes,MinutesArchive,useMinuteOptions} from './MeetingMinutes.tsx'
 import {meetingClaim,meetingOutcome,type MinuteItem,type MinuteRecord} from '../shared/meeting-minutes.ts'
 import {workspaceOwner,workspaceFetch} from './workspace-intent.ts'
 import './meeting-desk.css'
 import './meeting-media.css'
 
-type Props={actor:Actor;sessionRev:number;onDraft:(goal:string,notes:string,reviewAt?:string)=>void}
+type Inline={entry:NonNullable<ReturnType<typeof chatMeeting>>;refresh:number;onUpdate:()=>void;leaveRef?:MeetingLeaveRef}
+type Props={actor:Actor;sessionRev:number;onDraft:(goal:string,notes:string,reviewAt?:string)=>void;inline?:Inline}
 type Session={key:string;id:string;day:string;text:string;selected:string[];dismissed:string[];drafts:Record<string,MeetingItem>;unconfirmed:string[];fromRoom:boolean;audio:boolean
   manual:MeetingItem[];editor:object;autoCount:number}
 // A fresh cookie/device can have the very same actor and revision. Key both the
@@ -72,7 +73,7 @@ function Evidence({item,locate}:{item:MeetingItem;locate?:(line:number)=>void}){
     </blockquote>)}
   </div>
 }
-function Editor({item,meeting,close,proceed,sessionRev}:{item:MeetingItem;meeting:Session;close:()=>void;sessionRev:number
+function Editor({item,meeting,close,proceed,sessionRev,inline}:{item:MeetingItem;meeting:Session;close:()=>void;sessionRev:number;inline?:boolean
   proceed:(v:MeetingItem,draft:ReturnType<typeof meetingDraft>)=>void}){
   // A question or proposed change does not establish an owner or an agreed
   // deadline. Only transfer information the reviewer actually confirmed.
@@ -120,29 +121,51 @@ function Editor({item,meeting,close,proceed,sessionRev}:{item:MeetingItem;meetin
         我有权将本条原话、更正和核对建议用于本岗位的私人核查和凭证记录，不通知他人。</label>
       {issue&&<p className="meet-warning" role="alert">{issue}</p>}
       <div className="meet-line">
-        <small>下一页请保留原话和固定间隔，在 30 分钟内点「开始调查」。登记凭证并办结后暂停复查。</small>
-        <button className="btn primary" disabled={!allowed||!valid} onClick={()=>void submit()}>{pending?'正在核对…':'继续到职责草稿'}<ArrowRight size={15}/></button>
+        <small>{inline?'核对后在这里确认跟进计划，草稿 30 分钟内有效。':'下一页请保留原话和固定间隔，在 30 分钟内点「开始调查」。'}登记凭证并办结后暂停复查。</small>
+        <button className="btn primary" disabled={!allowed||!valid} onClick={()=>void submit()}>{pending?'正在核对…':inline?'预览跟进计划':'继续到职责草稿'}<ArrowRight size={15}/></button>
       </div>
     </fieldset>
   </Overlay>
 }
 
 export function MeetingDesk(props:Props){
+  // An embedded editor has its own explicit request. Never consume a
+  // one-shot handoff intended for the standalone desk in this conversation.
+  return props.inline?<SessionDesk {...props} entry={props.inline.entry}/>:<StandaloneDesk {...props}/>
+}
+function StandaloneDesk(props:Props){
+  const entry=useOpeningDraft(meetingEntry)
+  return <SessionDesk {...props} entry={entry}/>
+}
+type WithEntry=Props&{entry?:ReturnType<typeof meetingEntry.take>}
+function SessionDesk(props:WithEntry){
   const owner=workspaceOwner()
   let memory=sessions.get(owner)
   if(!memory){memory={id:crypto.randomUUID()};sessions.set(owner,memory)}
-  return <MeetingLeave key={memory.id+'-'+props.actor+'-'+props.sessionRev} owner={owner}>
+  return <MeetingLeave key={memory.id+'-'+props.actor+'-'+props.sessionRev} owner={owner} inline={!!props.inline} leaveRef={props.inline?.leaveRef}>
     <Desk owner={owner} memory={memory} {...props}/>
   </MeetingLeave>
 }
-function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory:DeskMemory}){
+function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{owner:object;memory:DeskMemory}){
   const key=actor+'-'+sessionRev
   const options=useMinuteOptions(sessionRev)
-  const entry=useOpeningDraft(meetingEntry)
-  const [receipts,setReceipts]=useState<Receipt[]>(()=>memory.value?.key===key?memory.receipts??[]:[])
+  const [roomVisible,showRoom]=useState(!inline||entry?.mode==='listen')
+  const [sourceVisible,showSource]=useState(!inline||entry?.mode==='minutes'&&!entry.raw)
+  // Start a fresh room with a blank transcript. Preserve the previous desk's
+  // work as a separate receipt; never append new captions to another meeting.
+  const prior=memory.value?.key===key?memory.value:undefined
+  const separate=inline&&prior?.text.trim()&&(entry?.mode==='listen'||entry?.raw&&
+    (entry.raw!==prior.text||prior.day!==localDate()))
+  const [receipts,setReceipts]=useState<Receipt[]>(()=>{
+    const older=prior?memory.receipts??[]:[]
+    return separate&&prior?[{id:prior.id,day:prior.day,raw:prior.text,autoCount:prior.autoCount,audio:prior.audio,session:prior},...older]:older
+  })
+  // Defer older summaries until requested. Folding them again must not
+  // unmount a running summary or abort an archive save.
+  const [showReceipts,expandReceipts]=useState<boolean|undefined>(inline?undefined:true)
   const [removed,setRemoved]=useState(()=>memory.removed??new Set<string>())
   const [evidence,chooseQuote]=useState<MeetingQuote[]>()
-  const [session,setSession]=useState(()=>memory.value?.key===key?memory.value:empty(key))
+  const [session,setSession]=useState(()=>prior&&!separate?prior:empty(key))
   const privateText=useMemo(()=>containsPrivateGoal(session.text),[session.text])
   const [category,filter]=useState<Category>('all')
   const [person,choosePerson]=useState('')
@@ -212,7 +235,10 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
     if(record.raw.length<=transcriptLimit&&!importing&&!active&&!stored.current.text.trim()&&!stored.current.fromRoom){
       setJobs(undefined);save(toSession(record))
       void load()
-    }else remember([record,...receipts.filter(r=>r.id!==record.id)])
+    }else{
+      expandReceipts(true)
+      remember([record,...receipts.filter(r=>r.id!==record.id)])
+    }
     requestAnimationFrame(()=>document.getElementById('summary-'+record.id)?.scrollIntoView({block:'start'}))
   }
   function stop(){
@@ -247,6 +273,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
       if(revision.current!==ticket||workspaceOwner()!==owner)return
       const marker=stored.current.id+'/'
       setJobs(result.jobs.filter(j=>j.notes.includes('会议跟进 '+marker)||j.notes.includes('会议核查 '+marker)))
+      if(target)inline?.onUpdate()
       setNetwork('')
     }catch{
       if(revision.current===ticket){
@@ -257,6 +284,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
   }
   useEffect(()=>{
     memory.value=stored.current
+    memory.receipts=receipts
     void load()
     const hide=()=>{if(document.hidden)stop();else if(stored.current.text.trim())void load()}
     document.addEventListener('visibilitychange',hide)
@@ -268,6 +296,9 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
       stop()
     }
   },[])
+  useEffect(()=>{
+    if(inline?.refresh)void load()
+  },[inline?.refresh])
   async function importText(file:File){
     if(importing||active||subtitles||workspaceOwner()!==owner)return
     setImporting(true);setError('')
@@ -373,6 +404,11 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
     stop();setEdit(row.same?row.old:{...row.item,id:crypto.randomUUID()})
   }
   function focusSource(){
+    if(!sourceVisible){
+      showSource(true)
+      requestAnimationFrame(()=>transcript.current?.focus())
+      return
+    }
     transcript.current?.focus({preventScroll:true})
     transcript.current?.closest('section')?.scrollIntoView({block:'start'})
   }
@@ -403,6 +439,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
     leave(()=>{
       if(workspaceOwner()!==owner||stored.current.id!==session.id)return
       save({drafts:{...stored.current.drafts,[meetingAnchor(item)]:item},selected:stored.current.selected.filter(t=>t!==token(item))})
+      if(inline)setEdit(undefined)
       onDraft(draft.goal,draft.notes,draft.reviewAt)
     })
   }
@@ -450,15 +487,23 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
     save({manual:[...session.manual,item]})
     stop();setEdit(item)
   }
+  const opened=useRef(false)
   useEffect(()=>{
-    if(entry?.mode!=='minutes')return
-    if(entry.raw)receive({id:crypto.randomUUID(),day:localDate(),raw:entry.raw,autoCount:0,audio:false})
+    if(opened.current||entry?.mode!=='minutes')return
+    opened.current=true
+    if(entry.raw){
+      if(!inline||stored.current.text!==entry.raw)receive({id:crypto.randomUUID(),day:localDate(),raw:entry.raw,autoCount:0,audio:false})
+    }
     else requestAnimationFrame(focusSource)
   },[entry])
   return <div className="meet-desk">
-    <div className="page-header">
-      <div className="meet-line"><h1>会议跟进</h1><span className="tag">{people[actor][0]}</span></div>
+    <div className={inline?'hm-controls':'page-header'}>
+      {!inline&&<div className="meet-line"><h1>会议跟进</h1><span className="tag">{people[actor][0]}</span></div>}
       <div className="actions-row">
+        {!roomVisible&&<button className="text-button" onClick={()=>showRoom(true)}>听会或转写录音</button>}
+        {!sourceVisible&&<button className="text-button" onClick={focusSource}>{session.text?'编辑原文':'输入会议原文'}</button>}
+        {inline&&!!receipts.length&&<button className="text-button" aria-expanded={!!showReceipts} onClick={()=>expandReceipts(!showReceipts)}>
+          {showReceipts?'收起其他记录':'其他记录 · '+receipts.length}</button>}
         {canReview&&<button className="btn" onClick={()=>showProgress('')}><ClipboardCheck size={15}/>会后进度</button>}
         {options?.archive&&<MinutesArchive sessionRev={sessionRev} onDraft={(...args)=>leave(()=>onDraft(...args))} onRemoved={id=>{
           const deleted=new Set(memory.removed);deleted.add(id);memory.removed=deleted;setRemoved(deleted)
@@ -466,15 +511,16 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
         {(session.text||active)&&<button className="btn" onClick={()=>setReset(true)} disabled={importing}><Plus size={15}/>新建会后记录</button>}
       </div>
     </div>
-    <MeetingRoom name={people[actor][0]} sessionRev={sessionRev} onDraft={(...args)=>{if(workspaceOwner()===owner)leave(()=>onDraft(...args))}}
-      review={review} focusSource={focusSource} importing={importing} entry={entry} onMinutes={receive} stopDictation={active?stop:undefined}/>
-    {receipts.map(record=><MeetingMinutes key={record.id} record={record} options={options} sessionRev={sessionRev}
+    {roomVisible&&<MeetingRoom name={people[actor][0]} sessionRev={sessionRev} onDraft={(...args)=>{if(workspaceOwner()===owner)leave(()=>onDraft(...args))}}
+      review={review} focusSource={focusSource} importing={importing} entry={inline&&entry?.mode==='minutes'?{mode:'listen'}:entry}
+      onMinutes={receive} stopDictation={active?stop:undefined} inline={inline}/>}
+    {showReceipts!==undefined&&receipts.map(record=><MeetingMinutes key={record.id} hidden={!showReceipts} record={record} options={options} sessionRev={sessionRev}
       removed={removed} memory={record.session?.editor??record} expanded dismiss={()=>remember(receipts.filter(r=>r.id!==record.id))}
       activate={record.raw.length<=transcriptLimit&&!importing&&!active?()=>activate(record):undefined}/>)}
     {!!session.text.trim()&&<MeetingMinutes key={session.id} record={{id:session.id,day:session.day,raw:session.text,audio:session.audio,autoCount:session.autoCount}}
       sessionRev={sessionRev} options={options} removed={removed} expanded={session.fromRoom} memory={session.editor} locate={locate} review={followLine} ongoing={ongoing}/>}
     <div className="meet-grid">
-      <section className="panel meet-source">
+      <section className="panel meet-source" hidden={!sourceVisible}>
         <div className="meet-line"><h2><Quote size={17}/>会议原文</h2>
           <input type="file" hidden ref={picker} aria-label="选择字幕或会议文本" accept=".srt,.vtt,.txt,.md" onChange={e=>{
             const file=e.target.files?.[0]
@@ -516,7 +562,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
         <small>可导入 UTF-8 格式的 TXT、MD、SRT、VTT。相对日期按所选会议日期推算。</small>
         <p className="meet-privacy"><LockKeyhole size={16}/>原文仅存本标签页，刷新或更换身份会清空。浏览器听写可能联网，如需离线识别请使用上方听会入口。</p>
       </section>
-      <div className="meet-work" ref={work}>
+      <div className="meet-work" ref={work} hidden={!!inline&&!session.text.trim()&&!network}>
         <div className="meet-line meet-work-heading">
           <h2><ClipboardList size={18}/>会后核对 {!!available.length&&<span className="meet-count">{available.length} 条</span>}</h2>
           <div className="actions-row">
@@ -609,11 +655,11 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
         chooseQuote(undefined);followLine({kind:'open',text:q.text,refs:[q.line],fragmentIds:q.id?[q.id]:[]})
       }}><Quote size={15}/><span>{q.text}<small>第 {q.line} 行　{q.speaker||'发言人待确认'}</small></span><ArrowRight size={15}/></button>)}</div>
     </Overlay>}
-    {edit&&<Editor item={edit} meeting={session} sessionRev={sessionRev} close={()=>setEdit(undefined)} proceed={proceed}/>}
+    {edit&&<Editor item={edit} meeting={session} sessionRev={sessionRev} close={()=>setEdit(undefined)} proceed={proceed} inline={!!inline}/>}
     {pause&&<Confirm title="暂停原职责？" copy={'将停止后续复查，保留已有资料和历史。原职责为「'+pause.goal+'」。'} ok="确认暂停" close={()=>setPause(undefined)}
       onConfirm={()=>{setPause(undefined);void load(pause)}}/>}
     {reset&&<Confirm title="清空会后核对区？" copy="仅清空原文、勾选和草稿记录。正在接收的字幕和已创建的职责继续运行，需分别结束或暂停。" ok="清空并开始" close={()=>setReset(false)}
-      onConfirm={()=>{stop();setJobs(undefined);save(empty(key));setReset(false);setError('');setShowAll(false);choosePerson('');filter('all');void load()}}/>}
+      onConfirm={()=>{stop();setJobs(undefined);save(empty(key));showSource(true);setReset(false);setError('');setShowAll(false);choosePerson('');filter('all');void load()}}/>}
     {subtitles&&<MeetingSubtitlePreview draft={subtitles} close={()=>preview(undefined)} apply={appendSubtitles}/>}
     {progress!==undefined&&canReview&&<MeetingProgress sessionRev={sessionRev} job={progress} close={()=>showProgress(undefined)}/>}
     {voice&&<Overlay title="使用浏览器听写" close={()=>setVoice(false)}>

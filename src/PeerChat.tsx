@@ -10,7 +10,7 @@ type Ask={op:'ask';id:string;as:string;to:string;question:string}
 type Directory={name:string;origin:string;peers:string[]}
 type State=Directory&{enabled:boolean;offline?:boolean;revoked?:boolean
   tickets:{id:string;from:string;to:string;question:string;status:string}[]}
-type Props={intent:PeerIntent;owner:object;sessionRev:number;open:boolean
+type Props={onGroup?:()=>void;intent:PeerIntent;owner:object;sessionRev:number;open:boolean
   close:()=>void;normal:()=>void;sent:(name:string)=>void}
 
 const link='#/handoff?peers=1'
@@ -39,7 +39,7 @@ function receipt(data:State,cmd:Ask){
 
 // Keep drafts and an uncertain operation ID in memory only, until the source
 // message or personal workspace changes. Opening the preview is always read-only.
-export function PeerChat({intent,sessionRev,owner,open,close,normal,sent}:Props){
+export function PeerChat({onGroup,intent,sessionRev,owner,open,close,normal,sent}:Props){
   const [directory,setDirectory]=useState<Directory>()
   const [error,setError]=useState('')
   const [retry,setRetry]=useState(0)
@@ -113,7 +113,7 @@ export function PeerChat({intent,sessionRev,owner,open,close,normal,sent}:Props)
       </>:!error&&<p role="status">正在核对本机身份和小组成员…</p>}
       {error&&<div className="nx-peer-error" role="alert">{error}
         <div className="actions-row"><button type="button" onClick={()=>setRetry(n=>n+1)}><RefreshCw size={14}/>重新核对</button>
-          <a href={link}>查看小组<ArrowUpRight size={15}/></a></div>
+          {onGroup?<button type="button" onClick={onGroup}>查看小组</button>:<a href={link}>查看小组<ArrowUpRight size={15}/></a>}</div>
       </div>}
       <div className="actions-row end">
         <button type="button" className="btn" disabled={sending} onClick={normal}>改为仅对话</button>

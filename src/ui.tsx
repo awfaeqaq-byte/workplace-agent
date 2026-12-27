@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { X, Check, ChevronDown, LockKeyhole, LoaderCircle, BookOpenCheck, CircleHelp } from 'lucide-react'
 import { people, type Actor } from '../shared/flows.ts'
@@ -28,10 +28,10 @@ export function Confirm({title,copy,ok,onConfirm,close}:{title:string;copy:strin
     <div className="actions-row end"><button className="btn" onClick={close}>取消</button><button className="btn primary" onClick={onConfirm}>{ok}</button></div>
   </Overlay>
 }
-export function Identity({actor,change}:{actor:Actor;change:(actor:string)=>Promise<void>}){
+export function Identity({actor,change,buttonRef}:{actor:Actor;change:(actor:string)=>Promise<void>;buttonRef?:RefObject<HTMLButtonElement|null>}){
   const [open,setOpen]=useState(false)
   return <>
-    <button className="identity" title="切换演示身份" aria-label={'当前身份 '+people[actor][0]+'，切换身份'} onClick={()=>setOpen(true)}>
+    <button ref={buttonRef} className="identity" title="切换演示身份" aria-label={'当前身份 '+people[actor][0]+'，切换身份'} onClick={()=>setOpen(true)}>
       <b className="avatar">{actor==='director'?'演':people[actor][0][0]}</b><span>{people[actor][0]}</span><ChevronDown size={15}/>
     </button>
     {open&&<Overlay title="切换身份" sub="本地演示" close={()=>setOpen(false)}>

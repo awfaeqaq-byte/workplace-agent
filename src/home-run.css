@@ -1,0 +1,39 @@
+.home-run{
+  --dim:var(--nx-muted,#536a64);--deep:var(--green);
+  display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;
+  font-size:14px;color:var(--text);line-height:1.65;overflow-wrap:anywhere;
+  container-type:inline-size
+}
+.home-run :is(fieldset,label){display:grid;grid-template-columns:minmax(0,1fr);gap:7px;min-width:0}
+.home-run fieldset{border:0;padding:0;margin:0;gap:12px}
+.home-run :is(label,b,strong){color:var(--ink);font-weight:600}
+.home-run :is(label,.hr-line>b){font-size:13px}
+.home-run :is(textarea,select,input[type=text]){
+  display:block;min-width:0;max-width:100%;font-size:14px;font-weight:400;color:var(--ink);
+  line-height:1.55;background:var(--paper);border-color:var(--nx-line,var(--rule));caret-color:var(--green)
+}
+.home-run :is(textarea,input[type=text]){width:100%}
+.home-run textarea{resize:vertical;min-height:88px;max-height:28vh}
+.home-run textarea::placeholder{color:var(--dim)}
+.home-run select{width:max-content;max-width:min(100%,350px);text-overflow:ellipsis}
+.home-run small{display:block;color:var(--dim);font-size:13px}
+.home-run :is(.hr-line,.hr-tools,.hr-status){display:flex;align-items:center;flex-wrap:wrap;gap:8px 15px;min-width:0}
+.home-run .hr-line{justify-content:space-between}
+.home-run .hr-tools:empty{display:none}
+.home-run .hr-status{font-size:13px;font-weight:550;color:var(--green);gap:6px}
+.home-run .text-button{min-height:30px}
+.home-run [role=alert]{color:#953b17}
+.home-run pre{white-space:pre-wrap;max-height:30vh;overflow:auto;overflow-wrap:anywhere;background:var(--nx-soft,#f5f8f7);font:13px/1.6 var(--mono);padding:12px;border-radius:8px;margin:0}
+.home-run summary{display:inline-flex;align-items:center;cursor:pointer;gap:7px;color:var(--green);font-size:13px;font-weight:550}
+.home-run details>ol{padding-inline-start:22px;max-height:230px;overflow:auto}
+.home-run details>ol>li{margin-top:9px;font-size:13px}
+.home-run .st-grid-result{max-width:100%;min-width:0;max-height:285px}
+.home-run .record-columns label{font-size:12px}
+.home-run .record-columns select{width:100%;font-size:13px}
+@container (max-width:410px){
+  .home-run .hr-line>select{width:100%}
+  .home-run .hr-line>.btn.primary{width:100%}
+  .home-run :is(.btn,.text-button,summary){min-height:40px}
+  .home-run :is(textarea,input[type=text],select){font-size:16px}
+  .home-run .st-grid-result :is(th,td){min-width:0;padding:8px}
+}

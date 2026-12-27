@@ -13,7 +13,7 @@ export function PairLocal({peers=false}:{peers?:boolean}){
     setNote('')
     try{
       const response=await workspaceFetch('/v1/chat/pair-local',{method:'POST',cache:'no-store',
-        headers:{'content-type':'application/json'},body:JSON.stringify({to:peers?'peers':'assistant'}),
+        headers:{'content-type':'application/json'},body:JSON.stringify({to:peers?'peers':location.hash.startsWith('#/home')||!location.hash?'home':'assistant'}),
         signal:AbortSignal.timeout(7500)})
       if(response.status===404)setNote('当前服务不支持网页配对。请从本机 Nexus 启动入口打开工作区。')
       else if(response.status===429)setNote('请先查看默认浏览器，10 秒后可重试。')

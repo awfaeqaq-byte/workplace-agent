@@ -9,6 +9,7 @@ import {people,type Actor} from '../shared/flows.ts'
 import {equipmentLines} from '../shared/equipment-update.ts'
 import {Loading,Overlay} from './ui.tsx'
 import {acknowledge,badgeChanged,unread} from './live-badges.ts'
+import {request} from './live-request.ts'
 import {watchEntry,watchDraft,unrecognizedPeriod,type WatchDraft} from './watch-intent.ts'
 import type {CompanionOrigin} from '../shared/companion.ts'
 import {calendarLabel,calendarStamp,isCalendarSchedule} from '../shared/live-calendar.ts'
@@ -72,16 +73,6 @@ function safeUrl(raw:string){
   }catch{}
 }
 const humanError=(e:unknown)=>e instanceof TypeError?'暂时连接不上本机服务，请检查服务是否在线。':e instanceof Error?e.message:'请求未完成，请重试。'
-async function request(rev:number,signal:AbortSignal,command?:LiveCommand,checkKey?:string):Promise<LiveState>{
-  const response=await workspaceFetch('/v1/live',{
-    method:command?'POST':'GET',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(command?.op==='policyProof'?60000:18000)]),
-    headers:{'x-session-revision':String(rev),...(checkKey?{'x-live-create-key':checkKey}:{}),...(command?{'Content-Type':'application/json'}:{})},
-    body:command?JSON.stringify(command):undefined,
-  })
-  const payload=await response.json()
-  if(!response.ok)throw Object.assign(new Error(payload.message||'本次请求未完成，请刷新重试。'),{code:response.status})
-  return payload
-}
 
 const example:LiveInput={
   goal:'跟踪装配线设备，良品率低于 95% 或停机时长超过 30 分钟时提醒我。',

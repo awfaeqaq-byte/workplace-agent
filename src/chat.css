@@ -214,12 +214,12 @@
 .nx-dual .nx-center{max-width:530px}
 .nx-dual .nx-toolbar{min-height:60px;padding-block:10px}
 @media(min-width:971px) and (max-width:1279px){
-  .app:has(.nx-computer) .frame{margin-left:0}
-  .app:has(.nx-computer) .side{width:232px;transform:translateX(-100%);visibility:hidden}
-  .app:has(.nx-computer) .side.open{transform:none;visibility:visible}
-  .app:has(.nx-computer) .mobile{display:flex!important}
-  .app:has(.nx-computer) .curtain{position:fixed;inset:0;background:#102b2759;z-index:19}
-  .app:has(.nx-computer) .desk-icon{display:none}
+  .app:has(.nx-computer,.ld-shown) .frame{margin-left:0}
+  .app:has(.nx-computer,.ld-shown) .side{width:232px;transform:translateX(-100%);visibility:hidden}
+  .app:has(.nx-computer,.ld-shown) .side.open{transform:none;visibility:visible}
+  .app:has(.nx-computer,.ld-shown) .mobile{display:flex!important}
+  .app:has(.nx-computer,.ld-shown) .curtain{position:fixed;inset:0;background:#102b2759;z-index:19}
+  .app:has(.nx-computer,.ld-shown) .desk-icon{display:none}
 }
 @media(max-width:1020px){
   .nx-dual>.nx-chat{display:none}

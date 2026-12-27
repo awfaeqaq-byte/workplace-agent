@@ -1,4 +1,4 @@
-import {createContext,useContext,useEffect,useLayoutEffect,useRef,useState,type ReactNode,type RefObject} from 'react'
+import {createContext,useContext,useEffect,useImperativeHandle,useLayoutEffect,useRef,useState,type ReactNode,type RefObject} from 'react'
 import {AudioLines,FileAudio,LoaderCircle,MicOff,Radio} from 'lucide-react'
 import {Overlay} from './ui.tsx'
 import {workspaceOwner} from './workspace-intent.ts'
@@ -56,11 +56,7 @@ export function useMeetingExit(stop:Action){
 
 type Nav=EventTarget&{traverseTo?:(key:string)=>{committed:Promise<unknown>}}
 type HashVisit=Event&{hashChange:boolean;navigationType:string;destination:{url:string;key?:string}}
-function desk(url:URL){return /^#\/?meeting-desk(?:\?|$)/.test(url.hash)}
-function fromMeeting(from:string,to:string){
-  const a=new URL(from),b=new URL(to)
-  return desk(a)&&!desk(b)&&a.origin===b.origin&&a.pathname===b.pathname&&a.search===b.search
-}
+export type MeetingLeaveRef=RefObject<((go:Action)=>void)|null>
 function indicators(guard:Guard){
   const kinds=new Set(guard.activities.values())
   const closing=kinds.has('closing')||kinds.has('finishing')
@@ -75,7 +71,7 @@ function indicators(guard:Guard){
   return {kinds,waiting,closing,file,audio,present,pending,summary,status}
 }
 
-export function MeetingLeave({owner,children}:{owner:object;children:ReactNode}){
+export function MeetingLeave({owner,children,inline,leaveRef}:{owner:object;children:ReactNode;inline?:boolean;leaveRef?:MeetingLeaveRef}){
   const [,update]=useState(0)
   const [visit,setVisit]=useState<Visit>()
   const current=useRef<Visit|undefined>(undefined)
@@ -93,6 +89,7 @@ export function MeetingLeave({owner,children}:{owner:object;children:ReactNode})
     }
   }))
   const {kinds,waiting,closing,file,audio,present,pending,summary,status}=indicators(guard)
+  useImperativeHandle(leaveRef,()=>guard.leave,[guard])
   const live=()=>mounted.current&&workspaceOwner()===owner
   function stay(){current.current=undefined;setVisit(undefined)}
   function proceed(target:Visit){
@@ -136,6 +133,14 @@ export function MeetingLeave({owner,children}:{owner:object;children:ReactNode})
 
   useLayoutEffect(()=>{
     mounted.current=true
+    // Chat can open a meeting without a route change. Guard leaving the shell
+    // as well as replacing an inline task through its parent's close control.
+    const page=(u:URL)=>u.hash.replace(/^#\/?/,'').split('?')[0]
+    const originPage=inline?page(new URL(location.href)):'meeting-desk'
+    function fromMeeting(from:string,to:string){
+      const a=new URL(from),b=new URL(to)
+      return page(a)===originPage&&page(b)!==originPage&&a.origin===b.origin&&a.pathname===b.pathname&&a.search===b.search
+    }
     const nav=(window as Window&{navigation?:Nav}).navigation
     const shouldHold=()=>live()&&guard.activities.size>0
     const before=(event:Event)=>{
@@ -192,6 +197,14 @@ export function MeetingLeave({owner,children}:{owner:object;children:ReactNode})
       guard.stopDictation?.()
       setVisit(undefined)
     }
+    // A contact thread can cover the workspace without changing the URL.
+    // Finish active capture through the same confirmation as normal navigation.
+    const contact=(event:Event)=>{
+      if(!shouldHold()||event.defaultPrevented)return
+      event.preventDefault()
+      guard.leave((event as CustomEvent<()=>void>).detail)
+    }
+    window.addEventListener('nexus-before-contact',contact)
     nav?.addEventListener('navigate',before)
     if(!nav)document.addEventListener('click',link,true)
     window.addEventListener('popstate',moved,true)
@@ -201,6 +214,7 @@ export function MeetingLeave({owner,children}:{owner:object;children:ReactNode})
     window.addEventListener('pagehide',revoke)
     return ()=>{
       mounted.current=false;current.current=undefined
+      window.removeEventListener('nexus-before-contact',contact)
       nav?.removeEventListener('navigate',before)
       if(!nav)document.removeEventListener('click',link,true)
       window.removeEventListener('popstate',moved,true)
@@ -209,7 +223,7 @@ export function MeetingLeave({owner,children}:{owner:object;children:ReactNode})
       window.removeEventListener('nexus-session-stale',revoke)
       window.removeEventListener('pagehide',revoke)
     }
-  },[owner,guard])
+  },[owner,guard,inline])
 
   const label=kinds.size?status:''
   useEffect(()=>{

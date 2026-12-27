@@ -2,7 +2,7 @@
 import {spawn} from 'node:child_process'
 import {existsSync} from 'node:fs'
 import {randomBytes} from 'node:crypto'
-import {mkdir,lstat,readFile,writeFile,readdir,unlink} from 'node:fs/promises'
+import {copyFile,mkdir,lstat,readFile,writeFile,readdir,unlink} from 'node:fs/promises'
 import {join} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 import {setTimeout as wait} from 'node:timers/promises'
@@ -56,7 +56,7 @@ export async function chatLink(meetings=false,peers=false){
   // predates instance-bound pairing. New instances never read that format.
   const prefix=current.pairingInstance?current.pairingInstance+'-':''
   await writeFile(join(profile,'.codex-pair-'+prefix+id),'',{mode:0o600,flag:'wx'})
-  return home+'/codex-pair/'+id+(meetings?'?to=meetings':peers?'?to=peers':'')
+  return home+'/codex-pair/'+id+(meetings?'?to=meetings':peers?'?to=peers':'?to=home')
 }
 
 async function free(){
@@ -88,10 +88,16 @@ async function ensureRunning(){
   await build({envDir:false,build:{outDir:ui,emptyOutDir:true},logLevel:'warn',
     define:{'import.meta.env.NEXUS_PREVIEW_BUILD':JSON.stringify(preview?revision.slice(0,10):''),
       'import.meta.env.NEXUS_UI_BUILD':JSON.stringify(revision)}})
+  // Bookmarks from the desktop preview must use the same hashed assets as /.
+  if(preview){
+    await mkdir(join(ui,'cloud'))
+    await copyFile(join(ui,'index.html'),join(ui,'cloud','index.html'))
+  }
   if(revision!==await codeRevision(root))throw Error('构建期间源码已更新，请重新启动获取一致的版本。')
   await free()
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>
-    ['PATH','HOME','USER','LOGNAME','LANG','LC_ALL','TMPDIR','CODEX_HOME','SSL_CERT_FILE','SSL_CERT_DIR','NEXUS_CODEX_BIN','NEXUS_LIVEKIT_BIN','NEXUS_PEER_ORIGIN'].includes(k)))
+    ['PATH','HOME','USER','LOGNAME','LANG','LC_ALL','TMPDIR','CODEX_HOME','SSL_CERT_FILE','SSL_CERT_DIR','NEXUS_CODEX_BIN','NEXUS_LIVEKIT_BIN','NEXUS_PEER_ORIGIN',
+      'NEXUS_FEISHU_APP_ID','NEXUS_FEISHU_APP_SECRET'].includes(k)))
   // A checkout can opt in once. No public endpoint is built into the app.
   if(env.NEXUS_PEER_ORIGIN===undefined){
     const local=await readFile(join(root,'.local','peer-origin'),'utf8').catch(e=>{

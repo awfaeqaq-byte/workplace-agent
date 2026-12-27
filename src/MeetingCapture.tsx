@@ -19,9 +19,11 @@ const sources=[
   {id:'mic',title:'现场听会',label:'麦克风',icon:Mic},
   {id:'file',title:'转写录音',label:'音频文件',icon:FileAudio},
 ] as const
-type Methods={value?:MeetingMethod|'caption';pick:(id:MeetingMethod)=>void;disabled:boolean;captions:()=>void}
-export function MeetingMethods({value,pick,disabled,captions}:Methods){
+type Methods={value?:MeetingMethod|'caption'|'feishu';pick:(id:MeetingMethod)=>void;disabled:boolean;captions:()=>void;feishu?:()=>void}
+export function MeetingMethods({value,pick,disabled,captions,feishu}:Methods){
   return <div className="mc-methods" role="group" aria-label="选择听会方式">
+    {feishu&&<button disabled={disabled} type="button" aria-pressed={value==='feishu'} onClick={feishu}>
+      <Captions size={18}/><span>飞书会议<small>机器人或本人跟随</small></span>{value==='feishu'&&<Check size={15}/>}</button>}
     {sources.filter(s=>s.id!=='mac'||macDesktop).map(({id,title,label,icon:Icon})=><button key={id} disabled={disabled} type="button"
       aria-pressed={id===value} onClick={()=>pick(id)}>
       <Icon size={18}/><span>{title}<small>{label}</small></span>{id===value&&<Check size={15}/>}</button>)}
@@ -100,7 +102,7 @@ const issue=(e:unknown)=>{
   if(e instanceof TypeError)return '本机服务连接中断，已停止采集。请核对已有转写后再继续。'
   return e instanceof Error?e.message:'未能处理声音，请检查设备或改用定稿字幕。'
 }
-const sourceLabel={mic:'麦克风',tab:'会议标签页',file:'录音',room:'参会者',caption:'定稿字幕',mac:'会议应用'}
+const sourceLabel={mic:'麦克风',tab:'会议标签页',file:'录音',room:'参会者',caption:'定稿字幕',mac:'会议应用',feishu:'飞书转写'}
 type Channels={items:CaptureInput[];ctx:AudioContext}
 const activityLabels={
   waiting:'等候声音',sound:'收到声音',quiet:'当前安静',longPause:'连续 1 分钟以上未收到明显声音',silent:'尚未收到声音',
@@ -159,17 +161,20 @@ export function TranscriptFeed({room,sessionRev,verify,busy}:FeedProps){
   const [retry,refresh]=useState(0)
   const [edit,modify]=useState<Edit>()
   const [hint,warn]=useState('')
+  const edits=useRef(room.edits)
   useEffect(()=>{
-    if(room.batches<=lines.length){setFailed(false);return}
+    const reset=edits.current!==room.edits
+    if(!reset&&room.batches<=lines.length){setFailed(false);return}
     const abort=new AbortController()
-    meetingRequest<{from:number;lines:TranscriptLine[]}>(sessionRev,'meetings/transcript/'+room.id+'?from='+lines.length,undefined,abort.signal)
+    meetingRequest<{from:number;lines:TranscriptLine[]}>(sessionRev,'meetings/transcript/'+room.id+'?from='+(reset?0:lines.length),undefined,abort.signal)
       .then(r=>{
         if(abort.signal.aborted)return
-        setLines(current=>current.length===r.from?[...current,...r.lines]:current)
+        edits.current=room.edits
+        setLines(current=>reset?r.lines:current.length===r.from?[...current,...r.lines]:current)
         setFailed(false)
       }).catch(()=>{if(!abort.signal.aborted)setFailed(true)})
     return ()=>abort.abort()
-  },[room.id,room.batches,sessionRev,lines.length,retry])
+  },[room.id,room.batches,room.edits,sessionRev,lines.length,retry])
   if(!lines.length&&!failed)return null
   const first=full?0:Math.max(lines.length-3,0)
   const original=edit&&lines[edit.index]

@@ -129,7 +129,7 @@ try {
   await page.keyboard.press('Escape')
   await page.waitForFunction(()=>document.activeElement===document.querySelector('.td-quick a:last-child'))
   assert.equal(await page.evaluate(()=>scrollY),offset)
-  await search('管家主页')
+  await search('工作概览')
   await page.keyboard.press('Enter')
   await page.waitForFunction(()=>scrollY===0&&document.activeElement===document.querySelector('.frame > main'))
   await page.keyboard.press('Tab')

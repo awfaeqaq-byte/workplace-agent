@@ -11,6 +11,8 @@ import {draftIssue,limits,watchInput,type ChatMode} from './chat-draft.ts'
 import {watchDraft} from './watch-intent.ts'
 import {calendarLabel} from '../shared/live-calendar.ts'
 import {chatMeeting} from './meeting-intent.ts'
+import {workNames,type HomeWork} from './home-action.ts'
+import type {DesktopIntent} from '../shared/desktop.ts'
 import {PairLocal} from './PairLocal.tsx'
 
 const suggestions=[
@@ -66,7 +68,8 @@ const mayNeedComputer=(text:string)=>/打开(?:网址|浏览器|网页|\s*https?
   &&!/[?？「」“”"‘’]|不要|不用|不必|禁止|别|怎么|能否|可以吗|请问|如何|解释/.test(text)
 
 type Props={
-  period?:BriefPeriod;delegation?:boolean
+  desktopAction?:DesktopIntent;desktopShown?:boolean;browserPreview?:string
+  period?:BriefPeriod;delegation?:boolean;home?:boolean;action?:HomeWork;openWork?:(work:HomeWork)=>void
   text:string;source:Source;mode:ChatMode;minutes?:number;team?:boolean
   web:WebTask|null
   empty:boolean;computer:boolean;browserOnly:boolean;fileOnly?:boolean;disabled:boolean;sending:boolean
@@ -139,8 +142,9 @@ function resize(el:HTMLTextAreaElement){
 }
 
 export function ChatComposer({
+  desktopAction,desktopShown,browserPreview,
   text,source,mode,minutes,team,empty,computer,web,browserOnly,fileOnly,disabled,sending,engine,last,blocked,input,
-  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewAddress,reviewWeb,period,delegation,
+  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewAddress,reviewWeb,period,delegation,home,action,openWork,
 }:Props){
   const composing=useRef(false)
   const [shortcuts,showShortcuts]=useState(false)
@@ -155,7 +159,7 @@ export function ChatComposer({
   // A previous model error must not block independent browser navigation.
   // Missing also covers an unpaired browser, which cannot send any action.
   const localWeb=!!web&&!web.summarize
-  const cannotSubmit=disabled||!q||!!issue||!delegation&&!period&&!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
+  const cannotSubmit=disabled||!q||!!issue||!action&&!delegation&&!period&&!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
   const watch=chatting&&!delegation&&!meeting&&!issue&&!computer&&!disabled?watchDraft(text||last?.text||''):undefined
   const nextStep=watch||chatting&&!issue&&!computer&&!disabled&&source!=='general'&&mayNeedComputer(text)
   const canTransfer=chatting&&!delegation&&!issue&&!meeting&&!computer&&!disabled&&!reviewAddress&&q.length>=2&&q.length<=limits.studio&&!nextStep
@@ -169,9 +173,10 @@ export function ChatComposer({
     detected&&![60,1440,10080].includes(detected.minutes)?'每 '+detected.minutes+' 分钟':''
   const cadence=minutes??(suggested?'suggested':detected?.minutes??1440)
   const scheduleSummary=detected?.calendar?calendarLabel(detected.calendar):detected?.cadenceNote
-  const needsModel=chatting&&!delegation&&!period&&!meeting&&(!reviewAddress||codex)&&!watch&&(missing||engine.state==='error'&&!localWeb)
+  const needsModel=!action&&chatting&&!delegation&&!period&&!meeting&&(!reviewAddress||codex)&&!watch&&(missing||engine.state==='error'&&!localWeb)
   const description=[issue&&'nx-input-issue',needsModel&&'nx-model-issue',(reviewAddress||codex||period)&&'nx-codex-scope'].filter(Boolean).join(' ')
-  const hint=computer&&fileOnly?'告诉我想核对的工作文件或计算内容…':
+  const hint=desktopShown&&auto?'继续对话，或告诉我在云电脑上做什么…':computer&&fileOnly?'告诉我想核对的工作文件或计算内容…':
+    home&&auto?(empty?'交代任务，或粘贴会议记录、网址…':'继续追问，或交代一件新任务…'):
     localChoices?'可以先核阅网页、整理会议或设置长期跟进。':
     placeholder(mode,empty,computer,browserOnly)
 
@@ -193,7 +198,13 @@ export function ChatComposer({
   return <>
     <div className="nx-editor">
       {needsModel&&<ModelIssue engine={engine} retry={retry} retrying={retrying} hideLink={!!reviewAddress||!!web||!!blocked}/>}
-      {delegation&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
+      {action&&!disabled?<div className="nx-switch-tip nx-web-intent hm-intent" role="status">
+        <Workflow size={15}/><span>{workNames[action.kind]} · {desktopAction?{
+          open:'展开桌面',hide:'收起桌面',terminal:'打开终端',files:'查看工作文件',browser:browserPreview??'打开浏览器面板',
+          status:'查看当前状态',plan:'仅发送这条指令给 Codex，确认后执行'
+        }[desktopAction]:action.kind==='watch'?'先核对资料与复查频率':action.kind==='studio'?'先核对输入与执行方式':action.kind==='meeting'?'在本机核对会议内容与授权':'仅在本机打开'}</span>
+        {!computer&&!meeting?.url&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
+      </div>:delegation&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
         <MessagesSquare size={16}/><span>小组委托 · 下一步核对收件管家</span>
         <button type="button" onClick={()=>setSource('general')}>仅对话</button>
       </div>:period&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
@@ -214,7 +225,7 @@ export function ChatComposer({
         {!computer&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
       </div>:nextStep&&!web&&(watch||!missing&&!blocked)&&<div className="nx-switch-tip">
         {watch?<><span>下一步核对资料和周期，确认后才开始跟进。</span>
-          <button type="button" onClick={()=>submit('watch',watch.goal)}>转为长期职责<ArrowUpRight size={15}/></button></>:
+          <button type="button" onClick={()=>submit('watch',watch.goal)}>{home?'设置持续跟进':'转为长期职责'}<ArrowUpRight size={15}/></button></>:
           <><span>{codex&&auto?'需要操作文件或终端时，请使用电脑模式。':'普通对话不会操作电脑。'}</span>
             <button type="button" onClick={()=>toggleComputer(true)}>切换到电脑模式<ArrowUpRight size={15}/></button></>}
       </div>}
@@ -224,9 +235,9 @@ export function ChatComposer({
         }
       }} onSubmit={e=>{
         e.preventDefault()
-        if(!cannotSubmit&&!composing.current)submit(mode,q)
+        if(!cannotSubmit&&!composing.current){showShortcuts(false);submit(mode,q)}
       }}>
-        {!computer&&<div className="nx-modes" role="group" aria-label="选择工作方式">
+        {!computer&&!home&&<div className="nx-modes" role="group" aria-label="选择工作方式">
           {modes.map(({id,name,icon:Icon})=>
             <button key={id} type="button" disabled={disabled} aria-pressed={id===mode} onClick={()=>setMode(id)}><Icon size={15}/>{name}</button>)}
           {auto&&<button type="button" ref={shortcutButton} className="nx-shortcuts-open" aria-label="快捷操作"
@@ -235,7 +246,14 @@ export function ChatComposer({
             {shortcuts?<X size={16}/>:<Plus size={17}/>}<span>快捷操作</span>
           </button>}
         </div>}
-        {auto&&shortcuts&&<div className="nx-shortcuts" id="nx-shortcuts" role="group" aria-label="选择要填入的指令">
+        {home&&shortcuts&&!computer&&<div className="hm-menu" role="group" id="nx-shortcuts" aria-label="选择办理方式">
+          {modes.map(({id,name,icon:Icon})=><button key={id} type="button" aria-pressed={mode===id}
+            onClick={()=>{showShortcuts(false);setSource('auto');setMode(id)}}><Icon size={16}/>{id==='chat'?'自动判断':name}</button>)}
+          <button type="button" onClick={()=>{showShortcuts(false);openWork?.({kind:'meeting',goal:'参加会议'})}}><Video size={16}/>参加会议</button>
+          <button type="button" onClick={()=>{showShortcuts(false);openWork?.({kind:'brief',period:'today',goal:''})}}><Clock3 size={16}/>今日简报</button>
+          {codex&&<button type="button" onClick={()=>{showShortcuts(false);openWork?.({kind:'peers',goal:''})}}><MessagesSquare size={16}/>小组管家</button>}
+        </div>}
+        {!home&&auto&&shortcuts&&<div className="nx-shortcuts" id="nx-shortcuts" role="group" aria-label="选择要填入的指令">
           {[...quickWork,...meetingShortcuts,{title:'查看昨晚简报',prompt:'昨晚你查了什么？',icon:Clock3}].map(({title,prompt,icon:Icon})=>
             <button key={title} type="button" disabled={disabled} onClick={()=>{showShortcuts(false);fill(prompt)}}>
               <Icon size={15}/>{title}
@@ -251,11 +269,16 @@ export function ChatComposer({
             if(e.key!=='Enter'||e.nativeEvent.isComposing||composing.current||e.nativeEvent.keyCode===229)return
             if(!e.shiftKey&&(e.ctrlKey||e.metaKey||!matchMedia('(pointer:coarse)').matches)){
               e.preventDefault()
-              if(!e.repeat&&!cannotSubmit)submit(mode,q)
+              if(!e.repeat&&!cannotSubmit){showShortcuts(false);submit(mode,q)}
             }
           }}/>
         {issue&&<p className="nx-limit" id="nx-input-issue" role="alert">{issue}</p>}
         <div className="nx-controls">
+          {home&&!computer&&<button type="button" className="hm-more" ref={shortcutButton} aria-label="更多办理方式" title="更多办理方式"
+            aria-expanded={shortcuts} aria-controls={shortcuts?'nx-shortcuts':undefined} disabled={disabled}
+            onClick={()=>showShortcuts(v=>!v)}>{shortcuts?<X size={18}/>:<Plus size={19}/>}</button>}
+          {home&&!computer&&!chatting&&<button type="button" className="hm-clear" disabled={disabled} onClick={()=>setMode('chat')}
+            aria-label="恢复自动判断"><X size={13}/>{mode==='watch'?'跟进':'执行'}</button>}
           {computer?<button type="button" className="nx-mode" disabled={disabled} onClick={()=>toggleComputer(false)} title="切回普通对话，保留工作区" aria-label="切回普通对话">
             <Monitor size={15}/>电脑模式<X size={14}/>
           </button>:mode==='watch'?<label className="nx-chat-source">
@@ -264,7 +287,7 @@ export function ChatComposer({
               {suggested&&<option value="suggested">{scheduleSummary||suggested}</option>}
               <option value={60}>每小时</option><option value={1440}>每天</option><option value={10080}>每周</option>
             </select>
-          </label>:mode==='studio'?<span className="nx-context"><Workflow size={15}/>任务草稿</span>:team?
+          </label>:mode==='studio'?(home?null:<span className="nx-context"><Workflow size={15}/>任务草稿</span>):team?
             <span className="nx-context"><MessagesSquare size={15}/>仅当前岗位</span>:<label className="nx-chat-source" title="限制本轮使用的资料范围">
               {source==='general'?<MessagesSquare size={15}/>:<Database size={15}/>}{sources[source]}<ChevronDown size={13}/>
               <select aria-label="选择资料来源" value={source} onChange={e=>setSource(e.target.value as Source)} disabled={disabled}>
@@ -273,12 +296,12 @@ export function ChatComposer({
             </label>}
           <div className="nx-right">
             {showCount?<small className="nx-count">{q.length} / {limits[mode]}</small>:
-              canTransfer&&!period&&!web?<button className="nx-studio-open" type="button" onClick={()=>submit('studio',q)}>转到执行中心<ArrowUpRight size={14}/></button>:
+              canTransfer&&!home&&!period&&!web?<button className="nx-studio-open" type="button" onClick={()=>submit('studio',q)}>转到执行中心<ArrowUpRight size={14}/></button>:
               <small className="nx-shortcut">Shift + Enter 换行</small>}
             {/* Aborting may turn this button back into a submit button before the click completes. */}
             {sending?<button type="button" onClick={event=>{event.preventDefault();stop()}} className="nx-send nx-stop" aria-label="停止生成" title="停止生成"><Square size={14} fill="currentColor"/></button>:
               chatting?<button type="submit" className="nx-send" disabled={cannotSubmit} aria-label={delegation?'预览委托':period?'查看简报':'发送消息'} title={delegation?'预览委托':period?'查看简报':'发送消息'}><ArrowUp size={21}/></button>:
-              <button type="submit" className="nx-next" disabled={cannotSubmit}>{mode==='watch'?'核对跟进设置':'转到执行中心'}<ArrowRight size={16}/></button>}
+              <button type="submit" className="nx-next" disabled={cannotSubmit}>{mode==='watch'?'核对跟进设置':home?'核对执行设置':'转到执行中心'}<ArrowRight size={16}/></button>}
           </div>
         </div>
       </form>
@@ -288,7 +311,7 @@ export function ChatComposer({
         <span>不会带入对话记录。</span>
       </p>}
     </div>
-    {empty&&!shortcuts&&examples.length>0&&<div className="nx-examples" aria-label="任务示例">
+    {!home&&empty&&!shortcuts&&examples.length>0&&<div className="nx-examples" aria-label="任务示例">
       {examples.map(({icon:Icon,prompt,label,title})=>
         <button key={title} type="button" disabled={disabled} onClick={()=>fill(prompt)} title="填入输入框，可编辑后再提交">
           <span className="nx-example-icon"><Icon size={18}/></span>

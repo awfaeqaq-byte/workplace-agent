@@ -88,11 +88,13 @@ async function makeDevice(name){
     assert.equal(current.actor,'lin')
     const stamp={'x-session-revision':String(current.rev)}
     assert.equal((await page.get(endpoint,{headers:stamp})).status(),403)
+    assert.equal((await page.get(endpoint+'/contacts',{headers:stamp})).status(),403)
     assert.equal((await page.post(endpoint,{headers:stamp,data:{op:'leave'}})).status(),403)
     const id=randomBytes(24).toString('hex')
     await writeFile(join(profile,'.codex-pair-'+instance+'-'+id),'',{mode:0o600,flag:'wx'})
     assert.equal((await page.get('/codex-pair/'+id)).status(),303)
     assert.equal((await page.get(endpoint,{headers:{'x-session-revision':String(current.rev-1)}})).status(),409)
+    assert.equal((await page.get(endpoint+'/contacts',{headers:{'x-session-revision':String(current.rev-1)}})).status(),409)
     return {scope:current.localScope,stamp}
   }
   async function pair(){
@@ -106,6 +108,7 @@ async function makeDevice(name){
       const {scope,stamp}=await connect(other)
       assert.notEqual(scope,owner)
       assert.equal((await other.get(endpoint,{headers:stamp})).status(),403)
+      assert.equal((await other.get(endpoint+'/contacts',{headers:stamp})).status(),403)
       assert.equal((await other.post(endpoint,{headers:stamp,data:{op:'leave'}})).status(),403)
     }finally{await other.dispose()}
   }
@@ -117,7 +120,13 @@ async function makeDevice(name){
     assert.equal(state.origin,origin)
     return state
   }
-  return {start,stop,pair,call,checkIsolation,close:async()=>{await stop();await ctx.dispose()}}
+  async function contacts(){
+    const res=await ctx.get(endpoint+'/contacts',{headers})
+    assert.equal(res.status(),200)
+    assert.match(res.headers()['cache-control'],/no-store/)
+    return res.json()
+  }
+  return {start,stop,pair,call,contacts,checkIsolation,close:async()=>{await stop();await ctx.dispose()}}
 }
 
 const a=await makeDevice('alice')
@@ -161,9 +170,15 @@ try{
   await a.call(second)
   const incoming=await until('第二次提问到达',async()=>(await b.call()).tickets.find(t=>t.id===second.id))
   assert.equal(incoming.status,'pending')
+  assert.deepEqual(await b.contacts(),{enabled:true,name:'bob',contacts:[
+    {name:'alice',pending:1,lastAt:incoming.created,last:'received'}]})
   const manual='第二次回复由本人确认。'
   await b.call({op:'reply',id:second.id,answer:manual})
   await until('人工回复到达',async()=>(await a.call()).tickets.find(t=>t.id===second.id&&t.answer===manual))
+  assert.deepEqual(await a.contacts(),{enabled:true,name:'alice',contacts:[
+    {name:'bob',pending:0,lastAt:incoming.created,last:'answered'}]})
+  assert.deepEqual(await b.contacts(),{enabled:true,name:'bob',contacts:[
+    {name:'alice',pending:0,lastAt:incoming.created,last:'replied'}]})
   assert.equal((await a.call()).tickets.filter(t=>t.answer===answer).length,1)
   console.log('PASS 相同问题的第二张工单等待人工确认，授权仅消费一次')
   await b.call({op:'permit',from:'alice',question,answer})

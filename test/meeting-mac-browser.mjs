@@ -38,15 +38,17 @@ async function run(){
   await app.register(serve,{root:join(dir,'dist')})
   const lines=[]
   const real=speechStatus().ready
-  let children=0,launches=0,allowed=true
+  let children=0,launches=0,allowed=true,axAvailable=false
   const stop=registerMacAudio(app,async(req,room)=>{
     if(req.headers['x-session-revision']!=='1'||room!==id||!allowed)throw Object.assign(Error('模拟配对已失效'),{statusCode:403})
     return {id,minutes:true,state:'listening',started:new Date().toISOString(),expires:new Date(Date.now()+60000).toISOString()}
   },async(_req,_id,_event,line)=>lines.push(line),{
-    list:async()=>parseTargets(JSON.stringify([{bundle:'us.zoom.xos',pid:7351,launch:1700333300000}])),
-    start:()=>{
+    list:async()=>parseTargets(JSON.stringify([{bundle:'us.zoom.xos',pid:7351,launch:1700333300000},
+      {bundle:'com.tencent.meeting',pid:7352,launch:1700333300000}])),
+    start:(_target,hints)=>{
       launches++
-      const child=spawn(process.execPath,['test/meeting-mac-helper.mjs',real?'sample':'tone'],{stdio:'pipe'})
+      const mode=hints?(axAvailable?(real?'sample-tencent':'tencent'):'ax-denied'):real?'sample':'tone'
+      const child=spawn(process.execPath,['test/meeting-mac-helper.mjs',mode],{stdio:'pipe'})
       children++
       child.once('close',()=>children--)
       return child
@@ -96,6 +98,35 @@ async function run(){
     await p.locator('.mac-meeting').screenshot({path:'.local/speech-review/mac-live.png'})
     assert.equal(await p.evaluate(()=>window.finish()),true)
     await btn('查看可用应用').waitFor()
+    await btn('查看可用应用').click()
+    await btn(/腾讯会议/).click()
+    const speaker=p.getByRole('checkbox',{name:/正在讲话/})
+    assert.equal(await speaker.isChecked(),false)
+    await speaker.check()
+    await btn(/Zoom/).click()
+    assert.equal(await speaker.count(),0)
+    await btn(/腾讯会议/).click()
+    assert.equal(await speaker.isChecked(),false)
+    await speaker.check()
+    await p.getByRole('checkbox',{name:/已获参会人许可/}).check()
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await btn('确认应用并开始').click()
+    await p.getByText(/未获辅助功能/).waitFor()
+    await btn('立即暂停').click()
+    axAvailable=true
+    await btn('查看可用应用').click()
+    await btn(/腾讯会议/).click()
+    assert.equal(await speaker.isChecked(),false)
+    await speaker.check()
+    await p.getByRole('checkbox',{name:/已获参会人许可/}).check()
+    await btn('确认应用并开始').click()
+    await p.getByText(/正在按「正在讲话」/).waitFor()
+    await p.getByText(/已转写 1 段/).waitFor()
+    assert.equal(lines.at(-1).speaker,'林岚')
+    if(real)assert.match(lines.at(-1).text,/大家如果对我的研究感兴趣/)
+    assert.doesNotMatch(await p.locator('.mac-meeting').innerText(),/林岚|张明/)
+    assert.equal(await p.evaluate(()=>window.finish()),true)
+    await btn('查看可用应用').waitFor()
     await begin()
     await btn('立即暂停').click()
     await btn('查看可用应用').waitFor()
@@ -110,9 +141,9 @@ async function run(){
     await p.evaluate(()=>window.leave())
     for(let n=0;n<50&&children;n++)await wait(25)
     assert.equal(children,0)
-    assert.equal(launches,5)
+    assert.equal(launches,7)
     assert.deepEqual(errors,[])
-    console.log('Mac 听会页面回放通过。应用选择、确认、暂停、断网、撤权和离页均按预期。'+
+    console.log('Mac 听会页面回放通过。模拟腾讯会议发言人匹配、缺少权限、应用选择、确认、暂停、断网、撤权和离页均按预期。'+
       (real?'使用真实本机模型和公开普通话样音。':'仅使用模拟转写。')+'未启动原生采集。')
   }finally{
     await stop(id)

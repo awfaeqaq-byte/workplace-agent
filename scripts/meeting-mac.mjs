@@ -26,7 +26,8 @@ async function support(){
   const [major,minor]=stdout.trim().split('.').map(Number)
   if(!(major>14||major===14&&minor>=2))throw Error('需要 macOS 14.2 或更新版本。')
 }
-const sourceHash=()=>digest(join(source,'main.swift'),join(source,'Info.plist'))
+const swiftSources=['main.swift','TencentSpeaker.swift'].map(file=>join(source,file))
+const sourceHash=()=>digest(...swiftSources,join(source,'Info.plist'))
 export async function verifyMacBuild(dir=installed){
   await support()
   for(const path of [local,dir,join(dir,name),join(dir,exe),join(dir,'receipt.json')]){
@@ -55,7 +56,7 @@ async function install(){
     const arch=process.arch==='arm64'?'arm64':'x86_64'
     const modules=join(stage,'swift-cache')
     await run('/usr/bin/xcrun',['swiftc','-swift-version','5','-target',arch+'-apple-macosx14.2','-O',
-      '-module-cache-path',modules,join(source,'main.swift'),'-o',target],{timeout:180000})
+      '-module-cache-path',modules,...swiftSources,'-o',target],{timeout:180000})
     await rm(modules,{recursive:true,force:true})
     await run('/usr/bin/codesign',['--sign','-','--force','--options','runtime','--timestamp=none',join(stage,name)],flags)
     await writeFile(join(stage,'receipt.json'),JSON.stringify({binary:await digest(target),source:await sourceHash()}),{mode:0o600})

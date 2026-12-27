@@ -6,7 +6,8 @@ import {z} from 'zod'
 import {fail,scoped,type Context} from '../store.ts'
 import {sensitive} from '../chat/content.ts'
 import {roomLimits,type RoomCommand,type RoomResponse} from '../../shared/meeting-room.ts'
-import {openRoom,closeRoom,duplicate,ingest,recordSpeech,verifySpeech,type Room} from './room.ts'
+import {openRoom,closeRoom,duplicate,ingest,recordSpeech,recordFeishu,verifySpeech,type Room} from './room.ts'
+import {feishuApp,feishuJoin,feishuMeetings,type FeishuFactory,type FeishuLine} from './feishu.ts'
 import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
 import {registerBriefs} from './brief.ts'
 import {registerMedia} from './media-http.ts'
@@ -18,8 +19,10 @@ const id={id:z.uuid(),rev:z.number().int().positive()}
 const event={...id,eventId:z.uuid(),text:z.string().trim().min(1).max(roomLimits.batch).refine(t=>!sensitive(t))}
 const link=z.strictObject({...id,alias:z.string().trim().min(2).max(32).regex(/^[\p{L}\p{N} -]+$/u)
   .refine(t=>!sensitive(t)),recheck:z.boolean()})
+const grant=z.strictObject({consent:z.literal(true),auto:z.boolean(),link:link.optional(),share:z.literal(true).optional(),minutes:z.literal(true).optional()})
+const feishuInvite=z.strictObject({grant:grant.extend({minutes:z.literal(true)}),connection:feishuJoin})
 const cmd=z.discriminatedUnion('op',[
-  z.strictObject({op:z.literal('invite'),grant:z.strictObject({consent:z.literal(true),auto:z.boolean(),link:link.optional(),share:z.literal(true).optional(),minutes:z.literal(true).optional()})}),
+  z.strictObject({op:z.literal('invite'),grant}),
   z.strictObject({op:z.literal('caption'),...event}),
   z.strictObject({op:z.literal('verify'),...event,text:event.text.max(1600).refine(x=>!/\r|\n/.test(x)),
     index:z.number().int().min(0).max(roomLimits.events-1),confirmed:z.literal(true),process:z.boolean()}),
@@ -36,7 +39,8 @@ const nextTicket=(r:Room,now:number)=>{
 
 // The token only narrows existing access. It does not replace the session,
 // bypass role checks, or allow the sender to read other workplace details.
-export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean=()=>false){
+export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean=()=>false,feishuFactory?:FeishuFactory){
+  const feishu=feishuMeetings(feishuFactory)
   const rooms=new Map<string,Room>(),busy=new Set<string>()
   const closing=new Set<string>(),revoking=new Set<string>()
   const sweep=()=>{
@@ -44,6 +48,7 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
     for(const [key,r] of rooms)if(!busy.has(key)){
       if(Date.parse(r.view.expires)<=now){
         rooms.delete(key)
+        void feishu.stop(r.view.id)
         revoking.delete(r.view.id)
         closing.delete(r.view.id)
         void stopMedia(r.view.id).catch(()=>{})
@@ -56,13 +61,13 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
   }
   const timer=setInterval(()=>{sweep();expireConfirmations(Date.now())},60_000)
   timer.unref()
-  app.addHook('onClose',async()=>{clearInterval(timer);rooms.clear()})
+  app.addHook('onClose',async()=>{clearInterval(timer);rooms.clear();await feishu.close()})
   async function identity(req:FastifyRequest){
     const s=await auth(req)
     if(req.headers['x-session-revision']!==String(s.rev))fail(409,'身份已变化，请刷新后重新邀请。')
     return s
   }
-  type Heard={op:'heard';id:string;eventId:string;line:TranscriptLine}
+  type Heard={op:'heard';id:string;eventId:string;line:TranscriptLine}|{op:'feishu';id:string;row:FeishuLine}
   function listening(s:Context,id:string){
     sweep()
     const r=rooms.get(owner(s))
@@ -82,6 +87,7 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
   const noteClosed=registerBriefs(app,pool,identity,paired)
   async function apply(s:Context,command:RoomCommand|Heard,ticket?:string):Promise<RoomResponse>{
     sweep()
+    let leaving:ReturnType<typeof feishu.stop>
     const key=owner(s)
     const room=rooms.get(key)
     if(command.op==='revoke'&&room?.view.id===command.id&&command.rev<=room.view.rev){
@@ -89,6 +95,7 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
       // Deny further audio and captions immediately, even while a prior
       // database transaction holds the meeting. Never wait on ASR to revoke.
       revoking.add(command.id)
+      leaving=feishu.stop(command.id)
       void stopMedia(command.id).catch(()=>{})
       const limit=Date.now()+2500
       while(busy.has(key)&&Date.now()<limit)await wait(15)
@@ -130,10 +137,12 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
           return original
         }
         if(command.op==='verify'&&duplicate(original,command.eventId,['verify',command.index,command.text,command.process]))return original
-        if(command.op!=='heard'&&command.rev!==original.view.rev&&
+        if(command.op!=='heard'&&command.op!=='feishu'&&command.rev!==original.view.rev&&
           !(command.op==='revoke'&&command.rev<original.view.rev))fail(409,'会议已更新，请先刷新进度。')
         const room=structuredClone(original)
-        if(command.op==='heard'){
+        if(command.op==='feishu'){
+          if(!recordFeishu(room,command.row))return original
+        }else if(command.op==='heard'){
           if(!recordSpeech(room,command.eventId,command.line))return original
         }else if(command.op==='verify'){
           await verifySpeech(c,s,room,command,now)
@@ -155,20 +164,56 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
         return room
       })
       rooms.set(key,current)
-      if(command.op==='end'||command.op==='revoke')noteClosed(s,current.view,original?.transcript)
+      if(command.op==='end'||command.op==='revoke'){
+        leaving??=feishu.stop(current.view.id)
+        noteClosed(s,current.view,original?.transcript)
+        if(leaving&&!await Promise.race([leaving,wait(1500,false,{ref:false})]))current.view.checkFeishuRoster=true
+      }
       if(command.op==='end'||command.op==='revoke')await stopMedia(current.view.id).catch(()=>{})
-      return {room:current.view,ticket:renewed,transcript}
+      return {room:feishu.present(current.view),ticket:renewed,transcript}
     }finally{
       busy.delete(key)
       if(command.op==='end'&&room?.view.id===command.id)closing.delete(command.id)
       if(command.op==='revoke'&&room?.view.id===command.id)revoking.delete(command.id)
     }
   }
+  // The local pairing cookie is intentionally scoped to /v1/chat. Credentials
+  // travel only to this route, never through a chat prompt or a saved invitation.
+  const path='/v1/chat/meeting-feishu'
+  const allowed=(s:Context,req:FastifyRequest)=>!s.device&&!process.env.NEXUS_PUBLIC_ORIGIN&&paired(req)
+  app.get(path,async req=>{
+    const available=allowed(await identity(req),req)
+    return {available,configured:available&&!!feishuApp()}
+  })
+  app.post(path,{bodyLimit:10000},async req=>{
+    const s=await identity(req)
+    if(!allowed(s,req))fail(403,'请在已配对的本机工作区接入飞书。')
+    const parsed=feishuInvite.safeParse(req.body)
+    if(!parsed.success||req.url!==path)fail(422,'请核对飞书应用、九位会议号及本场授权。')
+    const lease=feishu.reserve(parsed.data.connection)
+    try{
+      const {room}=await apply(s,{op:'invite',grant:parsed.data.grant})
+      if(!room)fail(409)
+      const id=room.id
+      lease.start(room,{
+        check:async()=>{
+          listening(s,id)
+          await scoped(pool,s,'live-'+s.actor,async()=>{})
+        },
+        append:async row=>{
+          for(let attempt=0;busy.has(owner(s))&&attempt<100;attempt++)await wait(20)
+          listening(s,id)
+          await apply(s,{op:'feishu',id,row})
+        }
+      })
+      return {room:feishu.present(room)}
+    }catch(e){lease.release();throw e}
+  })
   app.get('/v1/meetings',async req=>{
     const s=await identity(req)
     sweep()
     const room=rooms.get(owner(s))?.view
-    return room?{room}:{}
+    return room?{room:feishu.present(room)}:{}
   })
   app.get('/v1/meetings/transcript/:id',async req=>{
     const s=await identity(req)

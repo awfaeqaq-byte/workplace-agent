@@ -11,7 +11,7 @@ import {useMeetingActivity} from './meeting-leave.tsx'
 import {containsPrivateGoal} from './workbench-intent.ts'
 
 type Options={codex:boolean;archive:boolean}
-type Props={record:MinuteRecord;sessionRev:number;expanded:boolean;options?:Options;memory?:object
+type Props={record:MinuteRecord;sessionRev:number;expanded:boolean;options?:Options;memory?:object;hidden?:boolean
   locate?:(line:number)=>void;review?:(item:MinuteItem)=>void;ongoing?:(item:MinuteItem)=>{id:string;progress?:string}|undefined
   dismiss?:()=>void;activate?:()=>void;removed?:Set<string>}
 type StorageKey={id:string;key:string;linked?:boolean}
@@ -59,7 +59,7 @@ export function MinutesArchive({sessionRev,onRemoved,onDraft}:{sessionRev:number
   return <ArchivePanel sessionRev={sessionRev} onRemoved={onRemoved} onDraft={onDraft} download={download}/>
 }
 
-export function MeetingMinutes({record,sessionRev,expanded,options,locate,review,ongoing,dismiss,activate,removed,memory=record}:Props){
+export function MeetingMinutes({record,sessionRev,expanded,options,locate,review,ongoing,dismiss,activate,removed,memory=record,hidden}:Props){
   const {raw,day,audio,autoCount}=record
   const existing=drafts.get(memory)
   const cached=existing?.raw===raw&&existing.day===day?existing:undefined
@@ -126,7 +126,7 @@ export function MeetingMinutes({record,sessionRev,expanded,options,locate,review
     }catch(e){if(current())warn(issue(e))}
     finally{if(current()){setBusy(undefined);active.current=undefined}}
   }
-  return <section className="panel mm" aria-label="会议纪要" id={'summary-'+record.id}>
+  return <section className="panel mm" aria-label="会议纪要" id={'summary-'+record.id} hidden={hidden}>
     <div className="meet-line">
       <div className="mm-title"><span><NotebookPen size={19}/></span><div>
         <h2>{expanded?'本场会议纪要':'会议纪要'}</h2>

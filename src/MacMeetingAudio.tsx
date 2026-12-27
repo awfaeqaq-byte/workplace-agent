@@ -5,7 +5,7 @@ import {acquireCapture} from './meeting-audio.ts'
 import {workspaceFetch, workspaceOwner} from './workspace-intent.ts'
 import './mac-meeting-audio.css'
 
-type App = {name:string;pid:number;choice:string}
+type App = {name:string;pid:number;choice:string;speakerHints?:boolean}
 type Props = {
   ref:Ref<CaptureControl>;roomId:string;sessionRev:number;refresh:()=>void
   disabled?:boolean;onActive?:(active:boolean)=>void
@@ -21,6 +21,8 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
   const [apps,setApps]=useState<App[]>([])
   const [chosen,choose]=useState('')
   const [consent,allow]=useState(false)
+  const [speakerHints,setSpeakerHints]=useState(false)
+  const [speakerStatus,setSpeakerStatus]=useState('')
   const [notice,note]=useState('')
   const [error,warn]=useState('')
   const [phase,setPhase]=useState<'idle'|'listing'|'starting'|'live'|'finishing'>('idle')
@@ -53,6 +55,7 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
     events.current.onActive?.(false)
     if(notify){
       setPhase('idle');setApps([]);choose('');allow(false);note(message)
+      setSpeakerHints(false);setSpeakerStatus('')
       if(f.count)events.current.refresh()
     }
   }
@@ -105,6 +108,7 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
     const controller=new AbortController()
     listing.current=controller
     warn('');note('');allow(false);choose('');setApps([]);setPhase('listing')
+    setSpeakerHints(false);setSpeakerStatus('')
     try{
       const {apps}=await (await post('list',{},AbortSignal.any([controller.signal,AbortSignal.timeout(10000)]))).json()
       if(controller.signal.aborted)return
@@ -123,7 +127,8 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
       await acquireCapture(roomId,f.abort.signal)
       if(!valid(f))return
       f.started=true
-      const response=await post('start',{lease:f.lease,choice:app.choice,consent:true},f.abort.signal)
+      const response=await post('start',{lease:f.lease,choice:app.choice,consent:true,
+        ...app.speakerHints&&speakerHints?{speakerHints:true}:{}},f.abort.signal)
       if(!valid(f))return
       if(!response.body)throw Error('本机未返回听会状态。')
       const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -157,6 +162,7 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
           if(event.state==='finished'){reset(f,'本次已收录 '+event.count+' 段，请核对转写。');return}
           if(event.state==='stopped'){reset(f,event.detail||'已停止采集。');return}
           if(event.state==='listening'){f.ready=true;setPhase('live')}
+          if(event.state==='speaker'&&speakerHints)setSpeakerStatus(event.detail)
           if(event.state==='heard'){f.count=event.count;seen(event.count);events.current.refresh()}
         }
       }
@@ -174,20 +180,27 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
       {apps.length>0&&<>
         <div className="mac-choices" role="group" aria-label="选择一个会议应用">
           {apps.map(a=><button key={a.choice} type="button" disabled={disabled} aria-pressed={chosen===a.choice}
-            onClick={()=>{choose(a.choice);allow(false)}}>
+            onClick={()=>{choose(a.choice);allow(false);setSpeakerHints(false)}}>
             <AppWindow size={17}/><span>{a.name}<small>PID {a.pid}</small></span>{a.choice===chosen&&<Check size={16}/>}
           </button>)}
         </div>
+        {app?.speakerHints&&<label className="mr-check">
+          <input type="checkbox" checked={speakerHints} disabled={disabled} onChange={e=>{setSpeakerHints(e.target.checked);allow(false)}}/>
+          <span>用腾讯会议「正在讲话」标注发言人
+            <small>本场通过 Mac 辅助功能读取昵称，无需开启逐字稿。请在腾讯会议中勾选「显示当前说话者」。姓名需核对。</small>
+          </span>
+        </label>}
         <label className="mr-check"><input type="checkbox" checked={consent} disabled={!app||disabled} onChange={e=>allow(e.target.checked)}/>
           <span>已获参会人许可，允许本次转写{app?'「'+app.name+'」':'所选应用'}的声音。
-            <small>本机离线处理。请在 Mac 上再次确认，混合音轨不推断发言人。</small>
+            <small>{speakerHints?'也允许本场读取发言昵称。读不到时只转写声音。':'本机离线处理，不推断发言人。'}请在 Mac 上再次确认。</small>
           </span>
         </label>
         <button className="btn primary" type="button" disabled={!consent||!app||disabled} onClick={()=>void begin()}>确认应用并开始</button>
       </>}
     </>:<div className="mac-controls">
       <span role="status"><strong>{phase==='starting'?'等待 Mac 确认':phase==='finishing'?'正在处理尾段':'正在听会'} · {app?.name}</strong>
-        <small>PID {app?.pid} · 已转写 {count} 段。请保持本页打开。</small></span>
+        <small>PID {app?.pid} · 已转写 {count} 段。请保持本页打开。</small>
+        {speakerHints&&phase==='live'&&<small>{speakerStatus||'正在检查能否读取发言人…'}</small>}</span>
       <div className="actions-row">
         {phase==='live'&&<button type="button" className="btn" onClick={()=>void finish()}><Square size={14}/>停止并保留尾段</button>}
         <button type="button" className="text-button" onClick={()=>cancel()}><Pause size={14}/>{phase==='starting'?'取消听会':'立即暂停'}</button>

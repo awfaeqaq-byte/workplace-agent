@@ -65,6 +65,7 @@ export function PeerPanel({actor,sessionRev,dedicated=false}:{actor:Actor;sessio
       }
       setBlocked('')
       setState(data)
+      if(cmd)window.dispatchEvent(new Event('nexus-peers-changed'))
       if(transfer){
         // Verify again before copying. A revoked or stale ticket may still be visible
         // for a few seconds until the next poll.

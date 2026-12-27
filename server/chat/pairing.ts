@@ -13,7 +13,7 @@ async function openMac(url:string){
   await promisify(execFile)('/usr/bin/open',[url],{timeout:5000,maxBuffer:4096,
     env:{PATH:'/usr/bin:/bin',HOME:process.env.HOME,USER:process.env.USER,TMPDIR:process.env.TMPDIR}})
 }
-const destination=z.strictObject({to:z.enum(['assistant','peers'])})
+const destination=z.strictObject({to:z.enum(['assistant','peers','home'])})
 const localPath='/v1/chat/pair-local'
 
 // A page can ask macOS to open a new tab in the default browser. Only that
@@ -77,7 +77,7 @@ export function registerCodexAccess(app:FastifyInstance,instance?:string,open=pr
     // Only fixed in-app destinations. Never accept a redirect URL.
     const target=(req.query as {to?:unknown}).to
     return reply.redirect(target==='meetings'?'/#/meeting-desk':
-      target==='peers'?'/#/handoff?peers=1':'/#/assistant',303)
+      target==='peers'?'/#/handoff?peers=1':target==='home'?'/#/home':'/#/assistant',303)
   })
   return (req:FastifyRequest)=>req.cookies[key]===proof
 }

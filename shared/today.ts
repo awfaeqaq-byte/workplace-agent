@@ -40,7 +40,7 @@ export type NextCheck = {
 export type ReusableMethod = {id:string; title:string; at:string; versions:number}
 export type Snapshot = {
   actor:Actor; at:string; focus:Attention[]; history:Attention[]; next:NextCheck[]
-  waiting:Attention[]; running:Attention[]; reuse:ReusableMethod[]
+  waiting:Attention[]; running:Attention[]; reuse:ReusableMethod[]; paused?:Attention[]
   metrics:{checks:number; silent:number; live:number; tracking:number; tools:number; files:number}
   counts:{waiting:number; working:number}; quiet:boolean
 }

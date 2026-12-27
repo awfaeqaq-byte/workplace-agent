@@ -12,7 +12,7 @@ if (mode === 'idle') {
   process.stdin.resume()
 } else {
   let speech = Buffer.alloc(32000)
-  if(mode==='sample'){
+  if(mode==='sample'||mode==='sample-tencent'){
     const path=join(speechDirectory,'models/test_wavs/0.wav')
     if(!verifyAsset(path,speechAssets['test_wavs/0.wav']))process.exit(1)
     const wav=readFileSync(path)
@@ -22,6 +22,14 @@ if (mode === 'idle') {
   process.stderr.write('approved\n')
   await new Promise(resolve=>process.stdin.on('data',chunk=>{if(String(chunk).includes('begin'))resolve()}))
   process.stderr.write('listening\n')
+  if(mode==='ax-denied')process.stderr.write('speaker-unavailable\n')
+  if(mode==='tencent'||mode==='hints-off'||mode==='sample-tencent'){
+    const mark=(ms,name)=>'speaker:'+ms+':'+Buffer.from(name).toString('base64')+'\n'
+    const n=Math.ceil(speech.length/8000)
+    const events=Array.from({length:n},(_,i)=>mark(i*250,'林岚')).join('')+mark(n*250,'张明')
+    process.stderr.write(events.slice(0,12))
+    process.stderr.write(events.slice(12))
+  }
   await wait(15)
   process.stdout.write(speech.subarray(0,123))
   process.stdout.write(speech.subarray(123))

@@ -18,20 +18,24 @@ export async function today(pool:Pool,s:Context):Promise<Snapshot>{
     const view:Snapshot={actor:s.actor,at,focus:[],history:[],next:[],waiting:[],running:[],reuse:[],quiet:false,
       metrics:{checks:0,silent:0,live:0,tracking:0,tools:0,files:0},counts:{waiting:0,working:0}}
     const {metrics,counts,focus,next,history,waiting,running}=view
+    const paused:Attention[]=[]
     const entries=await c.query<{
       id:string;title:string;status:string;checked:string|null;next:string|null;due:string|null;flag:string|null;cases:Mission[]
-      checks:number;silent:number;changed:boolean;created:string;lost:string|null
+      checks:number;silent:number;changed:boolean;created:string;lost:string|null;bindingLost:boolean
     }>(`SELECT id,body->>'goal' title,body->>'status' status,body#>>'{runs,0,at}' checked,body->>'nextAt' next,
       body#>>'{pendingDue,at}' due,body#>>'{runs,0,attention,at}' flag,body#>'{book,cases}' cases,
       coalesce((body#>>'{book,checks}')::int,0) checks,coalesce((body#>>'{book,silent}')::int,0) silent,
       coalesce(jsonb_array_length(body#>'{runs,0,changes}'),0)>0 changed, body->>'createdAt' created,
-      body->>'bindingLostAt' lost
-      FROM live_jobs WHERE body->>'status' NOT IN ('paused','revoked')
-        OR (body->>'status'='paused' AND body->>'bindingLost'='true')`)
+      body->>'bindingLostAt' lost,body->>'bindingLost'='true' AS "bindingLost"
+      FROM live_jobs WHERE body->>'status'<>'revoked'`)
     const last=(a:{at:string},b:{at:string})=>Date.parse(b.at)-Date.parse(a.at)
     for(const r of entries.rows){
       const href='#/live?job='+r.id
       if(r.status==='paused'){
+        if(!r.bindingLost){
+          paused.push({id:r.id,area:'live',title:r.title,href,at:r.checked??r.created,level:'info',reason:'可查看上次结果或恢复跟进'})
+          continue
+        }
         focus.push({id:r.id,area:'live',title:r.title,href,at:r.lost??r.created,level:'verify',
           reason:'文件或授权失效，已暂停。请重新选择工作文件并确认。'})
         continue
@@ -134,6 +138,7 @@ export async function today(pool:Pool,s:Context):Promise<Snapshot>{
     focus.sort((a,b)=>order[a.level]-order[b.level]||last(a,b))
     next.sort((a,b)=>Number(b.busy)-Number(a.busy)||last(b,a)||a.href.localeCompare(b.href))
     view.history=history.sort(last).slice(0,20)
+    if(paused.length)view.paused=paused.sort(last)
     return view
   })
 }

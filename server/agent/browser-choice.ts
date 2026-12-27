@@ -1,5 +1,5 @@
 import {z} from 'zod'
-import {unsafeWebText,webIntent,webTask,type WebTask} from '../../shared/web-intent.ts'
+import {publicSiteRequest,unsafeWebText,webIntent,webTask,type WebTask} from '../../shared/web-intent.ts'
 import {generate} from '../chat/interactive.ts'
 import {parseRecord} from '../eval/json.ts'
 import {publicAddress} from './network.ts'
@@ -33,6 +33,10 @@ export function forbidsLookup(goal:string){
 }
 
 export function browserMenu(goal:string){
+  // Clients that do not pre-route public site visits can still let the model
+  // choose that same fixed destination. Never guess a platform search URL.
+  const homepage=publicSiteRequest(goal)
+  if(homepage)return {action:'open' as const,url:homepage}
   if(!goal.trim()||unsafeWebText(goal)||forbidsLookup(goal)||restricted.test(goal)||webTask(goal))return
   if(/^(?:你好|您好|早上好|晚上好|谢谢|再见|hi|hello|thanks)[，,。！! ]*$/i.test(goal))return
   const links=userLinks(goal)
@@ -45,7 +49,7 @@ export function browserMenu(goal:string){
   }
   const xhs=/小红书|\bxiaohongshu\b/i.test(goal),bili=/哔哩哔哩|b\s*站|\bbilibili\b/i.test(goal)
   // A named native site is never silently replaced by a different provider.
-  if(xhs&&bili)return
+  if(xhs&&bili||/抖音|\bdouyin\b/i.test(goal))return
   const action:Action=xhs?'xiaohongshu':bili?'bilibili':'search'
   return {action}
 }
@@ -55,10 +59,10 @@ export async function browserChoice(goal:string,signal:AbortSignal,infer:typeof 
   const option=browserMenu(goal)
   if(!option)return null
   const {action,url}=option
-  const description=action==='open'?'open 只打开本轮给出的这个网址，target 填 '+url:
+  const description=action==='open'?'用户要求浏览某网站时，站点本身就是目标，不需要搜索词。open 只打开本轮指定的公开网址或站点首页，target 必须原样填 '+url:
     action+' 由本机浏览器'+siteActions[action]+'索公开内容。target 只摘取用户本轮原文中的主题词，按原顺序用空格分隔，不添加新词，不含站点名、请求用语或标点。'
   const jsonSchema={type:'object',additionalProperties:false,required:['action','target'],
-    properties:{action:{enum:['none',action]},target:{type:'string',maxLength:url?2048:120}}}
+    properties:{action:{enum:['none',action]},target:url?{enum:['',url]}:{type:'string',maxLength:120}}}
   const raw=await infer([
     {role:'system',content:[
       '你负责为 Nexus 选择是否需要查阅公开网页。你只负责决策，Nexus 会校验并实际执行所选浏览器工具，随后把核对到的资料交给模型整理。',

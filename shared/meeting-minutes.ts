@@ -2,7 +2,7 @@ import type {LiveJob} from './live.ts'
 import {fragments,longMinuteLimits,matchesCorrection,minuteCandidates,spokenCorrection,transcriptLimit,withdrawnDecision,type MeetingItem,type MeetingQuote} from './meeting-desk.ts'
 
 export type AudioSource='mic'|'tab'|'room'|'file'
-export type TranscriptLine={source:AudioSource|'caption'|'mac';at:number;text:string;speaker?:string;reviewed?:true}
+export type TranscriptLine={source:AudioSource|'caption'|'mac'|'feishu';at:number;text:string;speaker?:string;reviewed?:true}
 export const minuteCategories={decision:'已决定',action:'跟进事项',open:'待确认',change:'变更与撤回',topic:'讨论重点'}
 export type MinuteKind=keyof typeof minuteCategories
 export const revisionNames={withdrawn:'已撤回',corrected:'口头更正',rescheduled:'时间有变',unclear:'需核对变更'}
@@ -41,8 +41,12 @@ export function offsetLabel(ms:number){
   const sec=Math.max(0,Math.floor(ms/1000))
   return (sec>=3600?two(Math.floor(sec/3600))+':':'')+two(Math.floor(sec/60)%60)+':'+two(sec%60)
 }
-export const formatTranscript=(lines:TranscriptLine[])=>lines.map(l=>l.source==='caption'?l.reviewed?'['+offsetLabel(l.at)+'] '+l.text:l.text:
-  '['+offsetLabel(l.at)+'] '+(l.source==='room'&&l.speaker?l.speaker+'：':'')+l.text).join('\n')
+export const formatTranscript=(lines:TranscriptLine[])=>lines.map(l=>{
+  if(l.source==='caption'&&!l.reviewed)return l.text
+  const name=l.source==='mac'&&l.speaker?'发言人待核（'+l.speaker+'）':
+    l.source==='room'||l.source==='feishu'?l.speaker:undefined
+  return '['+offsetLabel(l.at)+'] '+(name?name+'：':'')+l.text
+}).join('\n')
 
 const unsure=/可能|暂定|还没|没(?:有)?决定|尚未|未决定|未确定|有待|待定|还需|暂不|先别|不确定|建议|提议|希望|计划|拟定|预计|如果|除非|前提|假设|比如|据说|听说|据称|也许|是否|能否|需不需要|能不能|待确认|待核实|待审批|待回复|明确后|通过后|不代表|吗|[?？“”「」"]/
 const decided=/决定|决议|达成一致|确认采用|确认通过|拍板|一致同意|正式通过|最终确定|最终选定|敲定|结论[：:]/

@@ -1,0 +1,18 @@
+.ld-screen{
+  position:relative;isolation:isolate;container-type:size;flex:1 1 0%;min-height:0;min-width:0;
+  display:flex;align-items:center;justify-content:center;overflow:hidden;background:#edf2f0
+}
+.ld-screen canvas:not([hidden]){
+  display:block;flex:none;width:min(100%,calc(100cqh * var(--ratio,2)));height:auto;
+  touch-action:none;user-select:none;cursor:default;outline:none
+}
+.ld-screen:focus-within canvas{outline:2px solid #008262;outline-offset:-2px}
+.ld-screen input.ld-screen-ime:not([hidden]){
+  position:absolute;inset:50% auto auto 50%;opacity:0;pointer-events:none;max-width:1px;max-height:1px;
+  padding:0;border:0;margin:0;outline:none;font-size:16px
+}
+.ld-screen-note{
+  display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;
+  font-size:13px;color:#516962;max-width:100%;text-align:center
+}
+.ld-root .ld-screen-note button{background:#fff;border:1px solid #c6d9d1;padding:5px 9px}

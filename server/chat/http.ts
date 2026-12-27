@@ -35,7 +35,7 @@ function failure(err:unknown):ChatEvent{
   return {type:'failure',message,expired}
 }
 
-export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean){
+export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean,hasDesktop=false){
   const unpaired='此浏览器未配对，请在本机重新配对后再发消息。'
   function status(req:FastifyRequest){
     const value=engineStatus()
@@ -138,7 +138,7 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
         }:undefined
         const result=input.computer?
           await respondComputer(pool,s,thread,input.text,workspaces.ensure(s,input.computer.id),emit,cancel):
-          await respond(pool,s,thread,input,emit,cancel,browse)
+          await respond(pool,s,thread,input,emit,cancel,browse,hasDesktop&&!s.device)
         const last=result.turns.at(-1)
         if(last&&!last.workspace&&!cancel.aborted)await recordCompanionTurn(pool,s,last).catch(()=>{})
         await checkPins(pool,s,result.pins)

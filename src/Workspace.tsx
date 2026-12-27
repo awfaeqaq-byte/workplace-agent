@@ -21,6 +21,7 @@ export type WorkspaceTask={
 export type WorkspaceHandle={stop:()=>Promise<void>;showWeb:()=>void}
 type Props = {
   ref?:Ref<WorkspaceHandle>
+  openLocal?:()=>void
   onUnavailable?:()=>void
   onOffline?:(offline:boolean)=>void
   sessionRev:number; client:string; onClose?:()=>void; onStop?:()=>void; onChange?:(state:WorkspaceState)=>void
@@ -70,7 +71,7 @@ function useWebDraft(s?:ComputerState){
   },[s?.id,s?.epoch,s?.state,s?.owner,s?.mine,s?.activeTab,s?.tabs?.length,s?.url,s?.fileOnly])
   return {address,setAddress,typing,setTyping}
 }
-function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,onOffline,ref,taskPanel}:Props){
+function Session({sessionRev,client,openLocal,onClose,onStop,onChange,onUnavailable,onOffline,ref,taskPanel}:Props){
   const [s,setState]=useState<ComputerState>()
   const webDraft=useWebDraft(s)
   const [panel,setPanel]=useState<Panel>('web')
@@ -256,9 +257,10 @@ function Session({sessionRev,client,onClose,onStop,onChange,onUnavailable,onOffl
     <aside className={'ws'+(full?' ws-full':'')} ref={host} aria-label="实时工作区">
     <div className="ws-head">
       {onClose&&<button className="icon ws-back" onClick={hide} aria-label="返回对话" title="返回对话"><ArrowLeft size={18}/></button>}
-      <h2><Monitor size={17}/>工作区</h2>
+      <h2><Monitor size={17}/>{openLocal?'网页工作区':'工作区'}</h2>
       {ready&&<span className={'ws-owner'+(mine?' human':'')}><i/>{s.state==='error'?'暂不可用':mine?'你已接管':paused?'其他窗口接管中':'管家控制'}</span>}
       <div className="ws-space"/>
+      {openLocal&&<button className="icon" onClick={openLocal} aria-label="切换到云电脑" title="在云电脑里处理文件、运行 Python 或打开专属浏览器"><Terminal size={16}/></button>}
       {ready&&<button className="icon ws-destroy" onClick={()=>setConfirm('close')} disabled={!!busy} aria-label={closeText} title={closeText}><Trash2 size={15}/></button>}
       <button className="icon" aria-label={full?'退出全屏':'全屏查看'} title={full?'退出全屏':'全屏查看'} onClick={()=>setFull(!full)}>
         {full?<Minimize2 size={16}/>:<Maximize2 size={16}/>}

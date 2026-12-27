@@ -1,0 +1,30 @@
+.hm-panel{min-width:0;container:hm / inline-size}
+.hm-panel .meet-desk{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;font-size:14px;line-height:1.6}
+.hm-panel .meet-desk [hidden]{display:none}
+.hm-panel .meet-desk .panel{padding:0;margin:0;border:0;box-shadow:none;background:transparent;border-radius:0}
+.hm-panel .meet-desk .panel+.panel,.hm-panel .meet-work-heading{padding-top:16px;border-top:1px solid var(--rule)}
+.hm-panel .hm-controls .actions-row{justify-content:flex-start;gap:8px 14px}
+.hm-panel .hm-controls .btn{min-height:34px;font-size:13px;padding:4px 9px}
+.hm-panel .meet-grid{grid-template-columns:minmax(0,1fr);gap:16px}
+.hm-panel .meet-source,.hm-panel .meet-picks{position:static}
+.hm-panel .meet-source .meet-transcript{min-height:98px;height:125px;padding:9px 12px}
+.hm-panel .meet-source,.hm-panel .meet-work,.hm-panel .meet-card,.hm-panel .mr,.hm-panel .mm{gap:10px}
+.hm-panel .meet-source .meet-jump{display:inline-flex}
+.hm-panel .meet-zero{min-height:0;gap:5px;padding:12px 0}
+.hm-panel .meet-zero>svg,.hm-panel .meet-zero small,.hm-panel .mr-radio{display:none}
+.hm-panel .mr-heading{grid-template-columns:minmax(0,1fr) auto;align-items:start}
+.hm-panel .mr-heading .actions-row{grid-column:auto}
+.hm-panel .mc-methods{grid-template-columns:repeat(auto-fit,minmax(min(115px,100%),1fr));gap:6px}
+.hm-panel .mc-methods button{gap:6px;font-size:13px;padding:8px}
+.hm-panel .mc-methods button>svg:last-child{display:none}
+.hm-panel .meet-desk :is(.btn,.text-button){white-space:normal}
+.hm-panel .mr-grid,.hm-panel .mm-groups{grid-template-columns:repeat(auto-fit,minmax(min(288px,100%),1fr))}
+.hm-panel .mr-grid .mr-options:only-child{grid-column:1/-1}
+.hm-panel .meet-desk :is(.mr-options,.mr-notes,.mc-link,.mm-group,.meet-line,.meet-picks,.actions-row)>*{min-width:0;max-width:100%}
+@container hm (max-width:565px){
+  .hm-panel .mr-heading,.hm-panel .mc-link,.hm-panel .mr-setup .mr-options:only-child{grid-template-columns:minmax(0,1fr)}
+  .hm-panel .mc-link label{display:grid;gap:6px}
+  .hm-panel .hm-controls .actions-row{gap:6px 9px}
+  .hm-panel .mr-setup .mr-source label:not(.mr-check){grid-template-columns:minmax(0,1fr)}
+  .hm-panel .mr-options,.hm-panel .mr-notes,.hm-panel .mm-summary{padding:10px}
+}

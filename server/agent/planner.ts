@@ -4,7 +4,7 @@ import {generate} from '../chat/interactive.ts'
 import {sensitive} from '../chat/content.ts'
 import {parseRecord} from '../eval/json.ts'
 import {linkCarriesCredential} from '../upstream/orca/support.ts'
-import {privateWebInput,webIntent} from '../../shared/web-intent.ts'
+import {privateWebInput,publicSiteRequest,webIntent} from '../../shared/web-intent.ts'
 
 export type PlanInput={
   goal:string
@@ -64,7 +64,7 @@ const homepages:Record<string,RegExp>={
   'example.com':/example\.com/i,'www.example.com':/example\.com/i,
 }
 const usage:Record<Tool,string>={
-  open:'target 填用户给出的完整网址，或点名网站的 HTTPS 首页（B 站 www.bilibili.com、百度 www.baidu.com、必应 www.bing.com、维基百科 zh.wikipedia.org、example.com）',
+  open:'target 填用户给出的完整网址，或点名网站的 HTTPS 首页（抖音 www.douyin.com、小红书 www.xiaohongshu.com、B 站 www.bilibili.com、百度 www.baidu.com、必应 www.bing.com、维基百科 zh.wikipedia.org、example.com）',
   search:'target 填当前要求中的公开搜索原词。未知网址先搜索',
   read:'读取当前页可见文字，target 和 value 都留空。已读到完整内容则直接使用，不重复读取',
   click:'target 填当前页面方括号内的数字编号',
@@ -176,6 +176,8 @@ function validate(action:Action,input:PlanInput,allowed:Tool[],visible:string){
     action.target=id
   }
   if(tool==='search'||tool==='fill'){
+    if(tool==='search'&&/抖音|\bdouyin\b/i.test(input.goal)&&webIntent(input.goal)?.kind!=='search')
+      return '未获准向其他站点发送抖音请求，请按要求访问首页或向用户确认'
     const outbound=tool==='search'?target:value
     if(outbound.length>(tool==='search'?300:4000)||!quotedFromGoal(outbound,input.goal))return '搜索词或输入内容必须直接摘自本轮用户要求'
   }
@@ -223,7 +225,8 @@ export async function decide(input:PlanInput,signal:AbortSignal,infer:typeof gen
   const empty={const:''},text={type:'string',minLength:1}
   const pending=commandChoices(input.goal,input.history).remaining
   const readable=availableFiles(input.goal,input.files,input.history).unread.map(f=>f.name)
-  const links=userLinks(input.goal).filter(href=>!input.history.some(h=>h.action.tool==='open'&&!h.result.startsWith('失败')&&h.action.target===href))
+  const homepage=publicSiteRequest(input.goal)
+  const links=(homepage?[homepage]:userLinks(input.goal)).filter(href=>!input.history.some(h=>h.action.tool==='open'&&!h.result.startsWith('失败')&&h.action.target===href))
   const jsonSchema={anyOf:allowed.map(tool=>({
     type:'object',properties:{
       tool:{const:tool},

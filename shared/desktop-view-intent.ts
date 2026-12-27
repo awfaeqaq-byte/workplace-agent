@@ -1,0 +1,97 @@
+import {linkCarriesCredential} from '../server/upstream/orca/support.ts'
+import {desktopAddress,desktopIntent} from './desktop.ts'
+import {publicSiteRequest,unsafeWebText} from './web-intent.ts'
+
+export type DesktopViewIntent=
+  | {op:'open';url:string}
+  | {op:'observe';target?:string}
+  | {op:'assist';goal:string}
+
+const cloud=/(?:你的?|管家的)?(?:云电脑(?:[上里中]面?)?(?:的?(?:专属)?浏览器)?|专属浏览器)(?:[上里中]面?)?/u
+const initialCloud=new RegExp('^(?:在|用|使用|通过)?'+cloud.source+'\\s*','u')
+const polite=/^(?:(?:请你?|麻烦你?|帮我|给我|替我)\s*){0,3}/u
+const onPage=/^(?:在|从)?(?:当前|这个|这一|这张|这)?(?:的)?(?:网页|页面|页)(?:上|里|中)?的?/u
+const negative=/不要|不用|不能|不想|不可|不许|不必|无需|禁止|别|先不|不打开|不点|取消|停止|这句话|转述|[“”‘’「」"'<>]/u
+const otherTask=/会议|工作区|文件|终端|命令|脚本|运行|执行|发给|转发|发送|发邮件|提交|登录|注册|支付|付款|下单|收藏|关注|点赞|下载|上传|购买|删除|保存|授权|允许|安装|复制|搜索引擎/u
+const navigation=/^(?:打开|点开|点一下|点击|进入)(?:一下)?/u
+const followAction=/然后|接着|同时|再(?:去|帮|点|看|开|把)|并|以及|之后|并且|打开|点开|点击|进入|翻译|概括|总结|读取|截图|搜索|查询|播放|刷新|切换/u
+const question=/[，,；;。？！!?]|怎么|怎样|如何|什么|哪些|哪个|是否|能否|可否|可以|好不好|是不是|要不要|需不需要|会不会|行不行|能不能|请问|为什么|啥|[吗呢么嘛]$/u
+
+function clean(text:string){
+  return text.trim().replace(polite,'').replace(initialCloud,'').replace(polite,'').replace(/[。！!]$/u,'')
+}
+function address(value:string){
+  if(/^(?:4399|4399小游戏)$/u.test(value))return 'https://www.4399.com/'
+  if(!/^(?:https?:\/\/|(?:[a-z0-9-]+\\?\.)+[a-z]{2,}(?=[/?#]|$))/iu.test(value)||/[\s<>@"'“”，。；！？、]/u.test(value))return
+  try{
+    const url=new URL(desktopAddress(value))
+    if(!url.hostname.includes('.')||/(?:^|\.)(?:\d+|local|localhost|internal|private|test|intranet|lan|corp|onion|invalid)\.?$/iu.test(url.hostname))return
+    const decoded=decodeURIComponent(url.href)
+    if(linkCarriesCredential(url.href)||unsafeWebText(decoded)||followAction.test(decoded)||/[?#&](?:code|ticket|key|sessionid|sid)=/iu.test(decoded))return
+    return url.href
+  }catch{return}
+}
+
+// A model may choose a candidate from this page only when the user actually
+// asked to navigate. The server separately checks the live view and link.
+function requestedLink(text:string){
+  if(!text||text.length>2000||unsafeWebText(text)||negative.test(text)||otherTask.test(text)||
+    question.test(text.trim().replace(/[。！!]$/u,''))||/随便|任意|随机/u.test(text))return
+  const task=clean(text).replace(onPage,'')
+  const search=task.match(/^(?:找(?:到|一下|一找)?|挑选?|选择)(.+?)(?:并|后)(?:打开|点开|点击|进入)(?:它)?$/u)
+  const label=(search?.[1]??(navigation.test(task)?task.replace(navigation,''):'')).trim()
+    .replace(onPage,'').replace(/^(?:这个叫|这个|名为|叫做|那个)/u,'').replace(/(?:看一?看|看一?下|吧)$/u,'').trim()
+  if(!label||cloud.test(label)||followAction.test(label)||/和那个|和这个|或者|还是|多个|全部|所有|两个|几个|[、&]/u.test(label))return
+  return {label,search:!!search}
+}
+export function allowsPageNavigation(text:string){
+  return !!requestedLink(text)
+}
+
+function observation(text:string){
+  if(!/网页|页面|这(?:一)?页|画面|界面|屏幕|浏览器|云电脑|看得?[到见]|当前有哪些链接|网站/u.test(text))return false
+  const q=text.replace(/\s+/gu,'').replace(/^(?:请问|请你?|麻烦你?|帮我|给我|让我){0,3}/u,'')
+    .replace(/[？?。！!]+$/u,'').replace(/[吗呢呀啊嘛吧]$/u,'')
+    .replace(/^(?:你)?(?:现在|当前|目前)?(?:能不能|能否|可以|能)?/u,'')
+    .replace(/^(?:看一?看|看得?[到见]了?|查看|显示|描述|读取|看一下|看下|看一眼)(?:一下)?/u,'')
+    .replace(cloud,'当前网页').replace(/^(?:你)?(?:现在|目前)?(?:这个|这一|这|当前)?(?:的)?(?:网页|页面|页|浏览器|屏幕|画面|界面)(?:上|里|中)?的?/u,'')
+    .replace(/^(?:现在|当前|目前)/u,'')
+  if(/^在(?:看|浏览)?(?:什么|哪个)(?:网页|页面|网站)$/u.test(q))return true
+  return /^(?:画面|情况|内容|可见文字|链接|标题|有什么(?:内容|链接)?|有什么东西|有哪些(?:内容|链接|按钮)|是什么(?:情况|内容|页面|网页)?|什么(?:情况|内容)?了?|显示(?:了|的)?什么|能看到什么)?$/u.test(q)
+}
+
+export function desktopViewIntent(text:string,active:boolean):DesktopViewIntent|undefined{
+  if(!text||text.length>2000||!active&&!cloud.test(text)||unsafeWebText(text))return
+  const task=clean(text)
+  // Quoting a title is distinct from quoting an entire instruction.
+  const named=task.match(/^(?:打开|点击|点开)\s*(?:“([^”]+)”|「([^」]+)」)(?:看看)?$/u)
+  if(named){
+    const target=(named[1]||named[2]).trim()
+    if(target&&target.length<=120&&!negative.test(target)&&!otherTask.test(target)&&!followAction.test(target))
+      return {op:'observe',target}
+    return
+  }
+  if(negative.test(text.replace('能不能看','能看')))return
+  const panel=desktopIntent(text,active)
+  if(panel&&panel!=='plan'&&!(panel==='status'&&/看得?[到见]/u.test(text)))return
+  const visit=task.match(/^(?:打开|访问|进入)(?:一下)?\s*(\S+)$/u)
+  if(visit){
+    const url=address(visit[1])
+    if(url)return {op:'open',url}
+  }
+  if(otherTask.test(text)||publicSiteRequest(text)||/https?:\/\/|www\.|@/iu.test(text))return
+  if(observation(text))return {op:'observe'}
+  const link=requestedLink(text)
+  if(link){
+    if(link.search||/^(?:一个|最新|最早|最热|排名|第一|第二|第三|第\d+|推荐的|上面|下面|右边|左边)/u.test(link.label))
+      return {op:'assist',goal:text.trim()}
+    if(/^(?:云电脑|终端|浏览器|专属浏览器|桌面|网页|页面|链接|按钮|视频|游戏|应用|设置|任务|窗口|主页|首页)$/u.test(link.label))return
+    if(link.label.length<=120&&/^[\p{Script=Han}a-z0-9][\p{Script=Han}a-z0-9 ·_-]*$/iu.test(link.label)&&
+      (/\p{Script=Han}/u.test(link.label)||/链接|按钮|这个|页面|网页|点击|点开/u.test(task))){
+      return {op:'observe',target:link.label.replace(/(?:的)?(?:链接|按钮)$/u,'').trim()}
+    }
+  }
+  if(/(?:当前|这个|这一|这)(?:网页|页面|页)|^(?:网页|页面)[里上中]|云电脑(?:的)?浏览器|专属浏览器/u.test(text)&&
+    /^(?:总结|概括|分析|解释|提炼|归纳|介绍|翻译|对比|比较|列出|找出|查找|提取|找一?下|找找|有(?:什么|哪些|没有)|是(?:干嘛|做什么|干什么|讲什么)|关于|包含)/u.test(task.replace(/^(?:现在|目前)/u,'').replace(onPage,'')))
+    return {op:'assist',goal:text.trim()}
+}

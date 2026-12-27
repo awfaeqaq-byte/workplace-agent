@@ -1,0 +1,12 @@
+.fs-join,.fs-progress{border:1px solid var(--rule);border-radius:12px;min-width:0;margin:0;padding:14px;display:grid;gap:12px;line-height:1.55;background:var(--surface-soft)}
+.fs-join legend{padding:0 5px;font-size:14px;font-weight:600;color:var(--ink)}
+.fs-choices,.fs-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:10px}
+.fs-choices button,.fs-fields input{padding:9px 12px;border:1px solid var(--rule);border-radius:9px;min-width:0;background:var(--paper);font-size:14px;text-align:left}
+.fs-choices button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.fs-choices button small{display:block;font-weight:400}
+.fs-fields label{display:grid;gap:5px;font-size:13px;min-width:0}
+.fs-join small,.fs-progress small,.fs-join details{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.fs-join summary{cursor:pointer;color:var(--accent);font-weight:550}
+.fs-join details p{margin:8px 0}
+.fs-join [role=alert],.fs-progress p{font-size:13px;color:#904326;margin:0}
+.fs-progress{gap:5px}

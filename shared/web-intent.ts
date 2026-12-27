@@ -111,12 +111,16 @@ const baiduSearch=/^(?:使用|用|在|通过|打?开)?\s*百度(?:上|里)?\s*(?
 const search=/^(?:上网|联网|在线|在网上|网上)?\s*(?:搜索|搜搜|搜|检索)(?:一下|一搜|下)?\s*[:：]?\s*/i
 const open=/^(?:打?开|访问|进入|前往|浏览|点开)(?:一下)?\s*[:：]?\s*/
 const homepages:[RegExp,string][]=[
+  [/^(?:抖音|douyin)(?:\s*(?:官网|首页|主页|网页版|推荐页?))?$/i,'https://www.douyin.com/'],
   [/^(?:小红书|xiaohongshu)(?:\s*(?:官网|首页|主页))?$/i,'https://www.xiaohongshu.com/'],
   [/^(?:b\s*站|哔哩哔哩|bilibili)(?:\s*(?:官网|首页|主页))?$/i,'https://www.bilibili.com/'],
   [/^(?:百度|baidu)$/i,'https://www.baidu.com/'],
   [/^(?:必应|bing)$/i,'https://www.bing.com/'],
   [/^(?:维基百科|wikipedia)$/i,'https://zh.wikipedia.org/'],
 ]
+export function isKnownHomepage(url:string):boolean{
+  return homepages.some(([,link])=>link===url)
+}
 const unsafe=/[\p{Cc}\p{Cf}]|(?:凭据|隐私|机密|内部|内网|客户|合同|工作区|手机号|邮箱|身份证|银行卡|验证码|口令|密码|令牌|密钥)|\d{8,}|(?:cookie|bearer|passw(?:or)?d|token|secret|api[_ -]?key|private[_ -]?key)/iu
 const additionalAction=/然后|接着|同时|再(?:去|帮|给|点|把|将|告诉|做|看)|并|以及|截图|打开|点开|点击|播放|下载|保存|写入|登录|注册|发送|发给|转发|翻译|总结|概括|归纳|读取|这句话|取消|停止|别|不许|以后|每天|定时|提醒|搜一下|搜索|检索/
 const complex=/^(?:框|按钮|引擎|结果)|\b(?:then|and|open|search|save|click)\b/i
@@ -127,6 +131,35 @@ export const privateWebInput=hasMeetingAccess
 export const meetingBoundary='这是会议邀请或入会信息。请在会议管家中核对，不会交给网页浏览器。'
 export function unsafeWebText(text:string){
   return !text.isWellFormed()||text.length>2048||unsafe.test(text)||containsSecretLike(text)||privateWebInput(text)
+}
+
+// Only consume complete navigation requests. In particular, an introductory
+// reminder about the assistant's browser is not a general license to discard
+// text before a comma, or to treat a quoted instruction as an action.
+const browserReminder=/^(?:你(?:的)?|管家的)(?:(?:这台)?云电脑(?:上|里面?|中)?)?(?:不是|不就)?有(?:一个|个)?(?:专属)?浏览器(?:吗|么|嘛)?[，,？?]/
+const inBrowser=/^(?:在|用|使用|通过|打开|启动)?(?:(?:你的?|管家的)?云电脑(?:上|里面?|中)?(?:的?(?:专属)?浏览器)?|(?:你的?|管家的)?(?:专属)?浏览器|网页)(?:上|里面?|中)?[，,]?(?:然后|再)?/
+const feedAction=/^(?:去)?(?:刷(?:一?刷|一?下|一?会儿?)?|逛(?:一?逛|一?下)?|看(?:一?看|一?下)|浏览(?:一下)?|访问|进入|前往|点开|打?开(?:一下)?)(.+)$/
+const siteEnding=/(?:看看|看下|看一下|刷一?刷|不就(?:行|可以)了|就行了?)?[吧呀啊呗]?[。！？!?]?$/u
+function siteRequest(text:string){
+  const line=text.replace(/\s+/gu,'')
+  const reminder=browserReminder.test(line)
+  let request=line.replace(browserReminder,'').replace(/^你(?=帮我|给我|替我|打开|刷|逛|看看)/,'').replace(polite,'')
+  if(reminder)request=request.replace(/^(?:在里面?|在这里|用它|用这个)/,'')
+  const modal=request.match(/^(?:你)?(?:能不能|可不可以|能否|可以|能)(帮我|替我|给我)?/)
+  if(modal)request=request.slice(modal[0].length)
+  // “能不能打开 B 站” is a capability question. Require a task qualifier.
+  if(modal&&!modal[1]&&!/刷(?:下|一下|一刷)|看看|看一下|逛逛/.test(request)&&
+    !(/能不能|可不可以/.test(modal[0])&&/^(?:刷|逛)/.test(request)))return
+  const via=request.match(inBrowser)
+  if(via)request=request.slice(via[0].length).replace(polite,'')
+  const direct=request.match(feedAction)
+  const visit=request.match(/^(?:去|上|到)(.+?)(?:看一?看|刷(?:一?下|一?刷|几个视频)|逛一?逛)[吧呀啊]?[。！？!?]?$/u)
+  const name=visit?.[1]??direct?.[1].replace(siteEnding,'')??(via?.[0].startsWith('打开')?request.replace(siteEnding,''):'')
+  if(name)return homepages.find(([pattern])=>pattern.test(name))?.[1]
+}
+
+export function publicSiteRequest(text:string):string|undefined{
+  if(!unsafeWebText(text))return siteRequest(text)
 }
 
 function destination(value:string){
@@ -150,6 +183,8 @@ function destination(value:string){
 // from a longer message or infer a search term from previous turns.
 export function webIntent(text:string):WebIntent|null{
   if(unsafeWebText(text))return null
+  const homepage=siteRequest(text)
+  if(homepage)return {kind:'open',target:homepage}
   const line=text.trim().replace(/[。！!]$/,'').trim().replace(polite,'')
   const via=line.match(browser)
   const action=via?line.slice(via[0].length).replace(next,'').replace(polite,''):line

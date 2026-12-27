@@ -1,5 +1,6 @@
 import {deadlineOf,fragments,identify,timeOnlyChange} from './meeting-desk.ts'
 import type {TranscriptLine} from './meeting-minutes.ts'
+import type {FeishuState} from './feishu-meeting.ts'
 
 export type RoomLink={id:string;rev:number;alias:string;recheck:boolean}
 export type RoomInvite={consent:true;auto:boolean;link?:RoomLink;share?:true;minutes?:true}
@@ -9,6 +10,8 @@ export type RoomNote={
   detail:string;due?:string;jobId?:string
 }
 export type RoomView={
+  feishu?:FeishuState
+  checkFeishuRoster?:true
   id:string;rev:number;started:string;expires:string;state:'listening'|'ended'|'revoked'
   auto:boolean;link?:RoomLink;checked?:boolean;share?:true;minutes?:true
   batches:number;characters:number;created:number;notes:RoomNote[];edits?:number
