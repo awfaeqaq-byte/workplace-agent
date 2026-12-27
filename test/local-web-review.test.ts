@@ -101,3 +101,15 @@ test('网页草稿 · 对照后的两页续问只询问范围，明确当前页�
   assert.equal(webTask('总结这两条',{...pair,workspace:undefined}),null)
   assert.equal(webTask('总结这两条',{...pair,model:'other'}),null)
 })
+
+test('网页草稿 · 小红书无法核对时只建议用户原话中的词，换来源必须重新发送',()=>{
+  const web:WebEvidence={...evidence,automatic:true,scope:'unread',state:'incomplete',searchSite:'小红书',publicTopic:'教培'}
+  const r={...turn(web),text:'帮我看看小红书上教培的信息',refs:[],model:'Codex'}
+  const choices=(t:Turn)=>webChoices(t,desk,true,true).drafts
+  const alt='用百度搜 小红书 教培，概括搜索结果'
+  assert.ok(choices(r).includes(alt))
+  assert.deepEqual(webTask(alt),{intent:{kind:'search',target:'小红书 教培'},summarize:true})
+  assert.ok(!choices({...r,text:'看看小红书的风景'}).includes(alt))
+  assert.ok(!webChoices(r,{...desk,webStep:'expired'},true,true).drafts.includes(alt))
+  assert.ok(!webChoices(r,{...desk,owner:'human'},true,true).drafts.includes(alt))
+})

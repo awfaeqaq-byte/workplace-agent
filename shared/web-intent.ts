@@ -8,6 +8,20 @@ import type {WorkspaceState} from './workspace.ts'
 
 export type WebIntent={kind:'open'|'search';target:string;siteName?:string}
 
+const searchPages={
+  'B 站':'https://search.bilibili.com/all',
+  '小红书':'https://www.xiaohongshu.com/search_result',
+} as const
+export function nativeSearchSite(url:string){
+  if(!URL.canParse(url))return
+  const page=new URL(url)
+  if(page.origin+page.pathname===searchPages.小红书+'/')return '小红书'
+  return (Object.keys(searchPages) as (keyof typeof searchPages)[]).find(site=>searchPages[site]===page.origin+page.pathname)
+}
+export function nativeSearch(site:keyof typeof searchPages,query:string):WebIntent{
+  return {kind:'open',target:searchPages[site]+'?keyword='+encodeURIComponent(query)}
+}
+
 export function webReview(turn:Turn):WebEvidence|'legacy'|undefined{
   if(!turn.workspace)return
   const evidence=turn.steps.at(-1)?.web
@@ -24,7 +38,7 @@ function correctionDraft(text:string,site:WebEvidence['searchSite']){
   const intent=task?.intent
   let term=task?.refine
   if(site==='百度'&&intent?.kind==='search')term=intent.target
-  if(site==='B 站'&&intent?.kind==='open'&&intent.target.startsWith('https://search.bilibili.com/all?keyword='))
+  if(intent?.kind==='open'&&nativeSearchSite(intent.target)===site)
     term=new URL(intent.target).searchParams.get('keyword')??undefined
   if(!term)return
   const draft='改搜 '+term
@@ -45,6 +59,17 @@ export function webChoices(turn:Turn,desk:WorkspaceState|null|undefined,ready:bo
   if(desk.state!=='idle'||desk.running)return stop('待工作区就绪后再核对网页。')
   const canRead=computer||turn.refs.length>0||turn.model==='本机浏览器'||review!=='legacy'&&review.state==='empty'
   const read=['重新读取当前页面']
+  // A failed native search cannot silently send the same words elsewhere.
+  // Offer only an editable draft using a literal span from this user's turn.
+  if(review!=='legacy'&&review.automatic&&review.searchSite==='小红书'&&review.publicTopic&&
+    (review.state==='login'||review.state==='incomplete')&&review.marker&&review.marker===desk.webStep&&review.epoch===desk.epoch&&
+    turn.text.includes(review.publicTopic)&&!unsafeWebText(turn.text)){
+    const target='小红书 '+review.publicTopic
+    const draft='用百度搜 '+target+'，概括搜索结果'
+    const parsed=webTask(draft)
+    if(parsed?.intent?.kind==='search'&&parsed.intent.target===target&&parsed.summarize&&!parsed.result&&!parsed.file)
+      return stop('可换用公开网页。发送后百度会收到搜索词。',[draft,...(review.state==='login'?[]:read)])
+  }
   if(review!=='legacy'&&review.state==='login')return stop('请改用无需登录的公开来源。')
   if(review!=='legacy'&&review.state==='verification'){
     if(review.epoch===undefined||review.epoch>=desk.epoch)return stop('请亲自接管电脑，完成网站验证后交还管家。')
@@ -81,10 +106,12 @@ const polite=/^(?:请(?:你)?|麻烦(?:你)?|劳烦(?:你)?)?\s*(?:帮我|替我
 const browser=/^(?:(打?开|启动|在|用|使用|通过)\s*(?:一下|一个|个)?\s*)?(?:浏览器|网页|网址|网站)(?:上|里|中)?\s*/
 const next=/^[,，]?\s*(?:然后|并且|并|再)?\s*/
 const site=/^(?:在|到|去|上|用|使用|进入|访问|打?开)?\s*(?:b\s*站|哔哩哔哩|bilibili)(?:\s*(?:官网|首页))?(?:上|里|内|中)?\s*/i
+const redNote=/^(?:在|到|去|上|用|使用|进入|访问|打?开)?\s*(?:小红书|xiaohongshu)(?:\s*(?:官网|首页))?(?:上|里|内|中)?\s*/i
 const baiduSearch=/^(?:使用|用|在|通过|打?开)?\s*百度(?:上|里)?\s*(?=[,，]?\s*(?:搜|检索))/
 const search=/^(?:上网|联网|在线|在网上|网上)?\s*(?:搜索|搜搜|搜|检索)(?:一下|一搜|下)?\s*[:：]?\s*/i
 const open=/^(?:打?开|访问|进入|前往|浏览|点开)(?:一下)?\s*[:：]?\s*/
 const homepages:[RegExp,string][]=[
+  [/^(?:小红书|xiaohongshu)(?:\s*(?:官网|首页|主页))?$/i,'https://www.xiaohongshu.com/'],
   [/^(?:b\s*站|哔哩哔哩|bilibili)(?:\s*(?:官网|首页|主页))?$/i,'https://www.bilibili.com/'],
   [/^(?:百度|baidu)$/i,'https://www.baidu.com/'],
   [/^(?:必应|bing)$/i,'https://www.bing.com/'],
@@ -98,6 +125,9 @@ const complex=/^(?:框|按钮|引擎|结果)|\b(?:then|and|open|search|save|clic
 // the same invitation guard, including encoded and protocol-less addresses.
 export const privateWebInput=hasMeetingAccess
 export const meetingBoundary='这是会议邀请或入会信息。请在会议管家中核对，不会交给网页浏览器。'
+export function unsafeWebText(text:string){
+  return !text.isWellFormed()||text.length>2048||unsafe.test(text)||containsSecretLike(text)||privateWebInput(text)
+}
 
 function destination(value:string){
   const known=homepages.find(([name])=>name.test(value))
@@ -119,13 +149,14 @@ function destination(value:string){
 // Narrow shortcut for a single explicit action. Do not extract a command
 // from a longer message or infer a search term from previous turns.
 export function webIntent(text:string):WebIntent|null{
-  if(!text.isWellFormed()||text.length>2048||unsafe.test(text)||containsSecretLike(text)||privateWebInput(text))return null
+  if(unsafeWebText(text))return null
   const line=text.trim().replace(/[。！!]$/,'').trim().replace(polite,'')
   const via=line.match(browser)
   const action=via?line.slice(via[0].length).replace(next,'').replace(polite,''):line
   const bilibili=action.match(site)
+  const xhs=action.match(redNote)
   const engine=action.match(baiduSearch)
-  const prefix=bilibili??engine
+  const prefix=bilibili??xhs??engine
   const queryAction=prefix?action.slice(prefix[0].length).replace(next,'').replace(polite,''):action
   const verb=queryAction.match(search)
   if(verb){
@@ -133,7 +164,7 @@ export function webIntent(text:string):WebIntent|null{
     const topic=/^会议(?:总结|纪要|摘要)(?:模板|工具|格式|软件|教程|范文|开源项目)?$/.test(target)
     if(!target||target.length>300||!topic&&(indirect(target)||additionalAction.test(target))||complex.test(target)||
       !/^[\p{L}\p{N}][\p{L}\p{N} .+#_-]*$/u.test(target))return null
-    if(bilibili)return {kind:'open',target:'https://search.bilibili.com/all?keyword='+encodeURIComponent(target)}
+    if(bilibili||xhs)return nativeSearch(bilibili?'B 站':'小红书',target)
     // An exact known site name is a navigational query. Expose the resolved
     // domain before sending and keep an explicit engine request literal.
     const match=!engine&&homepages.find(([name])=>name.test(target))
@@ -165,8 +196,13 @@ export type WebTask={
 export function localSearchSite(url:string){
   if(!URL.canParse(url))return
   const page=new URL(url)
-  if(page.origin==='https://search.bilibili.com'&&page.pathname==='/all'||page.origin==='https://www.bilibili.com')return 'B 站'
+  if(page.origin==='https://www.bilibili.com')return 'B 站'
+  if(page.origin==='https://www.xiaohongshu.com'&&page.pathname==='/')return '小红书'
   if(page.origin==='https://www.baidu.com'&&(page.pathname==='/'||page.pathname==='/s'))return '百度'
+  return nativeSearchSite(url)
+}
+function unranked(intent:WebIntent|undefined){
+  return intent?.kind==='open'&&(!nativeSearchSite(intent.target)||!new URL(intent.target).searchParams.get('keyword'))
 }
 const again=/^(?:再|改|接着|继续|换个词|换个关键词|站内|在这里面?|在里面|在里边|在这个网站[里内]?|在当前站点|在站内)\s*(?:再)?\s*((?:搜索|搜|检索).+)$/u
 const continuation=/^(?:再|接着|继续)(?=(?:打?开|点开|点击|查看|看|读一下|总结|概括|向上|向下|往上|往下))/
@@ -197,7 +233,7 @@ const summaryClause=/^(?:总结|概括|归纳)(?:一下)?(?:这个|该|当前|�
 const saveClause=/^(?:(?:把|将)(标题和正文|网页内容|标题|正文|内容|结果|摘要))?(?:保存为|另存为|写入|存为)\s*[:：]?\s*([\p{L}\p{N}_][\p{L}\p{N}_. ()-]{0,94}\.(?:txt|md))$/iu
 
 export function webTask(text:string,previous?:Turn):WebTask|null{
-  if(!text.isWellFormed()||text.length>2048||unsafe.test(text)||containsSecretLike(text)||privateWebInput(text))return null
+  if(unsafeWebText(text))return null
   const line=text.trim().replace(/[。！!]$/,'').trim().replace(polite,'')
   const compare=comparisonRequest(line)
   if(compare)return {compare}
@@ -231,7 +267,7 @@ export function webTask(text:string,previous?:Turn):WebTask|null{
       // An ordinal makes a full site name a literal search, not a shortcut
       // to the site's homepage, where no ordered search results exist.
       if(task.intent?.siteName)task.intent={kind:'search',target:task.intent.siteName}
-      if(task.intent?.kind==='open'&&!task.intent.target.startsWith('https://search.bilibili.com/all?keyword='))return null
+      if(unranked(task.intent))return null
       task.result='一二三123'.indexOf(ordinal[1])%3+1
       phase=1
       part=ordinal[2]
@@ -245,7 +281,7 @@ export function webTask(text:string,previous?:Turn):WebTask|null{
     const reading=part.match(readClause)
     if(phase<2&&reading){
       task.view=reading[1]==='标题'?'title':/结果|前三条/.test(reading[1]??'')?'results':'text'
-      if(task.view==='results'&&(task.result||task.nextResult||task.intent?.kind==='open'&&!task.intent.target.startsWith('https://search.bilibili.com/all?keyword=')))return null
+      if(task.view==='results'&&(task.result||task.nextResult||unranked(task.intent)))return null
       if(!task.intent&&!task.refine&&!task.result&&!task.scroll&&!task.returnResults&&!task.nextResult&&currentPage.test(part))task.current=true
       phase=2
       continue

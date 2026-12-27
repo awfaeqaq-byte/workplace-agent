@@ -46,7 +46,8 @@ function WebReview({review,choices,reuse,disabled}:{
     <div className="nx-web-status">
       <strong><Icon size={15} aria-hidden="true"/>{primary}</strong>
       {limits&&<span>{limits}</span>}
-      {summary&&<span>{summary==='skipped'?'未调用 Codex。':summary==='returned'?'Codex 已返回响应。':'已请求 Codex，未收到完整响应。'}</span>}
+      {summary&&<span>{summary==='skipped'?(review.automatic?'Codex 已选择浏览器，未生成摘要。':'未调用 Codex。'):
+        summary==='returned'?'Codex 已返回响应。':'已请求 Codex，未收到完整响应。'}</span>}
       {choices?.hint&&<span>{choices.hint}</span>}
     </div>
     {choices&&choices.drafts.length>0&&reuse&&<div className="nx-web-drafts" role="group" aria-label="填入草稿，不会发送">

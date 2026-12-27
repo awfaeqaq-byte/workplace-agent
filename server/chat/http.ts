@@ -11,13 +11,15 @@ import {localBrowserMode} from '../agent/sandbox.ts'
 import {registerWorkspaces} from '../agent/http.ts'
 import {recordCompanionTurn} from '../companion/chat.ts'
 import {respondComputer} from '../agent/loop.ts'
+import {browserChoice} from '../agent/browser-choice.ts'
 
 const stamp=z.strictObject({id:z.uuid(),rev:z.number().int().positive()})
 const safeText=(size:number)=>z.string().trim().min(1).max(size).refine(t=>!sensitive(t))
+const workspace=z.strictObject({client:z.uuid(),id:z.uuid().optional()})
 const message=stamp.extend({
   text:safeText(2000),source:z.enum(Object.keys(sources) as [Source,...Source[]]),
   expired:z.boolean().optional(),
-  computer:z.strictObject({client:z.uuid(),id:z.uuid().optional()}).optional(),
+  computer:workspace.optional(),autoBrowser:workspace.optional(),
   edited:z.strictObject({key:z.uuid(),content:safeText(4000)}).optional(),
 })
 const save=stamp.extend({key:z.uuid(),content:safeText(4000),confirmed:z.literal(true)})
@@ -96,7 +98,9 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
       if(input.source!=='auto'&&input.source!=='general')fail(404)
       input.source='general'
     }
-    if(input.computer&&(input.edited||input.source!=='auto'||req.headers['x-session-revision']!==String(s.rev)))fail(409,'电脑工作区的身份或资料来源有变化，请重试。')
+    if(input.autoBrowser&&(input.computer||s.device||input.expired||engineStatus().provider!=='codex'))
+      fail(409,'当前会话无法自动浏览，请刷新后重试。')
+    if((input.computer||input.autoBrowser)&&(input.edited||input.source!=='auto'||req.headers['x-session-revision']!==String(s.rev)))fail(409,'电脑工作区的身份或资料来源有变化，请重试。')
     await exclusive(s,async signal=>{
       const thread=await readThread(pool,s)
       checkStamp(thread,input)
@@ -116,11 +120,27 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
       }
       const keepAlive=setInterval(()=>{if(!cancel.aborted&&!res.destroyed)res.write('\n')},12_000)
       try{
+        // Ordinary chat does not even allocate a browser until the model
+        // selects a validated, read-only action. Never pass the proposal
+        // through the request schema or let clients supply a model decision.
+        const auto=input.autoBrowser
+        const browse=auto&&!thread.pins.companion?async()=>{
+          const plan=await browserChoice(input.text,cancel)
+          if(!plan)return
+          cancel.throwIfAborted()
+          if(!paired(req))fail(403,unpaired)
+          checkStamp(await readThread(pool,s),input)
+          await checkPins(pool,s,thread.pins)
+          cancel.throwIfAborted()
+          const desk=workspaces.ensure(s,auto.id)
+          if(desk.snapshot(auto.client).owner!=='agent')fail(409,'有人正在接管工作区，请交还后再试。')
+          return respondComputer(pool,s,thread,input.text,desk,emit,cancel,plan)
+        }:undefined
         const result=input.computer?
           await respondComputer(pool,s,thread,input.text,workspaces.ensure(s,input.computer.id),emit,cancel):
-          await respond(pool,s,thread,input,emit,cancel)
+          await respond(pool,s,thread,input,emit,cancel,browse)
         const last=result.turns.at(-1)
-        if(!input.computer&&last&&!cancel.aborted)await recordCompanionTurn(pool,s,last).catch(()=>{})
+        if(last&&!last.workspace&&!cancel.aborted)await recordCompanionTurn(pool,s,last).catch(()=>{})
         await checkPins(pool,s,result.pins)
         emit({type:'done',view:view(result)})
       }catch(error){

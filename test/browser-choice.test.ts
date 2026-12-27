@@ -1,0 +1,56 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {allowedTools} from '../server/agent/loop.ts'
+import {browserChoice} from '../server/agent/browser-choice.ts'
+import type {generate} from '../server/chat/interactive.ts'
+
+const signal=new AbortController().signal
+const goal='帮我看看小红书上教培的信息'
+const reply=(action:string,target=''):typeof generate=>async()=>JSON.stringify({action,target})
+test('模型选网页 · 同一句话可以选择不浏览，也可以仅检索本轮指定的站点和主题',async()=>{
+  assert.equal(await browserChoice(goal,signal,reply('none')),null)
+  const plan=await browserChoice(goal,signal,async(messages,options)=>{
+    assert.equal(messages.length,2)
+    assert.equal(messages[1].content,goal)
+    assert.match(JSON.stringify(options.jsonSchema),/xiaohongshu/)
+    return JSON.stringify({action:'xiaohongshu',target:'教培'})
+  })
+  assert.deepEqual(plan,{intent:{kind:'open',target:'https://www.xiaohongshu.com/search_result?keyword='+encodeURIComponent('教培')},summarize:true})
+  assert.deepEqual(await browserChoice('只看小红书上的教培信息',signal,reply('xiaohongshu','教培')),plan)
+  assert.deepEqual(await browserChoice('这周机械臂价格怎么样？',signal,reply('search','机械臂 价格')),
+    {intent:{kind:'search',target:'机械臂 价格'},summarize:true})
+  assert.match((await browserChoice('B站最近流行哪些露营装备',signal,reply('bilibili','露营装备')))?.intent?.target??'',/^https:\/\/search\.bilibili\.com\//)
+  assert.deepEqual(await browserChoice('看看 https://example.org/news 的重点',signal,reply('open','https://example.org/news')),
+    {intent:{kind:'open',target:'https://example.org/news'},summarize:true})
+})
+test('模型选网页 · 禁网、引用、业务数据和本地任务不会交给选网页的模型',async()=>{
+  const infer:typeof generate=async()=>assert.fail('不应请求模型选择站点')
+  for(const text of ['别去小红书看教培','不许去小红书看教培','只需解释小红书教培的含义','不要实际动手，看看小红书教培的案例','不要联网，'+goal,'别搜，'+goal,'仅根据我的资料分析','翻译“'+goal+'”','同事说：'+goal,
+    '假如我让你去小红书找教培','只看本地文件 report.txt','帮我看看内部合同','分析这份客户资料','查找我公司邮箱',
+    '请打开 meet.google.com/aaa-bbbb-ccc','输入验证码 123456','do not browse, what is new on the internet?',
+    '看看 team@example.com 的主页','查看 http://127.0.0.1/a','总结当前网页','在 B 站搜机械臂'])
+    assert.equal(await browserChoice(text,signal,infer),null,text)
+})
+test('模型选网页 · 拒绝凭空生成的站点、任意 URL、旧词、文件动作和额外参数',async()=>{
+  for(const proposed of [
+    {action:'search',target:'内部资料'},{action:'bilibili',target:'教培'},{action:'open',target:'https://example.org/'},
+    {action:'xiaohongshu',target:'教培 低价'},{action:'search',target:'教培',file:'x.txt'},
+    {action:'search',target:'教培'},{action:'write_file',target:'教培'},{action:'xiaohongshu',target:''}
+  ]){
+    await assert.rejects(browserChoice(goal,signal,async()=>JSON.stringify(proposed)),/本轮/)
+  }
+  await assert.rejects(browserChoice(goal,signal,async()=>'broken'),/本轮/)
+  await assert.rejects(browserChoice(goal,signal,async()=>'{"action":"none","action":"xiaohongshu","target":"教培"}'),/本轮/)
+  await assert.rejects(browserChoice('天气怎么样',signal,reply('search','天 气气')),/本轮/)
+  await assert.rejects(browserChoice('看看 https://example.org/help',signal,reply('open','https://example.org/')),/本轮/)
+  await assert.rejects(browserChoice('本周有哪些公开展会',AbortSignal.abort(),reply('search','展会')),{name:'AbortError'})
+  const ctrl=new AbortController()
+  await assert.rejects(browserChoice(goal,ctrl.signal,async()=>{ctrl.abort();return '{"action":"xiaohongshu","target":"教培"}'}),{name:'AbortError'})
+})
+
+test('明确禁止外查时，电脑模式不能再从旧规划路径发起搜索',()=>{
+  for(const text of ['别搜，'+goal,'不用查，帮我查一下今天的天气','不要联网，打开百度','do not search for puppies']){
+    const allowed=allowedTools(text,'',[],[],12)
+    assert.ok(!allowed.includes('search')&&!allowed.includes('open'),text)
+  }
+})

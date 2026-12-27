@@ -1,6 +1,6 @@
 import {setTimeout as wait} from 'node:timers/promises'
 import type {Ref,WebEvidence} from '../../shared/chat.ts'
-import {localSearchSite,type WebIntent,type WebTask} from '../../shared/web-intent.ts'
+import {localSearchSite,nativeSearch,nativeSearchSite,type WebIntent,type WebTask} from '../../shared/web-intent.ts'
 import {sensitive} from '../chat/content.ts'
 import {Workspace,localMessage,plain} from './workspace.ts'
 import {home,publicAddress} from './network.ts'
@@ -10,6 +10,7 @@ import {describePair,readPair,rememberRead,type ReadingList} from './web-compari
 export const verificationNotice='站点要求人工验证，已暂停。请在浏览器中核对页面，或指定其他公开来源。'
 export const unavailableNotice='目标页面暂时不可访问，未能核对网页内容。'
 const loginNotice='网站要求登录后才能查看搜索结果，已暂停。没有打开其他推荐内容。'
+const noteLogin='小红书要求登录后才能查看笔记，已暂停。未读取笔记正文。'
 const noMatchNotice='搜索页显示没有匹配结果。没有打开推荐内容，也没有生成摘要或保存文件。'
 // The browser writes this header immediately after the tab position. Do
 // not infer a search status from arbitrary body text or link labels.
@@ -26,6 +27,9 @@ export function pageIssue(snapshot:string){
     /(?:请完成(?:下方|以下)?(?:安全|人机)?验证|请(?:输入|填写)验证码|拖动滑块[^\n]{0,10}验证|访问过于频繁|verify you are human)/i.test(body))return verificationNotice
   if(/^(?:Access denied|Forbidden\b|[45]\d\d\b|页面不存在|拒绝访问|访问受限|无法访问此网站)/i.test(title))return unavailableNotice
   if(searchStatus(snapshot)==='login')return loginNotice
+  if(address?.origin==='https://www.xiaohongshu.com'&&(
+    /^(?:登录\s*[-–·]\s*小红书|小红书\s*[-–·]\s*登录)$/.test(title)||
+    /^登录后(?:可|才可|才能)?(?:查看|阅读)(?:完整)?(?:笔记|全文|更多精彩内容)[。！!]?$/m.test(body)))return noteLogin
   return ''
 }
 
@@ -43,18 +47,25 @@ export function navigationResult(intent:WebIntent,snapshot:string):Navigation{
   if(!raw||raw===home||!URL.canParse(raw)||title==='正在跳转')return stopped('尚未到达目标页面，请查看本机浏览器。')
   const url=new URL(publicAddress(raw))
   const body=plain(snapshot.split(/\n正文[^\n]*\n/)[1]??'',250)
-  const siteSearch=intent.kind==='open'&&intent.target.startsWith('https://search.bilibili.com/all?keyword=')
+  const siteSearch=intent.kind==='open'?nativeSearchSite(intent.target):undefined
   const resultTitles=[...heading.matchAll(/^结果标题 (.+)$/gm)].map(m=>plain(m[1],100)).filter(Boolean)
-  const site=siteSearch?'B 站':searchEngine.name
+  const site=siteSearch??searchEngine.name
   if(intent.kind==='search'||siteSearch){
-    const query=siteSearch?new URL(intent.target).searchParams.get('keyword')!:intent.target
+    const query=siteSearch?new URL(intent.target).searchParams.get('keyword'):intent.target
+    if(!query)return stopped('没有可核对的搜索词，请重新指定。')
     const expected=siteSearch?new URL(intent.target):new URL(searchEngine.url)
-    const matches=siteSearch?(url.searchParams.has('keyword')?url.searchParams.get('keyword')===query:
-      title.toLowerCase().includes(query.toLowerCase())):url.searchParams.get(searchEngine.param)===query
+    const samePage=siteSearch?nativeSearchSite(url.href)===siteSearch:
+      url.origin===expected.origin&&url.pathname===expected.pathname
     const params=url.searchParams.getAll(siteSearch?'keyword':searchEngine.param)
-    if(url.origin===expected.origin&&url.pathname===expected.pathname&&params.length===1&&params[0]===query&&searchStatus(snapshot)==='empty')
+    // Bilibili sometimes removes the query from the address. Only that
+    // provider can use its title as a fallback, never a note search.
+    const matches=params.length===1&&params[0]===query||
+      siteSearch==='B 站'&&!params.length&&title.toLowerCase().includes(query.toLowerCase())
+    if(samePage&&params.length===1&&params[0]===query&&searchStatus(snapshot)==='empty')
       return {...stopped(noMatchNotice),empty:true}
-    if(searchStatus(snapshot)||url.origin!==expected.origin||url.pathname!==expected.pathname||!matches||!resultTitles.length)
+    if(siteSearch==='小红书'&&samePage&&matches&&!resultTitles.length)
+      return stopped('已请求小红书搜索「'+query+'」，当前页面没有可核对的公开笔记标题。只读浏览器可能无法加载动态内容，不能据此判断没有相关笔记。')
+    if(searchStatus(snapshot)||!samePage||!matches||!resultTitles.length)
       return stopped('已请求'+site+'搜索「'+query+'」，但当前页面没有可核对的结果标题。请查看浏览器画面。')
     const items=resultTitles.slice(0,3)
     if(!siteSearch)expected.searchParams.set(searchEngine.param,query)
@@ -171,8 +182,8 @@ function searchAt(url:string):WebIntent|undefined{
   const base=parsed.origin+parsed.pathname
   if(base===searchEngine.url&&parsed.searchParams.get(searchEngine.param))
     return {kind:'search',target:parsed.searchParams.get(searchEngine.param)!}
-  if(base==='https://search.bilibili.com/all'&&parsed.searchParams.get('keyword'))
-    return {kind:'open',target:base+'?keyword='+encodeURIComponent(parsed.searchParams.get('keyword')!)}
+  const site=nativeSearchSite(url),term=parsed.searchParams.get('keyword')
+  if(site&&term)return nativeSearch(site,term)
 }
 function matchesDestination(requested:string,actual:string){
   const link=new URL(requested),arrived=new URL(actual)
@@ -216,7 +227,7 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
     if(scene!==undefined&&scene!==desk.pageVersion)throw Error(stale)
   }
   const pause=(reason:string,state:WebEvidence['state']='incomplete'):Navigation=>{
-    const status=reason.includes(verificationNotice)?'verification':reason.includes(loginNotice)?'login':reason===stale?'changed':state
+    const status=reason.includes(verificationNotice)?'verification':reason.includes(loginNotice)||reason.includes(noteLogin)?'login':reason===stale?'changed':state
     desk.note('需要核对网页',reason,evidence(status))
     return {text:reason,refs,question:true}
   }
@@ -278,10 +289,9 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
       }
       if(task.refine){
         const site=current&&localSearchSite(current.url)
-        if(!site)return pause('当前站点不支持直接续搜。请明确说「在 B 站搜…」或「用百度搜…」。')
+        if(!site)return pause('当前站点不支持直接续搜。请说「在小红书搜…」「在 B 站搜…」或「用百度搜…」。')
         list=undefined
-        navigation=site==='B 站'?{kind:'open',target:'https://search.bilibili.com/all?keyword='+encodeURIComponent(task.refine)}:
-          {kind:'search',target:task.refine}
+        navigation=site==='百度'?{kind:'search',target:task.refine}:nativeSearch(site,task.refine)
       }else if(task.chooseAnother||task.nextResult||task.returnResults||result){
         if(!list||!current)return pause('上一轮没有可以返回的搜索列表。请先搜索，再指定第几条。')
         const onList=desk.documentKey===list.source
@@ -451,7 +461,7 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
       const summary=await summarize({title:page.title,text},lease.signal).then(value=>value.trim(),()=>undefined)
       await review()
       if(!summary||sensitive(summary))return pause('已读取页面，暂时无法生成可核对的摘要。可查看下方网页依据，或稍后重新总结当前页。')
-      answer=(listing?'根据当前可见的搜索标题整理':scope==='video'?'根据当前可见的视频简介整理，未播放或转写视频':
+      answer=(listing?'根据'+(nativeSearchSite(page.url)??'')+'当前可见的搜索标题整理':scope==='video'?'根据当前可见的视频简介整理，未播放或转写视频':
         '根据「'+page.title+'」当前可见内容整理')+'\n'+summary.slice(0,2400).toWellFormed()
     }
     if(task.file){

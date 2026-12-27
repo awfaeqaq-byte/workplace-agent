@@ -116,6 +116,48 @@ test('对话传输 · 切换电脑后不带编辑和业务路由，核对操作�
   assert.equal(requests,2)
 })
 
+test('对话传输 · 允许模型选择浏览器只附带工作区标识，收到选择事件后才通知界面',async t=>{
+  const codex:ChatView={...thread,engine:{...thread.engine,provider:'codex'}}
+  const autoBrowser={client:'browser',id:'isolated'}
+  const prompt='帮我看看小红书上教培的信息'
+  const events:ChatEvent[]=[]
+  endpoint(t,(_url,options)=>{
+    assert.deepEqual(JSON.parse(String(options.body)),{id:'one',rev:3,text:prompt,source:'auto',autoBrowser})
+    assert.equal(events.length,0)
+    return new Response(line({type:'browser'},{type:'done',view:next}))
+  })
+  await converse(11,signal,codex,prompt,'auto',e=>events.push(e),undefined,undefined,autoBrowser)
+  assert.deepEqual(events,[{type:'browser'}])
+})
+
+test('对话传输 · 仅对话、指定业务来源、编辑稿、显式电脑模式和未授权请求不附带自动浏览权限',async t=>{
+  const codex:ChatView={...thread,engine:{...thread.engine,provider:'codex'}}
+  const autoBrowser={client:'browser'}
+  const edited={key:'q',content:'私稿'}
+  endpoint(t,(_url,options)=>{
+    assert.ok(!Object.hasOwn(JSON.parse(String(options.body)),'autoBrowser'))
+    return new Response(line({type:'done',view:next}))
+  })
+  for(const source of ['general','sales'] as const)
+    await converse(11,signal,codex,turn.text,source,()=>{},undefined,undefined,autoBrowser)
+  await converse(11,signal,codex,turn.text,'auto',()=>{},edited,undefined,autoBrowser)
+  await converse(11,signal,codex,turn.text,'auto',()=>{},undefined,autoBrowser,autoBrowser)
+  await converse(11,signal,{...codex,expired:true},turn.text,'auto',()=>{},undefined,undefined,autoBrowser)
+  await converse(11,signal,codex,turn.text,'auto',()=>{})
+})
+
+test('对话传输 · 越权或损坏的浏览器事件不能打开工作区',async t=>{
+  const emitted:ChatEvent[]=[]
+  let data=''
+  endpoint(t,()=>new Response(data))
+  for(const invalid of [false,true]){
+    data=line(invalid?{type:'browser',url:'https://example.org'}:{type:'browser'},{type:'done',view:next})
+    await assert.rejects(converse(11,signal,thread,turn.text,'auto',e=>emitted.push(e),
+      undefined,undefined,invalid?{client:'browser'}:undefined),ChatIssue)
+  }
+  assert.deepEqual(emitted,[])
+})
+
 test('对话传输 · 拒收损坏、截断和跨对话数据，结果不明时不重复提交',async t=>{
   let calls=0,current=''
   endpoint(t,()=>{calls++;return new Response(current)})

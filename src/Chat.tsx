@@ -58,7 +58,9 @@ function EngineStatus({engine,sending,browsing}:{engine:Engine;sending:boolean;b
   </div>
 }
 
-function CodexScope({computer,mode,source,workspace,web,localReceipt}:{computer:boolean;mode:ChatMode;source:Source;workspace:string;web:WebTask|null;localReceipt:boolean}){
+function CodexScope({computer,mode,source,workspace,web,localReceipt,automatic}:{
+  computer:boolean;mode:ChatMode;source:Source;workspace:string;web:WebTask|null;localReceipt:boolean;automatic:boolean
+}){
   const [open,setOpen]=useState(false)
   const local=!!web&&!web.summarize||localReceipt
   const Icon=local?Monitor:Cloud
@@ -69,15 +71,17 @@ function CodexScope({computer,mode,source,workspace,web,localReceipt}:{computer:
         web?.summarize?'核对成功后才会将标题和可见文字交给 Codex 摘要，使用账户额度。':
         web?(web.intent||web.refine||web.result||web.nextResult?'网站可能收到访问请求或搜索词，本轮不调用 Codex。':'本机浏览器处理，本轮不调用 Codex。'):
         localReceipt?'上一轮由本机浏览器处理，未调用 Codex。输入新指令后可查看发送范围。':
-        computer?'由 Codex 规划时，指令、所需页面和工具结果会发往 Codex，使用账户额度。':
+        computer?'Codex 按需浏览，网站会收到搜索词或网址。指令、所需页面和工具结果会发往 Codex，使用账户额度。':
         source==='general'?'消息和本次对话中的通用问答或文稿会发往 Codex，使用账户额度。':
+        automatic?'消息和获准引用的资料会发往 Codex，使用账户额度。按需查网页时，网站会收到搜索词或网址。可选「仅对话」关闭浏览。':
         '消息和获准引用的资料会发往 Codex，使用账户额度。'}</span>
       <button type="button" onClick={()=>setOpen(true)} aria-haspopup="dialog">发送范围</button>
     </span></p>
     {open&&<Overlay title="哪些内容会发给 Codex？" sub={computer?workspace:'管家对话'} close={()=>setOpen(false)}>
       <div className="nx-scope-details">
         <p><strong>管家对话</strong>你主动发送消息时，Nexus 会将消息、相关对话上下文和获准引用的资料联网发给 Codex。「自动选择资料」会按问题挑选资料。</p>
-        <p><strong>仅对话</strong>除本次提问外，管家最多引用当前会话最近四轮通用问答或文稿，并可带入你编辑的通用文稿。不会读取个人记忆或其他业务对话。</p>
+        <p><strong>按需浏览</strong>选择「自动选择资料」或使用电脑模式时，Codex 可根据本轮提问决定是否查公开网页。网站会收到搜索词或网址。已核对的标题或可见文字可能发给 Codex 整理。</p>
+        <p><strong>仅对话</strong>关闭网页浏览。除本次提问外，管家最多引用当前会话最近四轮通用问答或文稿，并可带入你编辑的通用文稿。不会读取个人记忆或其他业务对话。</p>
         <p><strong>本机浏览器</strong>明确要求打开网址或搜索时，会在发送前显示浏览器提示。打开、搜索、读取和按序号选择结果由本机执行，外部网站会收到网址或搜索词。明确要求总结时，已核对的标题和当前可见文字会交给 Codex。请勿输入敏感信息。</p>
         <p><strong>电脑模式</strong>需要进一步分析或多步操作时，完成指令所需的页面内容和工具结果也可能发给 Codex。</p>
         <p><strong>额度与权限</strong>对话使用已登录的 Codex 账户额度。停止生成无法撤回已发出的内容。无人值守的定时巡查不会调用 Codex。执行中心须另选 Codex 并确认范围。单次委托可能调用多次，关闭页面后仍会继续。写入业务系统仍需批准。</p>
@@ -148,8 +152,8 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const canWatch=!team&&!view.expired&&!!view.id
   const candidate=canWatch&&comparison&&view.turns.find(t=>sameComparison(t,comparison))
   const unsaved=view.turns.some(t=>!t.saved&&edits.has(t.key)&&edits.get(t.key)!==t.output)
-  // Only explicit navigation in a local, paired chat can opt into the desk.
-  // The visible preview and the request must use the same decision.
+  // Explicit navigation keeps its local preview. Optional browsing does not
+  // create a workspace until the server confirms the model selected it.
   const briefPeriod=mode==='chat'&&!live&&!computer&&source==='auto'?briefIntent(text):undefined
   const meeting=mode==='chat'&&!live?chatMeeting(text.trim(),source,computer):null
   const plan=!meeting&&!hasMeetingAccess(text)&&!team&&engine.provider==='codex'&&mode==='chat'&&(computer||source==='auto')?
@@ -160,6 +164,9 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const readAgain=!!plan?.current&&!plan.summarize&&!plan.result&&!plan.scroll&&!plan.file&&last?.model==='本机浏览器'
   const stoppedSearch=['empty','login'].includes(last?.steps.at(-1)?.web?.state??'')
   const web=computer||plan?.intent||plan?.compare||last?.workspace&&(last.refs.length||readAgain||stoppedSearch)?plan:null
+  const automatic=!computer&&!web&&!team&&!view.expired&&!unsaved&&mode==='chat'&&source==='auto'&&
+    engine.provider==='codex'&&engine.state!=='missing'&&engine.state!=='error'&&!workspaceOffline&&
+    (!mounted||workspace?.state==='idle'&&workspace.owner==='agent'&&!workspace.running&&!workspace.fileOnly)
   // The separate reviewer accepts one address, never a truncated command.
   // Keep it available if a rejected send already opened computer mode.
   const reviewAddress=!disabled&&mode==='chat'&&!meeting&&(computer||source==='auto')&&
@@ -186,15 +193,15 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     setFind(false)
     if(replace)history.replaceState(history.state,'',next?'#/assistant?computer=1':'#/assistant')
   }
-  function revealWorkspace(){
+  function revealWorkspace(showWeb=browserNeeded){
     if(!computer)toggleComputer(true)
-    if(browserNeeded)desk.current?.showWeb()
+    if(showWeb)desk.current?.showWeb()
     setPane(true)
   }
   useEffect(()=>{
     const route=()=>{if(onChatPage())toggleComputer(computerLink(),false)}
     const screen=matchMedia('(min-width: 1021px)')
-    const resize=()=>{if(computer)setPane(screen.matches)}
+    const resize=()=>{if(computer)setPane(screen.matches);else if(!screen.matches)setPane(false)}
     window.addEventListener('hashchange',route)
     screen.addEventListener('change',resize)
     return ()=>{window.removeEventListener('hashchange',route);screen.removeEventListener('change',resize)}
@@ -303,7 +310,8 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     // React applies the mode switch after this event. Send the correct
     // request now instead of resubmitting from an effect after mounting.
     if(web)revealWorkspace()
-    const target=useComputer?{client,id:workspace?.id||undefined}:undefined
+    const target={client,id:workspace?.id||undefined}
+    let browsing=!!web
     const modified=doc&&!doc.saved?edits.get(doc.key)?.trim():undefined
     const allowedEdit=engine.provider!=='codex'||source!=='general'||doc?.desk==='general'
     const edited=!useComputer&&allowedEdit&&doc&&modified&&modified!==doc.output?{key:doc.key,content:modified}:undefined
@@ -313,10 +321,19 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     setLive({text:q,steps:[],refs:[],output:'',title:'',kind:'answer',computer:useComputer,stamp,id:view.id})
     try{
       const complete=await converse(sessionRev,req.signal,view,q,source,e=>{
-        if(req.signal.aborted)return
+        if(req.signal.aborted||active.current!==req)return
+        if(e.type==='browser'&&!browsing){
+          browsing=true
+          // Showing a read-only lookup must not enable computer tools on
+          // the next message. Keep replies visible on narrow screens.
+          setMounted(true)
+          desk.current?.showWeb()
+          setPane(wide())
+        }
         setLive(prev=>{
           if(!prev)return prev
           switch(e.type){
+            case 'browser':return {...prev,computer:true}
             case 'step':return {...prev,steps:[...prev.steps,e.step]}
             case 'refs':return {...prev,refs:e.refs}
             case 'start':return {...prev,title:e.title,kind:e.kind}
@@ -324,14 +341,14 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
             default:return prev
           }
         })
-      },edited,target)
+      },edited,useComputer?target:undefined,automatic&&!edited?target:undefined)
       if(!req.signal.aborted){setOverride(complete);setEngine(complete.engine)}
     }catch(e){
       if(active.current===req){
-        if(web&&!wide()&&!req.signal.aborted)setPane(false)
+        if(browsing&&!wide())setPane(false)
         setText(t=>t||q)
         if(req.signal.aborted)setNotice({
-          message:useComputer?browserOnly?'已停止电脑任务。已完成的操作会保留。':'已停止电脑任务。已完成的操作和文件会保留。':
+          message:useComputer||browsing?browserOnly?'已停止电脑任务。已完成的操作会保留。':'已停止电脑任务。已完成的操作和文件会保留。':
             engine.provider==='codex'?'已停止生成。已发给 Codex 的内容无法撤回，重发前请先核对记录。':'已停止生成。已启动的后台核查仍可能完成，未保存私稿。',
           recover:q,check:true,
         })
@@ -423,19 +440,19 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     }
   }
   const workspaceLabel=persistent?'本机独立工作区 · 持久文件':browserOnly?'本机临时浏览器':'临时 Linux 工作区'
-  return <div className={'nx-split'+(computer?' nx-computer':'')+(computer&&pane?' nx-dual':'')}>
+  return <div className={'nx-split'+(computer?' nx-computer':'')+(pane?' nx-dual':'')}>
   <section className={'nx-chat'+(empty?' nx-empty':'')} aria-label="Nexus 对话">
     <div className="nx-toolbar">
       <EngineStatus engine={engine} sending={!!live&&!web} browsing={!!live&&!!web&&!web.summarize}/>
       <div className="nx-actions">
         {view.turns.length>0&&<button type="button" className="nx-find-button" ref={findButton} aria-label="查找当前对话" aria-pressed={find}
           title="查找当前对话" onClick={()=>setFind(!find)}><TextSearch size={17}/></button>}
-        <button type="button" className="nx-computer-toggle" disabled={!computer&&disabled}
-          aria-label={computer?pane?'收起电脑':'查看电脑':'使用电脑'}
-          title={computer?pane?'收起面板，保留工作区和当前控制权':'查看工作区':'在独立工作区里访问公开网页'}
-          onClick={()=>computer?setPane(!pane):toggleComputer(true)}>
-          {computer&&pane?<PanelRightClose size={15}/>:<Monitor size={16}/>}
-          <span>{computer?pane?'收起电脑':'查看电脑':'使用电脑'}</span>
+        <button type="button" className="nx-computer-toggle" disabled={!computer&&!pane&&disabled}
+          aria-label={pane?'收起电脑':computer?'查看电脑':'使用电脑'}
+          title={pane?'收起面板，保留工作区和当前控制权':computer?'查看工作区':'在独立工作区里访问公开网页'}
+          onClick={()=>pane||computer?setPane(!pane):toggleComputer(true)}>
+          {pane?<PanelRightClose size={15}/>:<Monitor size={16}/>}
+          <span>{pane?'收起电脑':computer?'查看电脑':'使用电脑'}</span>
         </button>
         {view.turns.length>0&&<button onClick={()=>setReset(true)} disabled={disabled} className="nx-reset" aria-label="新对话" title="新对话"><SquarePen size={15}/><span>新对话</span></button>}
       </div>
@@ -457,7 +474,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
         <button type="button" aria-label="关闭提示" onClick={()=>setNotice(undefined)}><X size={15}/></button>
       </div>}
       {blocked&&!meeting&&<div className="nx-alert" role="status"><span>{blocked}</span>
-        {!pane&&<button type="button" onClick={revealWorkspace}>查看工作区</button>}
+        {!pane&&<button type="button" onClick={()=>revealWorkspace()}>查看工作区</button>}
         {!computer&&web&&!disabled&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
       </div>}
       <ChatComposer period={briefPeriod} text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
@@ -473,7 +490,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
       reviewAddress&&!blocked?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">仅带入网址。点「开始核阅」后，目标网站才会收到访问请求。</span></p>:
       browserNeeded&&blocked&&!live?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">恢复工作区后请自行确认，管家不会自动重试。</span></p>:
       web&&engine.state==='missing'&&!live?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">检查连接不会发送消息或访问网站。</span></p>:
-      engine.provider==='codex'?<CodexScope computer={computer} mode={mode} source={source} workspace={workspaceLabel} web={web}
+      engine.provider==='codex'?<CodexScope computer={computer} mode={mode} source={source} workspace={workspaceLabel} web={web} automatic={automatic}
         localReceipt={!live&&!pending&&!text.trim()&&mode==='chat'&&(computer||source==='auto')&&!!last?.workspace&&last.model==='本机浏览器'&&last.steps.some(s=>!!s.web)}/>:<p className="nx-foot"><ShieldCheck size={14}/>{computer?
       <span>{workspaceLabel} · 只读访问公网。外部网站会收到访问的网址或搜索词。{persistent?'文件仅在当前身份的工作区保留。':browserOnly?'请勿输入敏感信息。':'收起保留现场，销毁会清除文件。'}</span>:
       team?<span>本机对话 · 仅使用本岗位输入和获准的个人记忆</span>:<span>本机合成资料{actor==='director'?' · 跟进可推进演示时钟':''} · 确认才存私稿，不外发</span>}</p>}

@@ -4,7 +4,8 @@ import type {WebAction,HumanInput,Viewport} from '../../shared/workspace.ts'
 import {clipAtWord,isSafeSuggestedSelector,sameCapturedTab} from '../upstream/orca/browser.ts'
 import {domQuietProbe,probeClickableItems} from '../upstream/orca/browser-probe.mjs'
 import {sensitive} from '../chat/content.ts'
-import {privateWebInput} from '../../shared/web-intent.ts'
+import {nativeSearchSite,privateWebInput} from '../../shared/web-intent.ts'
+import {linkCarriesCredential} from '../upstream/orca/support.ts'
 
 type Hooks={
   validateUrl:(url:string)=>Promise<string>
@@ -49,7 +50,7 @@ function publicUrl(s:string){
     if(!['http:','https:'].includes(u.protocol)||privateWebInput(u.href))return 'about:blank'
     u.username=u.password=u.hash=''
     for(const key of Array.from(u.searchParams.keys())){
-      if(key==='keyword'&&u.origin==='https://search.bilibili.com'&&u.pathname==='/all'&&!sensitive(u.searchParams.get(key)??''))continue
+      if(key==='keyword'&&nativeSearchSite(u.href)&&!sensitive(u.searchParams.get(key)??''))continue
       if(/token|key|pass|auth|code|sig|cred|secret|session|cookie|state|ticket/i.test(key))u.searchParams.delete(key)
     }
     return label(u.href,350)
@@ -165,9 +166,11 @@ function visibleText(){
   const root=document.body
   if(!root)return {body:'',excerpt:'',reading:'',headings:[] as Heading[],searchStatus:''}
   const biliSearch=location.hostname==='search.bilibili.com'&&location.pathname==='/all'
+  const notes=location.origin==='https://www.xiaohongshu.com'&&(location.pathname==='/search_result'||location.pathname==='/search_result/')
   const selector=location.hostname==='www.baidu.com'&&location.pathname==='/s'?
     '#content_left h3, .result h3, .result-op h3':
     location.hostname==='www.sogou.com'&&location.pathname==='/web'?'.results h3, .result h3, h3.vr-title':
+    notes?'.note-item .title':
     biliSearch?'h3.bili-video-card__info--tit, .video-item h3':''
   // Keep the complete visible text for verification gates and the planner.
   // A separate, equally visibility-checked excerpt avoids sending unrelated
@@ -180,7 +183,8 @@ function visibleText(){
   const headings:Heading[]=[]
   // Scope status notices to a supported search page, never to a detail
   // page, a result title, a login button, or an empty comments widget.
-  const secondary='nav,aside,footer,[role=navigation],[role=complementary],.recommend,.recommend-list,.recommended,.recommendations,'+
+  const secondary=(notes?'footer:not(.note-item footer),':'footer,')+
+    'nav,aside,[role=navigation],[role=complementary],.recommend,.recommend-list,.recommended,.recommendations,'+
     '.related-search,.related-videos,.video-recommend,[data-recommend],[aria-label="猜你喜欢"],.reply,.comment,.comment-container,#comment,[data-comment],[aria-label*="评论"]'
   const sponsored='[data-tuiguang],[data-ad],[data-adpos],[data-promoted],[data-sponsor],.ec-tuiguang,.sponsored,.ad-card,.ad-banner,.promotion,.bili-video-card--ad,[aria-label="广告"]'
   const ignored=secondary+','+sponsored+',.skeleton,.loading,[aria-busy=true]'
@@ -189,6 +193,8 @@ function visibleText(){
   // both when numbering cards and when validating a previously issued ref.
   function eligibleResult(heading:HTMLElement,link:HTMLAnchorElement|null){
     if(link?.matches('a[rel~="sponsored" i],'+sponsored))return false
+    if(notes)return link?.origin===location.origin&&/^\/(?:search_result|explore)\/[a-z0-9_-]+\/?$/i.test(link.pathname)&&
+      !link.hasAttribute('download')&&!heading.closest('.note-item')?.querySelector(sponsored)
     if(!biliSearch)return true
     if(link?.hostname==='live.bilibili.com')return false
     const card=heading.closest('.bili-video-card,.video-item')
@@ -202,7 +208,8 @@ function visibleText(){
     if(searchStatus==='login'||text.length>400)return
     const value=text.replace(/\s+/g,' ').trim().replace(/[。！!. ]*$/,'')
     const status=value.replace(/^很?抱歉[，,！! ]*/,'').replace(/[，,。 ]*请?换(?:个|其他)?(?:关键词|搜索词)(?:试试|重试)?$/,'')
-    if(/^(?:请|需要)?先?登录后?才?(?:可|能|可继续)?(?:(?:查看|浏览|访问)搜索结果|继续搜索)$/.test(value)||
+    if(notes&&/^(?:请先登录|登录后(?:可|才可|才能)?(?:查看|浏览|搜索|继续浏览)(?:更多(?:内容|笔记)?|完整内容|笔记)?|登录探索更多内容|登录后查看更多精彩内容)$/.test(value)||
+      /^(?:请|需要)?先?登录后?才?(?:可|能|可继续)?(?:(?:查看|浏览|访问)搜索结果|继续搜索)$/.test(value)||
       /^(?:please )?(?:sign in|log in) to (?:view|see) search results$/i.test(value))searchStatus='login'
     else if(/^(?:搜索结果为空|no (?:search )?results(?: found)?)$/i.test(status)||
       /^(?:(?:没有|没|未)(?:搜索到|搜到|找到)|暂无|没有)(?:(?:搜索)?结果|(?:与.{1,300})?相关的?(?:搜索结果|结果|视频|内容|网页))$/.test(status))searchStatus='empty'
@@ -226,7 +233,7 @@ function visibleText(){
     if(!p.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue
     if(selector&&!p.closest(ignored)){
       const match=p.closest<HTMLElement>(selector)
-      if(!match&&!p.closest('.bili-video-card,.video-item,.result,.result-op,.vrwrap')){
+      if(!match&&!p.closest('.bili-video-card,.video-item,.result,.result-op,.vrwrap,.note-item')){
         // Notices may split the query into a highlighted span. Reassemble
         // only the bounded, visible text from the same notice container.
         const notice=p.closest('.search-empty,.no-result,.no-results,.empty-state,[role=status],[role=alert],[role=dialog]')
@@ -237,9 +244,12 @@ function visibleText(){
       if(match&&headings.length<3&&!seen.has(match)){
         seen.add(match)
         const title=match.innerText.replace(/\s+/g,' ').trim().slice(0,120)
+        // The visible title and the note's cover link can be siblings.
+        // Never pick an author's profile or an unrelated link in the card.
         const outer=match.closest<HTMLAnchorElement>('a[href]')
         const inner=match.querySelectorAll<HTMLAnchorElement>('a[href]')
-        const link=outer??(inner.length===1?inner[0]:null)
+        const cover=notes?match.closest('.note-item')?.querySelectorAll<HTMLAnchorElement>('a.cover[href]'):undefined
+        const link=outer??(inner.length===1?inner[0]:cover?.length===1?cover[0]:null)
         const usable=link&&!link.hasAttribute('download')&&/^https?:/i.test(link.href)&&link.href.length<=500
         if(title&&eligibleResult(match,link))
           headings.push({title,href:usable?link.href:'',anchor:usable?anchors.indexOf(link):-1})
@@ -539,6 +549,9 @@ export class DeskBrowser{
         const candidates=collect(tree as AX[],vp.width,vp.height)
         // Navigation menus can consume the entire candidate budget. Bind the
         // actual visible result anchors first, even on densely linked pages.
+        // A public note title can be visible next to an authenticated link.
+        // Keep its rank, but never offer that link as a navigation target.
+        for(const h of headings)if(h.href&&linkCarriesCredential(h.href)){h.href='';h.anchor=-1}
         const ranked:Candidate[]=headings.map((h,i)=>({role:'link',result:{...h,rank:i+1}}))
         candidates.unshift(...ranked.filter(c=>c.result!.anchor>=0&&!sensitive(c.result!.title)))
         for(const item of extra.items.slice(0,24)){

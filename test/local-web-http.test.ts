@@ -28,7 +28,12 @@ const fs=require('node:fs')
 const input=fs.readFileSync(0,'utf8')
 fs.writeFileSync(__dirname+'/summary-input',input)
 if(input.includes('运动方向'))process.exit(3)
-console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'巡检要记录轴承温度。'}}))
+const answer=input.includes('xiaohongshu')&&input.includes('小红书上教培')?JSON.stringify({action:'xiaohongshu',target:'教培'}):
+  input.includes('xiaohongshu')&&input.includes('小红书上留学')?JSON.stringify({action:'xiaohongshu',target:'留学'}):
+  input.includes('只返回一个 JSON 对象')?JSON.stringify({tool:'finish',target:'',value:'只依据提问回复。'}):
+  input.includes('公开教培标题')?'可见标题涉及机构招生。':
+  input.includes('JSON Schema')?JSON.stringify({action:'none',target:''}):'巡检要记录轴承温度。'
+console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:answer}}))
 console.log(JSON.stringify({type:'turn.completed'}))
 `,{mode:0o700})
   const {openCluster,localRoot}=await import('../server/postgres.ts')
@@ -46,6 +51,11 @@ console.log(JSON.stringify({type:'turn.completed'}))
       const respond=(body:string)=>route.fulfill({contentType:'text/html;charset=utf-8',body})
       if(url.hostname==='start.nexus.test')return respond('<title>Start</title><p>Start</p>')
       visited.push(url.href)
+      if(url.hostname==='www.xiaohongshu.com'&&url.pathname==='/search_result'){
+        if(url.searchParams.get('keyword')==='留学')return respond('<title>留学</title><div role="dialog">登录后查看搜索结果</div>')
+        return respond('<title>教培搜索</title><section class="note-item"><a class="cover" href="/explore/abcd1234">封面</a><footer><a class="title">公开教培标题：机构招生</a></footer></section>')
+      }
+      if(url.hostname==='www.xiaohongshu.com'&&url.pathname==='/explore/abcd1234')return respond('<title>机构招生方法</title><article>公开课程体验、预约和退费说明</article>')
       if(url.hostname==='www.bilibili.com')return respond('<title>哔哩哔哩</title><p>公开首页</p>')
       if(url.hostname==='search.bilibili.com'&&url.searchParams.get('keyword')==='机械壁')
         return respond('<title>检索</title><p>抱歉，没有找到相关视频</p><h3 class="bili-video-card__info--tit"><a href="https://example.org/check">推荐视频</a></h3>')
@@ -239,6 +249,69 @@ console.log(JSON.stringify({type:'turn.completed'}))
       assert.equal(restoredFile.statusCode,200)
       assert.equal(restoredFile.body,file.body)
       assert.equal(visited.length,7)
+      // The original screenshot and an ordinary auto turn must use the
+      // same verified browser path, with no silent retry or site fallback.
+      const natural='帮我看看小红书上教培的信息'
+      const via=async(text:string,fields:Record<string,unknown>,revision='1')=>{
+        const {id,rev}=await read()
+        return app.inject({method:'POST',url:'/v1/chat/send',cookies,headers:{...headers,'x-session-revision':revision},
+          payload:{id,rev,text,source:'auto',...fields}})
+      }
+      const automatic={autoBrowser:{client,id:fresh.id}}
+      const first=await send(natural)
+      assert.equal(first.steps.at(-1)?.web?.automatic,true)
+      assert.equal(first.steps.at(-1)?.web?.summary,'returned')
+      assert.deepEqual(first.steps.at(-1)?.web?.available,[1])
+      assert.match(first.output,/机构招生/)
+      assert.match(first.output,/小红书/)
+      assert.equal(first.model,summary.model)
+      assert.equal(visited.length,8)
+      assert.equal(new URL(visited[7]).searchParams.get('keyword'),'教培')
+      assert.match((await send('打开第一条并读取标题和正文')).output,/退费说明/)
+      assert.equal(visited.length,9)
+      assert.equal((await via(natural,automatic,'2')).statusCode,409)
+      assert.equal((await via(natural,{...automatic,source:'general'})).statusCode,409)
+      assert.equal((await via(natural,{...automatic,computer:{client}})).statusCode,409)
+      const simple=await via('你好',automatic)
+      assert.equal(simple.statusCode,200)
+      assert.doesNotMatch(simple.body,/"type":"browser"/)
+      assert.equal((await read()).turns.at(-1)?.workspace,undefined)
+      assert.equal(visited.length,9)
+      const login=await via('我想了解小红书上留学的信息',automatic)
+      assert.equal(login.statusCode,200,login.body)
+      assert.match(login.body,/"type":"browser"/)
+      const paused=(await read()).turns.at(-1)!
+      assert.equal(paused.steps.at(-1)?.web?.state,'login')
+      assert.equal(paused.steps.at(-1)?.web?.summary,'skipped')
+      assert.equal(paused.model,summary.model)
+      assert.deepEqual(paused.refs,[])
+      assert.match(paused.output,/登录/)
+      assert.equal(visited.length,10)
+      const router=await readFile(record,'utf8')
+      assert.doesNotMatch(router,/机构招生|公开教培标题|轴承|个人记忆样本|退费说明/)
+      assert.match(router,/小红书上留学/)
+      const plain=await send('帮我在小红书查一下报名的信息')
+      assert.equal(plain.output,'只依据提问回复。')
+      const answerInput=await readFile(record,'utf8')
+      assert.doesNotMatch(answerInput,/"const":"search"|核对\.txt/)
+      assert.equal(visited.length,10)
+      const hasContent=await send('想看看小红书上教培相关的内容')
+      assert.equal(hasContent.steps.at(-1)?.web?.state,'verified')
+      assert.equal(visited.length,11)
+      // An explicit public destination takes precedence over a demo desk
+      // keyword. A follow-up capability question still must not navigate.
+      const policy=await via('看看小红书上教培政策的讨论',automatic)
+      assert.match(policy.body,/"type":"browser"/)
+      const lookup=(await read()).turns.at(-1)!
+      assert.equal(lookup.desk,'general')
+      assert.equal(lookup.steps.at(-1)?.web?.state,'verified')
+      assert.ok(lookup.steps.some(s=>s.detail.includes('小红书')&&s.detail.includes('教培')))
+      assert.equal(visited.length,12)
+      await via('你能浏览网页吗？',automatic)
+      const chat=await readFile(record,'utf8')
+      assert.doesNotMatch(chat,/不能外发、上网/)
+      assert.match(chat,/按需查阅公开网页/)
+      assert.equal(visited.length,12)
     }finally{await app.close()}
   }finally{await db.stop()}
 })

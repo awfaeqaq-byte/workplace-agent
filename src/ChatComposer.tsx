@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import {periodLabels,type BriefPeriod} from '../shared/briefing-window.ts'
 import {sources,type Engine,type Source,type Turn} from '../shared/chat.ts'
-import {localSearchSite,type WebTask} from '../shared/web-intent.ts'
+import {localSearchSite,nativeSearchSite,type WebTask} from '../shared/web-intent.ts'
 import {draftIssue,limits,watchInput,type ChatMode} from './chat-draft.ts'
 import {watchDraft} from './watch-intent.ts'
 import {calendarLabel} from '../shared/live-calendar.ts'
@@ -100,9 +100,10 @@ function webPreview(task:WebTask,last?:Turn){
   }else if(intent?.kind==='search')steps.push('通过百度搜索「'+intent.target+'」')
   else if(intent){
     const url=new URL(intent.target)
+    const site=nativeSearchSite(intent.target)
     if(intent.siteName)steps.push('发送后直接打开 '+url.hostname)
-    else if(url.origin==='https://search.bilibili.com'&&url.pathname==='/all'&&url.searchParams.get('keyword'))
-      steps.push('在 B 站搜索「'+url.searchParams.get('keyword')+'」')
+    else if(site&&url.searchParams.get('keyword'))
+      steps.push((site==='B 站'?'在 B 站':'在'+site)+'搜索「'+url.searchParams.get('keyword')+'」')
     else steps.push('打开 '+url.hostname)
   }else if(result)steps.push('核对上次的搜索列表')
   else if(!scroll)steps.push('核对当前页')
@@ -220,7 +221,7 @@ export function ChatComposer({
       </div>:nextStep&&!web&&(watch||!missing&&!blocked)&&<div className="nx-switch-tip">
         {watch?<><span>下一步核对资料和周期，确认后才开始跟进。</span>
           <button type="button" onClick={()=>submit('watch',watch.goal)}>转为长期职责<ArrowUpRight size={15}/></button></>:
-          <><span>普通对话不会操作电脑。</span>
+          <><span>{codex&&auto?'需要操作文件或终端时，请使用电脑模式。':'普通对话不会操作电脑。'}</span>
             <button type="button" onClick={()=>toggleComputer(true)}>切换到电脑模式<ArrowUpRight size={15}/></button></>}
       </div>}
       <form className="nx-box" onKeyDown={e=>{

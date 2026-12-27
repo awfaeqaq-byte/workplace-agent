@@ -39,6 +39,7 @@ export function readChat(value:unknown){
 }
 function validProgress(e:ChatEvent){
   switch(e?.type){
+    case 'browser':return Object.keys(e).length===1
     case 'step':return isStep(e.step)
     case 'refs':return Array.isArray(e.refs)&&e.refs.every(isRef)
     case 'start':return isArtifact(e.kind)&&typeof e.title==='string'
@@ -60,10 +61,12 @@ export async function call(path:string,rev:number,signal:AbortSignal,body?:unkno
   }
   return r
 }
+type DeskTarget={client:string;id?:string}
 export async function converse(rev:number,signal:AbortSignal,thread:ChatView,text:string,source:Source,
-  event:(ev:ChatEvent)=>void,edited?:EditedText,computer?:{client:string;id?:string}):Promise<ChatView>{
+  event:(ev:ChatEvent)=>void,edited?:EditedText,computer?:DeskTarget,autoBrowser?:DeskTarget):Promise<ChatView>{
   const {id,rev:version,expired}=thread
-  const route=computer?{source:'auto',computer}:{source,edited}
+  const optional=source==='auto'&&!edited&&!computer&&!expired?autoBrowser:undefined
+  const route=computer?{source:'auto',computer}:{source,edited,autoBrowser:optional}
   const r=await call('send',rev,signal,{id,rev:version,text,expired,...route})
   if(!r.body)throw unknownResult()
   const reader=r.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -87,7 +90,7 @@ export async function converse(rev:number,signal:AbortSignal,thread:ChatView,tex
           if(view.id!==id||view.rev<=version)throw unknownResult()
           return view
         }
-        if(!validProgress(e))throw unknownResult()
+        if(!validProgress(e)||e.type==='browser'&&!computer&&!optional)throw unknownResult()
         event(e)
       }
       if(done)throw unknownResult()

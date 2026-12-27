@@ -12,7 +12,8 @@ export type Ref={id:string;title:string;quote:string}
 export type WebEvidence={
   scope:'unread'|'results'|'page'|'video'|'videoPage'
   state:'verified'|'choose'|'verification'|'changed'|'incomplete'|'empty'|'login'
-  searchSite?:'B 站'|'百度'
+  searchSite?:'B 站'|'百度'|'小红书'
+  automatic?:true;publicTopic?:string
   summary?:'skipped'|'requested'|'returned'
   available?:number[];selected?:number;canReturn?:true;next?:number
   canCompare?:true;comparison?:ComparisonPair;comparisonQuestion?:true
@@ -32,6 +33,7 @@ export type Turn={
 export type Thread={id:string;rev:number;turns:Turn[];expired?:boolean}
 export type ChatView=Thread&{engine:Engine}
 export type ChatEvent=
+ | {type:'browser'}
  | {type:'step';step:Step}
  | {type:'refs';desk:Desk;refs:Ref[]}
  | {type:'start';kind:Artifact;title:string}

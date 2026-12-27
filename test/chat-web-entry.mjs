@@ -391,4 +391,57 @@ await isolated(true,async({p,pair,btn,field,go,fit,install,posts,fileOnly,startF
   assert.equal(await p.locator('#desk-address').inputValue(),home)
   assert.equal(sent(posts),4)
 })
+await isolated(true,async({p,pair,btn,field,go,fit,install,posts})=>{
+  await install()
+  await pair()
+  await go()
+  await p.locator('.nx-engine').getByText('联网就绪').waitFor()
+  const prompt='帮我看看小红书上教培的信息'
+  const scope=p.locator('#nx-codex-scope')
+  await field.fill('在小红书搜教培')
+  assert.match(await p.locator('.nx-web-intent').innerText(),/小红书搜索「教培」/)
+  await field.fill(prompt)
+  assert.match(await scope.innerText(),/按需.*搜索词/)
+  await fit('auto-search',320)
+  await p.setViewportSize({width:1350,height:880})
+  // Simulate a model that first answers directly, then selects the public
+  // browser. Never make an actual model request or visit a public site.
+  const requests=[],turns=[]
+  await p.route('**/v1/chat/send',route=>{
+    const body=route.request().postDataJSON()
+    const chat={id:body.id,rev:body.rev+1,turns,engine:{provider:'codex',state:'ready',model:'Codex · 测试',detail:''}}
+    requests.push(body)
+    const browser=body.text===prompt&&!!body.autoBrowser
+    const steps=browser?[{title:'需要核对网页',detail:'需要登录',web:{
+      scope:'unread',state:'login',summary:'skipped',automatic:true,
+    }}]:[]
+    chat.turns.push({key:crypto.randomUUID(),text:body.text,steps,refs:[],desk:'general',kind:'answer',title:'',
+      workspace:browser?'fixture':undefined,elapsed:200,model:chat.engine.model,created:new Date().toISOString(),
+      output:browser?'需要登录后查看结果。':'本轮没有访问网站。'})
+    const data=[...(browser?[{type:'browser'}]:[]),{type:'done',view:chat}]
+    return route.fulfill({contentType:'application/x-ndjson',body:data.map(e=>JSON.stringify(e)).join('\n')})
+  })
+  await p.getByLabel('选择资料来源').selectOption('general')
+  await btn('发送消息').click()
+  await p.getByText('本轮没有访问网站。',{exact:true}).waitFor()
+  assert.equal(requests[0].autoBrowser,undefined)
+  await p.getByLabel('选择资料来源').selectOption('auto')
+  await field.fill('你好')
+  await btn('发送消息').click()
+  await p.getByText('本轮没有访问网站。',{exact:true}).nth(1).waitFor()
+  assert.ok(requests[1].autoBrowser?.client)
+  assert(!posts.includes('/v1/workspace/start'))
+  await field.fill(prompt)
+  await btn('发送消息').click()
+  await btn('接管').waitFor()
+  assert.equal(new URL(p.url()).hash,'#/assistant')
+  assert.equal(await p.getByLabel('选择资料来源').inputValue(),'auto')
+  await p.setViewportSize({width:390,height:780})
+  await p.getByText('需要登录后查看结果。',{exact:true}).waitFor()
+  assert.ok(requests[2].autoBrowser?.client)
+  assert.equal(requests[2].computer,undefined)
+  assert.equal(posts.filter(x=>x==='/v1/workspace/start').length,1)
+  assert.match(await p.locator('.nx-web-status').innerText(),/Codex.*未.*摘要/)
+  assert.doesNotMatch(await p.locator('.nx-web-status').innerText(),/未调用 Codex/)
+})
 console.log('PASS  ordinary, unpaired, missing CLI, actual 403, reconnect, browser unavailable, explicit restart, mobile takeover drafts, offline and expired desk, failed task, manual retry and stop')
