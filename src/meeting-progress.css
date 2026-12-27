@@ -1,0 +1,19 @@
+.mprog,.mprog-card,.mprog-tickets{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}
+.mprog{font-size:14px;color:var(--ink)}
+.mprog strong,.mprog-actions,.mprog-times{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}
+.mprog strong{gap:7px}
+.mprog small,.mprog-times{font-size:13px;color:var(--muted);line-height:1.6}
+.mprog-card{gap:8px;border:1px solid var(--rule);border-radius:12px;padding:15px}
+.mprog-card h3{font-size:15px;line-height:1.55;margin:0;flex:1 1 220px}
+.mprog-card b{font-weight:550;font-size:13px;color:var(--green);background:var(--accent-soft);border-radius:6px;padding:4px 8px}
+.mprog-card:is([data-state=due],[data-state=failed],[data-state=reviewed]) b{color:#8b4c15;background:#fff2e6}
+.mprog-card[data-state=paused] b{color:var(--text);background:var(--surface-soft)}
+.mprog-tickets{padding:9px 12px;border-radius:8px;background:var(--surface-soft);color:var(--text);font-size:13px;gap:7px}
+.mprog-tickets small{display:block;margin-top:3px;font-variant-numeric:tabular-nums}
+.mprog-inbox{padding-top:10px;border-top:1px solid var(--rule)}
+.mprog-empty{padding:16px 0;margin:0;line-height:1.7;color:var(--text)}
+@media(max-width:560px){
+  .mprog-card{padding:12px}
+  .mprog .text-button{min-height:34px}
+  .mprog .meet-line,.mprog-actions{row-gap:5px}
+}

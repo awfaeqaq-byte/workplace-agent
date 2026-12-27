@@ -6,6 +6,8 @@ import {fragments,identify,localDate,matchMeetingDuties,meetingAnchor,meetingDra
 import {dayAt,type RoomNote} from '../shared/meeting-room.ts'
 import {Confirm,Overlay} from './ui.tsx'
 import {MeetingRoom} from './MeetingRoom.tsx'
+import MeetingProgress from './MeetingProgress.tsx'
+import {correspondents} from '../shared/handoff.ts'
 import {parseSubtitles} from '../shared/meeting-subtitles.ts'
 import MeetingSubtitlePreview,{previewData,type SubtitleDraft} from './MeetingSubtitlePreview.tsx'
 import {preparePrivateDuty} from './meeting-followup.ts'
@@ -156,6 +158,8 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
   const [showAll,setShowAll]=useState(false)
   const [importing,setImporting]=useState(false)
   const [subtitles,preview]=useState<SubtitleDraft>()
+  const [progress,showProgress]=useState<string>()
+  const canReview=correspondents.some(role=>role===actor)
   useMeetingActivity(active?'dictation':importing?'import':undefined,error)
   const leave=useMeetingExit(stop)
   const speech=useRef<Speech|undefined>(undefined)
@@ -455,6 +459,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
     <div className="page-header">
       <div className="meet-line"><h1>会议跟进</h1><span className="tag">{people[actor][0]}</span></div>
       <div className="actions-row">
+        {canReview&&<button className="btn" onClick={()=>showProgress('')}><ClipboardCheck size={15}/>会后进度</button>}
         {options?.archive&&<MinutesArchive sessionRev={sessionRev} onDraft={(...args)=>leave(()=>onDraft(...args))} onRemoved={id=>{
           const deleted=new Set(memory.removed);deleted.add(id);memory.removed=deleted;setRemoved(deleted)
         }}/>}
@@ -588,6 +593,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
               <button className="text-button" onClick={()=>save({dismissed:hidden?session.dismissed.filter(v=>v!==row.key):[...session.dismissed,row.key],selected:session.selected.filter(v=>v!==row.key)})}>{hidden?'恢复显示':'暂时搁置'}</button>
               {linked&&<div className="actions-row">
                 <a className="text-button" href={'#/live?job='+encodeURIComponent(linked.id)}>查看职责</a>
+                {canReview&&outcome&&<button className="text-button" onClick={()=>showProgress(linked.id)}>核对接单进度</button>}
                 {running&&<button className="btn" onClick={()=>setPause(running)}><Pause size={14}/>暂停原职责</button>}
               </div>}
               {canPrepare&&<button className={selected.length?'btn':'btn primary'} disabled={!canOpen}
@@ -609,6 +615,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
     {reset&&<Confirm title="清空会后核对区？" copy="仅清空原文、勾选和草稿记录。正在接收的字幕和已创建的职责继续运行，需分别结束或暂停。" ok="清空并开始" close={()=>setReset(false)}
       onConfirm={()=>{stop();setJobs(undefined);save(empty(key));setReset(false);setError('');setShowAll(false);choosePerson('');filter('all');void load()}}/>}
     {subtitles&&<MeetingSubtitlePreview draft={subtitles} close={()=>preview(undefined)} apply={appendSubtitles}/>}
+    {progress!==undefined&&canReview&&<MeetingProgress sessionRev={sessionRev} job={progress} close={()=>showProgress(undefined)}/>}
     {voice&&<Overlay title="使用浏览器听写" close={()=>setVoice(false)}>
       <div className="meet-edit">
         <p>将使用本机麦克风进行中文听写。浏览器可能把音频发送给其语音识别服务商处理，无法保证离线。请先取得所有参会者的同意，并确认符合单位的资料规定。</p>

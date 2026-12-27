@@ -94,6 +94,7 @@ function subject(job:Marked){
   const title=auto?action:owner+' · '+(action.startsWith('我')?'「'+action+'」':action)
   return {owner,condition,advice,quotes,origin,task,title}
 }
+export {subject as verifiedMeetingSubject}
 const clock=(at:string)=>new Date(at).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'short'})+'（北京时间）'
 const shorten=(s:string,n:number)=>s.length>n?s.slice(0,n-1)+'…':s
 

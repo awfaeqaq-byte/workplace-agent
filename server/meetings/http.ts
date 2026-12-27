@@ -12,6 +12,7 @@ import {registerBriefs} from './brief.ts'
 import {registerMedia} from './media-http.ts'
 import {appendPassages,expireInvitations,registerGuests} from './guests.ts'
 import {confirmFollowup,expireConfirmations} from './followup.ts'
+import {meetingProgress} from './progress.ts'
 
 const id={id:z.uuid(),rev:z.number().int().positive()}
 const event={...id,eventId:z.uuid(),text:z.string().trim().min(1).max(roomLimits.batch).refine(t=>!sensitive(t))}
@@ -71,6 +72,12 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
     return r.view
   }
   const stopMedia=registerMedia(app,identity,listening,apply,paired)
+  app.get('/v1/meetings/progress',async(req,reply)=>{
+    reply.header('cache-control','private, no-store')
+    const s=await identity(req)
+    if(Object.keys(req.query as object).length)fail(422,'只能读取本岗位的会后进度。')
+    return meetingProgress(pool,s)
+  })
   app.post('/v1/meetings/followup',{bodyLimit:140_000},async req=>confirmFollowup(await identity(req),req.body))
   const noteClosed=registerBriefs(app,pool,identity,paired)
   async function apply(s:Context,command:RoomCommand|Heard,ticket?:string):Promise<RoomResponse>{
