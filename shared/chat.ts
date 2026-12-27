@@ -11,7 +11,9 @@ export type Ref={id:string;title:string;quote:string}
 // page. The random marker lets the UI retire suggestions, not run actions.
 export type WebEvidence={
   scope:'unread'|'results'|'page'|'video'|'videoPage'
-  state:'verified'|'choose'|'verification'|'changed'|'incomplete'
+  state:'verified'|'choose'|'verification'|'changed'|'incomplete'|'empty'|'login'
+  searchSite?:'B 站'|'百度'
+  summary?:'skipped'|'requested'|'returned'
   available?:number[];selected?:number;canReturn?:true;next?:number
   canCompare?:true;comparison?:ComparisonPair;comparisonQuestion?:true
   marker?:string;epoch?:number

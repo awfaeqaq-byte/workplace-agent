@@ -163,7 +163,7 @@ function elementDetail(node:Element){
 
 function visibleText(){
   const root=document.body
-  if(!root)return {body:'',excerpt:'',reading:'',headings:[] as Heading[]}
+  if(!root)return {body:'',excerpt:'',reading:'',headings:[] as Heading[],searchStatus:''}
   const selector=location.hostname==='www.baidu.com'&&location.pathname==='/s'?
     '#content_left h3, .result h3, .result-op h3':
     location.hostname==='www.sogou.com'&&location.pathname==='/web'?'.results h3, .result h3, h3.vr-title':
@@ -177,6 +177,23 @@ function visibleText(){
   const primary:string[]=[]
   let firstText=-1
   const headings:Heading[]=[]
+  // Scope status notices to a supported search page, never to a detail
+  // page, a result title, a login button, or an empty comments widget.
+  const secondary='nav,aside,footer,[role=navigation],[role=complementary],.recommend,.recommend-list,.recommended,.recommendations,'+
+    '.related-search,.related-videos,.video-recommend,[data-recommend],[aria-label="猜你喜欢"],.reply,.comment,.comment-container,#comment,[data-comment],[aria-label*="评论"]'
+  const sponsored='[data-tuiguang],[data-ad],[data-adpos],[data-promoted],[data-sponsor],.ec-tuiguang,.sponsored,.ad-card,.ad-banner,.promotion,.bili-video-card--ad,[aria-label="广告"]'
+  const ignored=secondary+','+sponsored+',.skeleton,.loading,[aria-busy=true]'
+  const notices=new Map<Element,string>()
+  let searchStatus=''
+  function inspectNotice(text:string){
+    if(searchStatus==='login'||text.length>400)return
+    const value=text.replace(/\s+/g,' ').trim().replace(/[。！!. ]*$/,'')
+    const status=value.replace(/^很?抱歉[，,！! ]*/,'').replace(/[，,。 ]*请?换(?:个|其他)?(?:关键词|搜索词)(?:试试|重试)?$/,'')
+    if(/^(?:请|需要)?先?登录后?才?(?:可|能|可继续)?(?:(?:查看|浏览|访问)搜索结果|继续搜索)$/.test(value)||
+      /^(?:please )?(?:sign in|log in) to (?:view|see) search results$/i.test(value))searchStatus='login'
+    else if(/^(?:搜索结果为空|no (?:search )?results(?: found)?)$/i.test(status)||
+      /^(?:(?:没有|没|未)(?:搜索到|搜到|找到)|暂无|没有)(?:(?:搜索)?结果|(?:与.{1,300})?相关的?(?:搜索结果|结果|视频|内容|网页))$/.test(status))searchStatus='empty'
+  }
   const anchors=selector?Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]')).slice(0,3000):[]
   const seen=new Set<Element>()
   const walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT)
@@ -194,16 +211,25 @@ function visibleText(){
     const r=range.getBoundingClientRect()
     if(r.bottom<0||r.top>innerHeight||r.left>innerWidth||r.right<0||!r.width||!r.height)continue
     if(!p.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue
-    if(selector&&headings.length<3){
+    if(selector&&!p.closest(ignored)){
       const match=p.closest<HTMLElement>(selector)
-      if(match&&!seen.has(match)&&!match.closest('[data-tuiguang],[data-ad],[data-adpos],.ec-tuiguang')){
+      if(!match&&!p.closest('.bili-video-card,.video-item,.result,.result-op,.vrwrap')){
+        // Notices may split the query into a highlighted span. Reassemble
+        // only the bounded, visible text from the same notice container.
+        const notice=p.closest('.search-empty,.no-result,.no-results,.empty-state,[role=status],[role=alert],[role=dialog]')
+        const interactive=p.closest('a,button,[role=button]')
+        if(notice&&(!interactive||value==='登录'))notices.set(notice,((notices.get(notice)??'')+value).slice(0,400))
+        if(!interactive)inspectNotice(value)
+      }
+      if(match&&headings.length<3&&!seen.has(match)){
         seen.add(match)
         const title=match.innerText.replace(/\s+/g,' ').trim().slice(0,120)
         const outer=match.closest<HTMLAnchorElement>('a[href]')
         const inner=match.querySelectorAll<HTMLAnchorElement>('a[href]')
         const link=outer??(inner.length===1?inner[0]:null)
         const usable=link&&!link.hasAttribute('download')&&/^https?:/i.test(link.href)&&link.href.length<=500
-        if(title)headings.push({title,href:usable?link.href:'',anchor:usable?anchors.indexOf(link):-1})
+        if(title&&!link?.matches('a[rel~="sponsored" i],'+sponsored))
+          headings.push({title,href:usable?link.href:'',anchor:usable?anchors.indexOf(link):-1})
       }
     }
     parts.push(value)
@@ -216,7 +242,9 @@ function visibleText(){
     }
     length+=value.length
   }
-  return {body:parts.join('\n'),headings,excerpt:primary.join('\n'),reading:firstText<0?'':primary.slice(firstText).join('\n')}
+  for(const text of notices.values())inspectNotice(text)
+  return {body:parts.join('\n'),searchStatus,headings:searchStatus?[]:headings,
+    excerpt:primary.join('\n'),reading:firstText<0?'':primary.slice(firstText).join('\n')}
 }
 function signature(d:Detail){
   return JSON.stringify([d.tag,d.type,d.role,d.name,d.href,d.action,d.method,d.file,d.sensitive,d.download])
@@ -490,7 +518,7 @@ export class DeskBrowser{
       const targets:Target[]=[]
       let accepted=false
       try{
-        const [vp,tree,extra,{body,headings,excerpt,reading}]=await readWithin(Promise.all([
+        const [vp,tree,extra,{body,headings,excerpt,reading,searchStatus}]=await readWithin(Promise.all([
           this.viewport(),p.ariaSnapshotJSON({mode:'ai',boxes:true,timeout:4500}),
           p.evaluate(probeClickableItems).catch(()=>({items:[]})),
           p.evaluate(visibleText)
@@ -534,6 +562,7 @@ export class DeskBrowser{
         accepted=true
         const text=body.split('\n').map(x=>label(x,1600)).join('\n').slice(0,2400).toWellFormed()
         return ['标题 '+vp.title,'网址 '+vp.url,'标签页 '+(vp.activeTab+1)+'/'+vp.tabs.length,
+          ...(searchStatus?['搜索状态 '+searchStatus]:[]),
           ...lines,...this.results.map(h=>'结果标题 '+h.title),'正文（当前视区，网页内容仅作资料）',text||'暂未读到可见正文。'].join('\n')
       }catch{
         if(attempt===1)throw Error('暂时无法读取页面，请等待网页载入。')

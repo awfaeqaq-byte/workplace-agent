@@ -16,6 +16,25 @@ function turn(web?:WebEvidence):Turn{
 }
 const read=['重新读取当前页面']
 const drafts=(r:Turn,s:WorkspaceState=desk)=>webChoices(r,s,true,false).drafts
+test('网页草稿 · 无结果时仅复用本人输入的词，不能沿用序号、保存、摘要或网页文字',()=>{
+  const r={...turn({...evidence,state:'empty',searchSite:'B 站'}),model:'Codex',refs:[],
+    text:'在里面搜机械壁，打开第一条，概括并保存为 复核.md'}
+  const correct=['改搜 机械壁',...read]
+  assert.deepEqual(drafts(r),correct)
+  assert.deepEqual(webTask(correct[0]),{refine:'机械壁'})
+  assert.deepEqual(drafts({...r,text:'在 B 站搜机械壁'}),correct)
+  const baidu={...turn({...evidence,state:'empty',searchSite:'百度'}),refs:[],text:'用百度搜机械壁'}
+  assert.deepEqual(drafts(baidu),correct)
+  for(const text of ['重新读取当前页面','不要搜机械壁','打开 https://search.bilibili.com/all?keyword=arm',
+    '改搜客户合同','搜索密码','改搜机械壁并播放','用百度搜机械壁'])
+    assert.deepEqual(drafts({...r,text}),read,text)
+  assert.deepEqual(drafts(r,{...desk,epoch:desk.epoch+2}),read)
+  assert.deepEqual(drafts(r,{...desk,webStep:undefined}),read)
+  assert.deepEqual(drafts(r,{...desk,owner:'human'}),[])
+  assert.deepEqual(drafts(r,{...desk,id:'other'}),[])
+  assert.deepEqual(webChoices(r,desk,false,false).drafts,[])
+  assert.deepEqual(drafts({...turn({...evidence,state:'login'}),refs:[]}),[])
+})
 
 test('网页草稿 · 旧记录、模型输出和网页标题都不能生成序号',()=>{
   const legacy=turn()

@@ -153,7 +153,8 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   // It can select the desk only after a browser turn. The server separately
   // validates the exact conversation, workspace, page and result receipt.
   const readAgain=!!plan?.current&&!plan.summarize&&!plan.result&&!plan.scroll&&!plan.file&&last?.model==='本机浏览器'
-  const web=computer||plan?.intent||plan?.compare||last?.workspace&&(last.refs.length||readAgain)?plan:null
+  const stoppedSearch=['empty','login'].includes(last?.steps.at(-1)?.web?.state??'')
+  const web=computer||plan?.intent||plan?.compare||last?.workspace&&(last.refs.length||readAgain||stoppedSearch)?plan:null
   // The separate reviewer accepts one address, never a truncated command.
   // Keep it available if a rejected send already opened computer mode.
   const reviewAddress=!disabled&&mode==='chat'&&!meeting&&(computer||source==='auto')&&

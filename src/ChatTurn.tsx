@@ -33,11 +33,12 @@ function WebReview({review,choices,reuse,disabled}:{
   const scope=review==='legacy'?undefined:review.scope
   const state=review==='legacy'?'legacy':review.state
   const paused=state!=='verified'&&state!=='choose'
-  const blocked=state==='verification'
+  const blocked=state==='verification'||state==='login'
   const label=scope?{results:'搜索标题',page:'网页可见文字',video:'视频简介',videoPage:'视频页文字',unread:'未核对正文'}[scope]:'旧网页记录'
   const compared=review!=='legacy'&&review.comparison
-  const primary=compared?'本机对照':blocked?'网站验证，已暂停':label
-  const limits=compared?'未调用模型。':blocked?(scope==='results'?'仅核对了搜索标题。':'未核对目标页正文。'):
+  const summary=review!=='legacy'&&review.summary
+  const primary=compared?'本机对照':state==='empty'?'没有匹配结果':state==='login'?'搜索需要登录':blocked?'网站验证，已暂停':label
+  const limits=compared?'未调用模型。':state==='login'||state==='empty'?'':blocked?(scope==='results'?'仅核对了搜索标题。':'未核对目标页正文。'):
     scope==='video'?'仅依据可见简介，未播放或转写视频。':scope==='videoPage'?'未读到简介，也未分析视频内容。':''
   const Icon=blocked?ShieldAlert:paused?CircleAlert:Globe
   return <section className="nx-web-review" data-paused={paused||undefined} data-history={!choices||undefined}
@@ -45,10 +46,12 @@ function WebReview({review,choices,reuse,disabled}:{
     <div className="nx-web-status">
       <strong><Icon size={15} aria-hidden="true"/>{primary}</strong>
       {limits&&<span>{limits}</span>}
+      {summary&&<span>{summary==='skipped'?'未调用 Codex。':summary==='returned'?'Codex 已返回响应。':'已请求 Codex，未收到完整响应。'}</span>}
       {choices?.hint&&<span>{choices.hint}</span>}
     </div>
     {choices&&choices.drafts.length>0&&reuse&&<div className="nx-web-drafts" role="group" aria-label="填入草稿，不会发送">
-      {choices.drafts.map(draft=><button type="button" key={draft} disabled={disabled} onClick={()=>reuse(draft)}>{draft}</button>)}
+      {choices.drafts.map(draft=><button type="button" key={draft} disabled={disabled} onClick={()=>reuse(draft)}>
+        {state==='empty'&&draft.startsWith('改搜 ')?'修改搜索词':draft}</button>)}
       <small>仅填入草稿</small>
     </div>}
   </section>
@@ -137,7 +140,7 @@ export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,
   const sheet=useComparisonSheet(pairRecord?done:undefined)
   // An old number or relative command must never become a fresh selection.
   const canReuse=!review&&!plan||plan&&plan.intent&&!plan.result&&!plan.file&&
-    review&&review!=='legacy'&&review.state!=='verification'&&!!choices?.drafts.length
+    review&&review!=='legacy'&&!['verification','login','empty'].includes(review.state)&&!!choices?.drafts.length
   const computer='key' in turn?!!turn.workspace:turn.computer
   const [editing,setEditing]=useState(false)
   const original=done?.saved?.content??turn.output

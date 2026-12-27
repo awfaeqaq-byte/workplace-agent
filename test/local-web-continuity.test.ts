@@ -116,6 +116,132 @@ async function setup(t:TestContext,delay=0,includeForms=false,sameTab=false){
   const handoff=()=>{version++;lease.abort();lease=new AbortController()}
   return {run,context,driver,desk,requests,calls,notes,steps,stop,handoff,showGate:()=>{gate=true}}
 }
+const searchCard=(title:string,path:string,attrs='')=>
+  '<h3 class="bili-video-card__info--tit"><a '+attrs+' href="https://example.org/'+path+'">'+title+'</a></h3>'
+const recommendation='<section class="recommend"><h2>猜你喜欢</h2>'+searchCard('晚餐做法','food')+'</section>'
+test('搜索匹配 · 站内搜索无结果时禁止误点推荐，用户主动换词才能重新搜索',async t=>{
+  const {run,context,steps,driver,calls}=await setup(t)
+  await context.route('https://search.bilibili.com/**',route=>{
+    if(new URL(route.request().url()).searchParams.get('keyword')==='机械臂')return route.fallback()
+    return route.fulfill({contentType:'text/html;charset=utf-8',body:'<title>机械壁 搜索</title>'+
+      '<div class="search-empty">抱歉，没有找到与 <em>机械壁</em> 相关的视频</div>'+recommendation+searchCard('热门话题','hot')})
+  })
+  assert.equal((await run('打开浏览器搜bilibili')).question,false)
+  let sent=false
+  const summarize=async()=>{sent=true;return '不允许发送'}
+  const answer=await run('在里面搜机械壁，打开第一条，概括并保存为 复核.md','thread',summarize)
+  assert.equal(answer.question,true,answer.text)
+  assert.match(answer.text,/没有匹配/)
+  assert.doesNotMatch(answer.text,/晚餐|热门|example\.org/)
+  assert.deepEqual(answer.refs,[])
+  assert.deepEqual(driver.searchResults,[])
+  assert.equal(steps.at(-1)?.web?.state,'empty')
+  assert.equal(steps.at(-1)?.web?.searchSite,'B 站')
+  assert.equal((await run('打开第一条')).question,true)
+  assert.equal((await run('重新读取当前页面')).question,true)
+  assert.equal((await run('总结当前页面','thread',summarize)).question,true)
+  assert.equal(sent,false)
+  assert.deepEqual(calls.map(c=>c.tool),['open','open'])
+  const corrected=await run('改搜机械臂，打开第一条')
+  assert.equal(corrected.question,false,corrected.text)
+  assert.match(corrected.text,/机械臂维护手册/)
+  assert.deepEqual(calls.map(c=>c.tool),['open','open','open','click'])
+})
+test('搜索匹配 · 过滤侧栏、推广、推荐与占位卡，局部登录和空评论不影响有效结果及视频简介',async t=>{
+  const {run,context,driver,steps}=await setup(t)
+  await context.route('https://search.bilibili.com/**',route=>route.fulfill({contentType:'text/html;charset=utf-8',
+    body:'<title>检索</title><aside>'+searchCard('音乐','aside')+'</aside>'+
+      '<div class="sponsored">'+searchCard('商业赞助','ad')+'</div>'+searchCard('合作推广','ads','rel="sponsored"')+
+      '<div aria-busy="true">'+searchCard('加载中','wait')+'</div>'+recommendation+
+      '<div class="search-empty" style="display:none">没有找到相关视频</div>'+
+      '<div class="comment">暂无相关内容</div><p>请登录后发表评论</p><button>请先登录</button>'+
+      '<h3 class="bili-video-card__info--tit"><a href="https://www.bilibili.com/video/manual">真实机械臂案例</a></h3>'+
+      searchCard('没有找到相关视频','p1')}))
+  await context.route('https://www.bilibili.com/video/manual',route=>route.fulfill({contentType:'text/html;charset=utf-8',
+    body:'<title>机械臂视频</title><div id="v_desc">本期视频介绍机械臂的日常维护工作和定期更换零件的注意事项。</div>'+
+      '<div class="search-empty">没有找到相关视频</div><div>请登录后发表评论</div><aside>暂无相关内容</aside>'}))
+  const search=await run('在 B 站搜机械臂')
+  assert.equal(search.question,false,search.text)
+  assert.deepEqual(driver.searchResults.map(r=>r.title),['真实机械臂案例','没有找到相关视频'])
+  assert.doesNotMatch(JSON.stringify(search),/音乐|商业赞助|合作推广|加载中|晚餐做法|发表评论/)
+  const detail=await run('打开第一条并读取简介')
+  assert.equal(detail.question,false,detail.text)
+  assert.equal(steps.at(-1)?.web?.scope,'video')
+  assert.match(detail.text,/定期更换零件/)
+  assert.doesNotMatch(detail.text+detail.refs.at(-1)?.quote,/发表评论|没有找到|暂无相关内容/)
+})
+test('搜索匹配 · 登录墙后不提供序号，遇到同页空态停下，换词不跨接管',async t=>{
+  const {run,context,calls,steps,handoff,driver}=await setup(t)
+  await run('在 B 站搜机械臂')
+  const page=context.pages()[0]
+  await page.locator('body').evaluate(el=>el.insertAdjacentHTML('afterbegin','<div role="dialog">请先登录后查看搜索结果</div>'))
+  const login=await run('打开第一条')
+  assert.equal(login.question,true,login.text)
+  assert.match(login.text,/登录/)
+  assert.deepEqual(driver.searchResults,[])
+  assert.equal(steps.at(-1)?.web?.state,'login')
+  assert.equal((await run('改搜机械臂维护')).question,true)
+  await page.locator('[role=dialog]').evaluate(el=>{
+    el.innerHTML='<button>关闭</button>请先<a href="https://example.org/login">登录</a>后查看搜索结果'
+  })
+  const split=await run('重新读取当前页面')
+  assert.equal(split.question,true,split.text)
+  assert.equal(steps.at(-1)?.web?.state,'login')
+  assert.deepEqual(driver.searchResults,[])
+  await page.locator('[role=dialog]').evaluate(el=>el.outerHTML='<div class="search-empty">抱歉，没有找到相关视频</div>')
+  assert.equal((await run('重新读取当前页面')).question,true)
+  assert.equal(steps.at(-1)?.web?.state,'empty')
+  handoff()
+  assert.equal((await run('改搜机械臂维护')).question,true)
+  assert.equal(steps.at(-1)?.web?.state,'changed')
+  assert.deepEqual(calls.map(c=>c.tool),['open'])
+})
+test('搜索匹配 · 通用搜索明确无匹配时不下滚追推荐，也不将占位标题作为依据',async t=>{
+  const {run,context,calls,driver,steps}=await setup(t)
+  await context.route(searchEngine.url+'**',route=>route.fulfill({contentType:'text/html;charset=utf-8',body:
+    '<title>机械壁 检索</title><div role="status">未找到相关结果</div><div class="result">'+searchCard('热搜','hot')+'</div>'}))
+  const answer=await run('搜索机械壁，打开第一条')
+  assert.equal(answer.question,true,answer.text)
+  assert.deepEqual(driver.searchResults,[])
+  assert.deepEqual(answer.refs,[])
+  assert.equal(steps.at(-1)?.web?.state,'empty')
+  assert.deepEqual(calls.map(c=>c.tool),['search'])
+})
+test('搜索匹配 · 原列表被空态替换后不能凭旧的第几条操作，恢复后需先重读',async t=>{
+  const {run,context,driver,calls,steps}=await setup(t)
+  await run('在 B 站搜机械臂')
+  const ref=driver.searchResults[0].ref
+  assert.ok(ref)
+  const page=context.pages()[0]
+  await page.locator('body').evaluate(el=>el.insertAdjacentHTML('beforeend','<div class="no-result">搜索结果为空，请换个关键词试试</div>'))
+  await assert.rejects(driver.describe(ref))
+  const empty=await run('打开第一条')
+  assert.equal(empty.question,true,empty.text)
+  assert.equal(steps.at(-1)?.web?.state,'empty')
+  await page.locator('.no-result').evaluate(el=>el.remove())
+  const old=await run('打开第一条')
+  assert.equal(old.question,true)
+  assert.equal(steps.at(-1)?.web?.state,'changed')
+  assert.deepEqual(calls.map(c=>c.tool),['open'])
+  assert.equal((await run('重新读取当前页面')).question,false)
+  assert.equal((await run('打开第一条')).question,false)
+  assert.deepEqual(calls.map(c=>c.tool),['open','click'])
+})
+test('搜索匹配 · 搜索结果跳到另一个无匹配的检索页时不向模型提供兜底推荐',async t=>{
+  const {run,context,calls}=await setup(t)
+  await context.route('https://search.bilibili.com/**',route=>{
+    const initial=new URL(route.request().url()).searchParams.get('keyword')==='机械臂'
+    const body=initial?'<h3 class="bili-video-card__info--tit"><a href="https://search.bilibili.com/all?keyword=arm">相关检索</a></h3>':
+      '<div class="no-results">没有找到相关视频</div>'+recommendation
+    return route.fulfill({contentType:'text/html;charset=utf-8',body:'<title>检索</title>'+body})
+  })
+  let sent=false
+  const answer=await run('在 B 站搜机械臂，打开第一条，概括并保存为 复核.md','thread',async()=>{sent=true;return '不能发送'})
+  assert.equal(answer.question,true,answer.text)
+  assert.equal(sent,false)
+  assert.doesNotMatch(JSON.stringify(answer),/晚餐/)
+  assert.deepEqual(calls.map(c=>c.tool),['open','click'])
+})
 test('已读对照 · 同一批最近两个不同详情页并排，保留原列表，不联网、不调用模型、不写文件',async t=>{
   const {run,steps,calls,requests,context}=await setup(t)
   const current=()=>steps.at(-1)?.web

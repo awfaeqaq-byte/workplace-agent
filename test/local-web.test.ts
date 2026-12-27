@@ -14,6 +14,22 @@ const resultsUrl=searchEngine.url+'?'+searchEngine.param+'=bilibili'
 const blank='标题 bilibili\n网址 '+resultsUrl+'\n标签页 1/1\n正文\n正在思考'
 const full='标题 bilibili\n网址 '+resultsUrl+'&tracking=other\n标签页 1/1\n结果标题 哔哩哔哩官网\n正文\n视频'
 const gate='标题 百度安全验证\n网址 '+resultsUrl+'\n正文\n请完成以下验证\n敏感内容'
+test('本机网页 · 搜索状态只读浏览器头部，不能因正文文字或另一查询建立换词依据',()=>{
+  const empty=blank.replace('\n正文','\n搜索状态 empty\n正文')
+  assert.equal(navigationResult(request,empty).empty,true)
+  for(const snapshot of [
+    empty.replace(resultsUrl,resultsUrl+'2'),
+    empty.replace(resultsUrl,resultsUrl+'&'+searchEngine.param+'=other'),
+    empty.replace(resultsUrl,'https://example.org/'),
+    blank+'\n搜索状态 empty',
+    '标题 机械臂 搜索\n网址 https://search.bilibili.com/all\n标签页 1/1\n搜索状态 empty\n正文\n没有找到相关视频',
+  ]){
+    assert.equal(navigationResult(snapshot.includes('机械臂')?webIntent('在 B 站搜机械臂')!:request,snapshot).empty,undefined)
+  }
+  assert.equal(pageIssue(full+'\n搜索状态 login'),'')
+  assert.equal(navigationResult(request,full+'\n搜索状态 empty').question,false)
+  assert.match(pageIssue(empty.replace('标题 bilibili','标题 安全验证').replace('empty','login')),/人工验证/)
+})
 test('本机网页 · 核对查询与可见标题，不将查询回显、跳转页、验证码当结果',()=>{
   const good=navigationResult(request,full)
   assert.match(good.text,/哔哩哔哩官网/)

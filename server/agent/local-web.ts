@@ -9,6 +9,13 @@ import {describePair,readPair,rememberRead,type ReadingList} from './web-compari
 
 export const verificationNotice='站点要求人工验证，已暂停。请在浏览器中核对页面，或指定其他公开来源。'
 export const unavailableNotice='目标页面暂时不可访问，未能核对网页内容。'
+const loginNotice='网站要求登录后才能查看搜索结果，已暂停。没有打开其他推荐内容。'
+const noMatchNotice='搜索页显示没有匹配结果。没有打开推荐内容，也没有生成摘要或保存文件。'
+// The browser writes this header immediately after the tab position. Do
+// not infer a search status from arbitrary body text or link labels.
+function searchStatus(snapshot:string){
+  return snapshot.match(/^标题 [^\n]*\n网址 [^\n]*\n标签页 \d+\/\d+\n搜索状态 (empty|login)\n/)?.[1]
+}
 export function pageIssue(snapshot:string){
   const title=snapshot.match(/^标题 ([^\n]*)/u)?.[1]??''
   const url=snapshot.match(/^网址 (https?:\/\/\S+)/m)?.[1]
@@ -18,10 +25,11 @@ export function pageIssue(snapshot:string){
     /^(?:captcha|verify|vcode)\./i.test(address?.hostname??'')||/\/(?:captcha|antispider|verifycode|wappass\/verify)(?:\/|$)/i.test(address?.pathname??'')||
     /(?:请完成(?:下方|以下)?(?:安全|人机)?验证|请(?:输入|填写)验证码|拖动滑块[^\n]{0,10}验证|访问过于频繁|verify you are human)/i.test(body))return verificationNotice
   if(/^(?:Access denied|Forbidden\b|[45]\d\d\b|页面不存在|拒绝访问|访问受限|无法访问此网站)/i.test(title))return unavailableNotice
+  if(searchStatus(snapshot)==='login')return loginNotice
   return ''
 }
 
-type Navigation={text:string;refs:Ref[];question:boolean}
+type Navigation={text:string;refs:Ref[];question:boolean;empty?:true}
 const stopped=(text:string):Navigation=>({text,refs:[],question:true})
 
 // An HTTP 200 and the query echoed in a title do not prove that results
@@ -43,13 +51,17 @@ export function navigationResult(intent:WebIntent,snapshot:string):Navigation{
     const expected=siteSearch?new URL(intent.target):new URL(searchEngine.url)
     const matches=siteSearch?(url.searchParams.has('keyword')?url.searchParams.get('keyword')===query:
       title.toLowerCase().includes(query.toLowerCase())):url.searchParams.get(searchEngine.param)===query
-    if(url.origin!==expected.origin||url.pathname!==expected.pathname||!matches||!resultTitles.length)
+    const params=url.searchParams.getAll(siteSearch?'keyword':searchEngine.param)
+    if(url.origin===expected.origin&&url.pathname===expected.pathname&&params.length===1&&params[0]===query&&searchStatus(snapshot)==='empty')
+      return {...stopped(noMatchNotice),empty:true}
+    if(searchStatus(snapshot)||url.origin!==expected.origin||url.pathname!==expected.pathname||!matches||!resultTitles.length)
       return stopped('已请求'+site+'搜索「'+query+'」，但当前页面没有可核对的结果标题。请查看浏览器画面。')
     const items=resultTitles.slice(0,3)
     if(!siteSearch)expected.searchParams.set(searchEngine.param,query)
     return {text:'已在'+site+'搜索「'+query+'」。当前可见的结果有\n'+items.map((t,i)=>(i+1)+'. '+t).join('\n'),
       refs:[{id:'网页 1',title:title||site+'搜索',quote:expected.href+'\n'+items.join(' · ')}],question:false}
   }
+  if(searchStatus(snapshot)==='empty')return stopped('搜索页没有可核对的结果。请重新指定站点和搜索词。')
   if(!title||!body||body==='暂未读到可见正文。')return stopped('已导航到 '+url.hostname+'，还没有读到可核对的页面内容。')
   const requested=new URL(intent.target)
   if(url.hostname!==requested.hostname)return stopped('网站跳转到了 '+url.hostname+'。请在本机浏览器核对目标站点。')
@@ -87,7 +99,7 @@ async function visit(desk:Workspace,intent:WebIntent,lease:Lease,verify:()=>Prom
       await check()
       if(observed!==desk.pageVersion)continue
       answer=navigationResult(expected,snapshot)
-      if(!answer.question||pageIssue(snapshot))break
+      if(!answer.question||searchStatus(snapshot)||pageIssue(snapshot))break
       if(intent.kind==='search'&&(ms===580||ms===760)){
         const raw=snapshot.match(/^网址 (https?:\/\/\S+)$/m)?.[1]
         if(!raw||!URL.canParse(raw))continue
@@ -119,7 +131,7 @@ type SearchList=ReadingList&{
 }
 type Receipt={
   thread:string;turn:string;epoch:number;pageVersion:number;url:string;list?:SearchList
-  compared?:boolean
+  compared?:boolean;empty?:true
 }
 const visibleResults=(desk:Workspace)=>desk.searchResults.slice(0,3).map(({title,href})=>({title,href}))
 function availableResults(desk:Workspace){
@@ -204,9 +216,18 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
     if(scene!==undefined&&scene!==desk.pageVersion)throw Error(stale)
   }
   const pause=(reason:string,state:WebEvidence['state']='incomplete'):Navigation=>{
-    const status=reason.includes(verificationNotice)?'verification':reason===stale?'changed':state
+    const status=reason.includes(verificationNotice)?'verification':reason.includes(loginNotice)?'login':reason===stale?'changed':state
     desk.note('需要核对网页',reason,evidence(status))
     return {text:reason,refs,question:true}
+  }
+  const emptyResults=(url:string):Navigation=>{
+    const searchSite=localSearchSite(url)
+    // This receipt permits only an explicit query correction on the same
+    // search page. It contains no ranks, selected tabs or previous readings.
+    if(searchSite&&scene!==undefined)receipts.set(desk,{thread:thread.id,turn:thread.turn,
+      epoch:lease.epoch,pageVersion:scene,url,empty:true})
+    desk.note('搜索没有匹配结果',noMatchNotice,{state:'empty',scope:'results',searchSite})
+    return stopped(noMatchNotice)
   }
   const read=async()=>{
     await review()
@@ -226,6 +247,12 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
       if(pageIssue(snapshot))return pause(pageIssue(snapshot))
       const current=pageData(snapshot)
       if(!task.current&&(!prior||current?.url!==prior.url))return pause(stale)
+      if(!task.refine&&searchStatus(snapshot)==='empty'){
+        const search=current&&searchAt(current.url)
+        if(current&&search&&navigationResult(search,snapshot).empty)return emptyResults(current.url)
+        return pause(noMatchNotice,'empty')
+      }
+      if(!task.current&&!task.refine&&prior?.empty)return pause(stale)
       if(valid&&current?.url===prior.url)list=prior.list
       // A bare “summarize” following a comparison cannot silently send the
       // pair, or substitute the active tab for the two requested sources.
@@ -265,7 +292,8 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
             // A clarification is not permission to click. Retain the last
             // selection only across this verified, read-only turn.
             remember(current.url)
-            refs=[{id:'网页 1',title:current.title,quote:current.url+'\n'+plain(current.text,220)}]
+            const quote=onList?list.results.map(r=>r.title).join(' · '):current.text
+            refs=[{id:'网页 1',title:current.title,quote:current.url+'\n'+plain(quote,220)}]
             scope=onList?'results':pageScope(desk,current.url)
             if(!selected)return pause('要查看哪一条？请明确说「打开第一条」或其他可见序号。','choose')
             if(selected>=list.results.length)return pause('已是上次列表中最后一条可选结果。可以说「返回搜索结果」或重新搜索。','choose')
@@ -284,6 +312,7 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
             await read()
             if(pageIssue(snapshot))return pause(pageIssue(snapshot))
             const returned=pageData(snapshot)
+            if(returned?.url===list.url&&desk.documentKey===list.source&&searchStatus(snapshot)==='empty')return emptyResults(returned.url)
             if(!returned||!matchesList(list,desk,returned.url))return pause(stale)
             desk.note('已回到原搜索列表','已核对可见标题、链接和顺序，没有重新提交查询。')
           }
@@ -292,6 +321,11 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
     }
     if(navigation){
       const visitResult=await visit(desk,navigation,lease,verify)
+      if(visitResult.answer.empty){
+        const current=pageData(visitResult.snapshot)
+        scene=desk.pageVersion
+        if(current)return emptyResults(current.url)
+      }
       if(visitResult.answer.question)return pause(visitResult.answer.text)
       snapshot=visitResult.snapshot
       refs=visitResult.answer.refs
@@ -315,6 +349,7 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
     const search=searchAt(page.url)
     if(search&&(!answer||navigation?.kind==='open'&&!searchAt(navigation.target))){
       const found=navigationResult(search,snapshot)
+      if(found.empty)return emptyResults(page.url)
       if(found.question){refs=[];return pause(found.text)}
       refs=found.refs
       answer=found.text.replace(/^已在.+?搜索「.+?」。/,'')
@@ -363,6 +398,8 @@ export async function browseLocal(desk:Workspace,task:WebTask,signal:AbortSignal
         const next=pageData(snapshot)
         if(!next||next.url===source)continue
         if(!matchesDestination(destination,next.url))return pause('链接跳转到了其他页面，已暂停。请确认浏览器中的目标地址。')
+        if(searchStatus(snapshot)==='empty')return pause(noMatchNotice,'empty')
+        if(searchAt(next.url))return pause('这条链接打开了另一个搜索列表。请先重新读取当前页面，核对新列表。')
         page=next
         break
       }

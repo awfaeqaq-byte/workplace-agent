@@ -16,6 +16,22 @@ export function webReview(turn:Turn):WebEvidence|'legacy'|undefined{
   if(turn.model==='本机浏览器'||turn.steps.some(s=>s.web||s.title==='已核对网页内容'))return 'legacy'
 }
 
+// Reconstruct only the user's literal term. A pasted search URL, the
+// result page, and any additional actions are never copied into a retry.
+function correctionDraft(text:string,site:WebEvidence['searchSite']){
+  if(!site||text.includes('/'))return
+  const task=webTask(text)
+  const intent=task?.intent
+  let term=task?.refine
+  if(site==='百度'&&intent?.kind==='search')term=intent.target
+  if(site==='B 站'&&intent?.kind==='open'&&intent.target.startsWith('https://search.bilibili.com/all?keyword='))
+    term=new URL(intent.target).searchParams.get('keyword')??undefined
+  if(!term)return
+  const draft='改搜 '+term
+  const parsed=webTask(draft)
+  if(parsed?.refine===term&&Object.keys(parsed).length===1)return draft
+}
+
 // No page title, model response, URL or link is ever a draft. Only the last
 // completed turn can request suggestions, and the server rechecks on send.
 export function webChoices(turn:Turn,desk:WorkspaceState|null|undefined,ready:boolean,computer:boolean){
@@ -27,8 +43,9 @@ export function webChoices(turn:Turn,desk:WorkspaceState|null|undefined,ready:bo
     return stop('原工作区未连接。请先打开电脑，核对浏览器画面。')
   if(desk.owner==='human')return stop(desk.mine?'你已接管。操作完成后请交还管家。':'其他窗口正在接管，请等待交还。')
   if(desk.state!=='idle'||desk.running)return stop('待工作区就绪后再核对网页。')
-  const canRead=computer||turn.refs.length>0||turn.model==='本机浏览器'
+  const canRead=computer||turn.refs.length>0||turn.model==='本机浏览器'||review!=='legacy'&&review.state==='empty'
   const read=['重新读取当前页面']
+  if(review!=='legacy'&&review.state==='login')return stop('请改用无需登录的公开来源。')
   if(review!=='legacy'&&review.state==='verification'){
     if(review.epoch===undefined||review.epoch>=desk.epoch)return stop('请亲自接管电脑，完成网站验证后交还管家。')
     if(canRead)return stop('交还后请先核对页面，原操作不会重复。',read)
@@ -38,6 +55,10 @@ export function webChoices(turn:Turn,desk:WorkspaceState|null|undefined,ready:bo
   if(!review.marker||desk.webStep!==review.marker||review.epoch!==desk.epoch||review.state==='changed')
     return stop('当前画面需要重新核对，原有序号已停用。',read)
   if(review.state==='incomplete')return stop('请先核对当前画面，不会重复上次操作。',read)
+  if(review.state==='empty'){
+    const draft=review.scope==='results'&&!turn.refs.length&&correctionDraft(turn.text,review.searchSite)
+    return draft?stop('修改后再发送，只重新搜索。',[draft,...read]):stop('请重新指定站点和搜索词。',read)
+  }
   if(!turn.refs.length)return stop('本轮没有网页依据，请先重新读取。',read)
   const compare=review.canCompare&&!review.comparison?[compareDraft]:[]
   if(review.scope==='results'){
