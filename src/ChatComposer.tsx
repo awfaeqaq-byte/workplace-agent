@@ -65,7 +65,7 @@ const mayNeedComputer=(text:string)=>/打开(?:网址|浏览器|网页|\s*https?
   &&!/[?？「」“”"‘’]|不要|不用|不必|禁止|别|怎么|能否|可以吗|请问|如何|解释/.test(text)
 
 type Props={
-  period?:BriefPeriod
+  period?:BriefPeriod;delegation?:boolean
   text:string;source:Source;mode:ChatMode;minutes?:number;team?:boolean
   web:WebTask|null
   empty:boolean;computer:boolean;browserOnly:boolean;fileOnly?:boolean;disabled:boolean;sending:boolean
@@ -149,14 +149,14 @@ function resize(el:HTMLTextAreaElement){
 
 export function ChatComposer({
   text,source,mode,minutes,team,empty,computer,web,browserOnly,fileOnly,disabled,sending,engine,last,blocked,input,
-  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewAddress,reviewWeb,period,
+  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewAddress,reviewWeb,period,delegation,
 }:Props){
   const composing=useRef(false)
   const [shortcuts,showShortcuts]=useState(false)
   const shortcutButton=useRef<HTMLButtonElement>(null)
   const q=text.trim()
   const chatting=mode==='chat'
-  const meeting=chatting?chatMeeting(q,source,computer):null
+  const meeting=chatting&&!delegation?chatMeeting(q,source,computer):null
   const issue=draftIssue(mode,text)
   const showCount=!!issue||q.length>=limits[mode]*.85
   const missing=engine.state==='missing'
@@ -164,10 +164,10 @@ export function ChatComposer({
   // A previous model error must not block independent browser navigation.
   // Missing also covers an unpaired browser, which cannot send any action.
   const localWeb=!!web&&!web.summarize
-  const cannotSubmit=disabled||!q||!!issue||!period&&!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
-  const watch=chatting&&!meeting&&!issue&&!computer&&!disabled?watchDraft(text||last?.text||''):undefined
+  const cannotSubmit=disabled||!q||!!issue||!delegation&&!period&&!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
+  const watch=chatting&&!delegation&&!meeting&&!issue&&!computer&&!disabled?watchDraft(text||last?.text||''):undefined
   const nextStep=watch||chatting&&!issue&&!computer&&!disabled&&source!=='general'&&mayNeedComputer(text)
-  const canTransfer=chatting&&!issue&&!meeting&&!computer&&!disabled&&!reviewAddress&&q.length>=2&&q.length<=limits.studio&&!nextStep
+  const canTransfer=chatting&&!delegation&&!issue&&!meeting&&!computer&&!disabled&&!reviewAddress&&q.length>=2&&q.length<=limits.studio&&!nextStep
   const auto=chatting&&!computer&&source==='auto'
   const localChoices=auto&&(missing||engine.state==='error')
   const computerExamples=missing?(fileOnly?[]:[quickWork[0]]):fileOnly?fileTasks:browserOnly?browserTasks:tasks
@@ -178,7 +178,7 @@ export function ChatComposer({
     detected&&![60,1440,10080].includes(detected.minutes)?'每 '+detected.minutes+' 分钟':''
   const cadence=minutes??(suggested?'suggested':detected?.minutes??1440)
   const scheduleSummary=detected?.calendar?calendarLabel(detected.calendar):detected?.cadenceNote
-  const needsModel=chatting&&!period&&!meeting&&(!reviewAddress||codex)&&!watch&&(missing||engine.state==='error'&&!localWeb)
+  const needsModel=chatting&&!delegation&&!period&&!meeting&&(!reviewAddress||codex)&&!watch&&(missing||engine.state==='error'&&!localWeb)
   const description=[issue&&'nx-input-issue',needsModel&&'nx-model-issue',(reviewAddress||codex||period)&&'nx-codex-scope'].filter(Boolean).join(' ')
   const hint=computer&&fileOnly?'告诉我想核对的工作文件或计算内容…':
     localChoices?'可以先核阅网页、整理会议或设置长期跟进。':
@@ -202,7 +202,10 @@ export function ChatComposer({
   return <>
     <div className="nx-editor">
       {needsModel&&<ModelIssue engine={engine} retry={retry} retrying={retrying} hideLink={!!reviewAddress||!!web||!!blocked}/>}
-      {period&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
+      {delegation&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
+        <MessagesSquare size={16}/><span>小组委托 · 下一步核对收件管家</span>
+        <button type="button" onClick={()=>setSource('general')}>仅对话</button>
+      </div>:period&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
         <Clock3 size={16}/><span>查看{periodLabels[period]}简报 · 本岗记录</span>
         <button type="button" onClick={()=>setSource('general')}>仅对话</button>
       </div>:reviewAddress?<div className="nx-switch-tip nx-web-intent nx-review-link" role="status">
@@ -283,7 +286,7 @@ export function ChatComposer({
               <small className="nx-shortcut">Shift + Enter 换行</small>}
             {/* Aborting may turn this button back into a submit button before the click completes. */}
             {sending?<button type="button" onClick={event=>{event.preventDefault();stop()}} className="nx-send nx-stop" aria-label="停止生成" title="停止生成"><Square size={14} fill="currentColor"/></button>:
-              chatting?<button type="submit" className="nx-send" disabled={cannotSubmit} aria-label={period?'查看简报':'发送消息'} title={period?'查看简报':'发送消息'}><ArrowUp size={21}/></button>:
+              chatting?<button type="submit" className="nx-send" disabled={cannotSubmit} aria-label={delegation?'预览委托':period?'查看简报':'发送消息'} title={delegation?'预览委托':period?'查看简报':'发送消息'}><ArrowUp size={21}/></button>:
               <button type="submit" className="nx-next" disabled={cannotSubmit}>{mode==='watch'?'核对跟进设置':'转到执行中心'}<ArrowRight size={16}/></button>}
           </div>
         </div>

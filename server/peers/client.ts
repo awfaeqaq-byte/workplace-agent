@@ -2,6 +2,7 @@ import {randomBytes,createHash} from 'node:crypto'
 import {lstat,readFile,rename,unlink,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {z} from 'zod'
+import {label,asMember,workActions,workFields,workRuntime,type Investigate} from './work.ts'
 import {sensitive} from '../chat/content.ts'
 import {fail,type Context} from '../store.ts'
 
@@ -13,17 +14,17 @@ export function peerOrigin(input:string){
     throw Error('小组中继需要 HTTPS 来源，不能附带路径或登录信息。')
   return url.origin
 }
-const label=z.string().regex(/^[a-z][a-z0-9_-]{1,31}$/)
 const text=(limit:number)=>z.string().trim().min(1).max(limit).refine(x=>x.isWellFormed()&&!sensitive(x))
 const question=text(300),answer=text(600)
 export const peerAction=z.discriminatedUnion('op',[
+  ...workActions,
   z.strictObject({op:z.literal('join'),code:z.string().regex(/^[A-Za-z0-9_-]{32}$/)}),
-  z.strictObject({op:z.literal('ask'),to:label,id:z.uuid(),question}),
-  z.strictObject({op:z.literal('reply'),id:z.uuid(),answer}),
-  z.strictObject({op:z.literal('cancel'),id:z.uuid()}),
-  z.strictObject({op:z.literal('permit'),from:label,question,answer}),
-  z.strictObject({op:z.literal('revoke')}),
-  z.strictObject({op:z.literal('leave')}),
+  z.strictObject({...asMember,op:z.literal('ask'),to:label,id:z.uuid(),question}),
+  z.strictObject({...asMember,op:z.literal('reply'),id:z.uuid(),answer}),
+  z.strictObject({...asMember,op:z.literal('cancel'),id:z.uuid()}),
+  z.strictObject({...asMember,op:z.literal('permit'),from:label,question,answer}),
+  z.strictObject({...asMember,op:z.literal('revoke')}),
+  z.strictObject({...asMember,op:z.literal('leave')}),
 ])
 type Action=z.infer<typeof peerAction>
 const time=z.number().int().nonnegative()
@@ -38,7 +39,7 @@ const permission=z.strictObject({
 })
 const binding=z.strictObject({
   origin:z.string(),tenant:z.string(),actor:z.enum(['lin','director']),token:z.string().regex(/^[a-f0-9]{64}$/),
-  pending:z.string().optional(),name:label.optional(),permit:permission.optional(),
+  pending:z.string().optional(),name:label.optional(),permit:permission.optional(),...workFields,
 })
 type Binding=z.infer<typeof binding>
 type Rule=Pick<z.infer<typeof permission>,'id'|'from'|'question'|'after'|'until'>
@@ -87,14 +88,14 @@ const duration=8*60*60_000
 // One connector per private desktop profile. Keep the credential outside the
 // browser, the team database, prompts and exports. Serialize UI and timer work.
 export function peerClient(root:string,endpoint:string,
-  authorized:(tenant:string,actor:string,revision:number)=>Promise<boolean>){
+  authorized:(tenant:string,actor:string,revision:number)=>Promise<boolean>,investigate?:Investigate){
   const origin=peerOrigin(endpoint)
   const file=join(root,'peer-device.json')
   const stop=new AbortController()
   let tail=Promise.resolve()
   let waiting=0
-  function serial<T>(work:()=>Promise<T>){
-    if(waiting>6)fail(429,'小组管家正在更新，请稍后重试。')
+  function serial<T>(work:()=>Promise<T>,internal=false){
+    if(!internal&&waiting>6)fail(429,'小组管家正在更新，请稍后重试。')
     waiting++
     const action=tail.then(()=>{stop.signal.throwIfAborted();return work()})
     tail=action.then(()=>{waiting--},()=>{waiting--})
@@ -103,7 +104,7 @@ export function peerClient(root:string,endpoint:string,
   async function read(){
     const f=await lstat(file).catch(e=>{if(e.code!=='ENOENT')throw e})
     if(!f)return
-    if(!f.isFile()||f.size>16000||f.nlink!==1||
+    if(!f.isFile()||f.size>320_000||f.nlink!==1||
        process.platform!=='win32'&&(f.uid!==process.getuid?.()||f.mode&0o077))fail(403,'请核对本机小组配置权限。')
     const safe=binding.safeParse(JSON.parse(await readFile(file,'utf8')))
     if(!safe.success)fail(409,'本机小组配置已损坏。')
@@ -126,16 +127,29 @@ export function peerClient(root:string,endpoint:string,
        parsed.data.tickets.some(t=>t.to!==b.name&&t.from!==b.name))throw new Offline(unavailable)
     return parsed.data
   }
+  const runtime=workRuntime<Binding>({read,save,sync,authorized,signal:stop.signal,
+    exclusive:fn=>serial(fn,true),
+    reply:async(b,id,answer)=>{confirmed((await send('reply',{id,answer},b)).status)}
+  },investigate)
   const empty={enabled:true,origin,tickets:[],peers:[]}
   const summary=(b:Binding)=>b.permit&&{question:b.permit.question,from:b.permit.from,expires:b.permit.expires}
   async function view(b:Binding){
     try{
-      const {name,peers,tickets}=await sync(b)
-      return {...empty,name,peers,tickets,permit:summary(b)}
+      const box=await sync(b)
+      if(runtime.reconcile(b,box))await save(b)
+      const {name,peers,tickets}=box
+      return {...empty,name,peers,tickets,permit:summary(b),...runtime.snapshot(b)}
     }catch(e){
-      if((e as {statusCode?:number}).statusCode===422)
+      if((e as {statusCode?:number}).statusCode===422){
+        runtime.stop()
+        delete b.work
+        delete b.delegate
+        delete b.permit
+        await save(b)
         return {...empty,name:b.name,revoked:true,offline:true}
-      if(e instanceof Offline)return {...empty,name:b.name,permit:summary(b),offline:true}
+      }
+      if(e instanceof Offline)return {...empty,name:b.name,offline:true,...runtime.snapshot(b,true),
+        permit:b.permit&&{from:b.permit.from,expires:b.permit.expires,question:''}}
       throw e
     }
   }
@@ -143,7 +157,9 @@ export function peerClient(root:string,endpoint:string,
     let b=await read()
     if(s.device||s.actor!=='lin'&&s.actor!=='director'||b&&(s.tenant!==b.tenant||s.actor!==b.actor))
       fail(403,'请回到已配对的原个人工作区。')
+    if(cmd&&cmd.op!=='join'&&cmd.as&&b?.name!==cmd.as)fail(409,'本机管家已更换，请重新确认。')
     if(cmd?.op==='leave'){
+      runtime.stop()
       if(b)await unlink(file)
       return empty
     }
@@ -168,11 +184,16 @@ export function peerClient(root:string,endpoint:string,
       if(cmd)fail(409,'请先加入小组。')
       return empty
     }
+    if(runtime.expire(b,s.rev))await save(b)
     if(!cmd)return view(b)
-    if(cmd.op==='revoke'){
+    if(cmd.op==='investigate'||cmd.op==='discard'||cmd.op==='delegate'||cmd.op==='undelegate'){
+      if(cmd.op==='delegate'&&b.permit&&b.permit.expires>Date.now())fail(409,'请先撤销固定答复授权。')
+      await runtime.manage(b,s.rev,cmd)
+    }else if(cmd.op==='revoke'){
       delete b.permit
       await save(b)
     }else if(cmd.op==='permit'){
+      if(b.delegate)fail(409,'请先撤销后台调查授权。')
       const current=await sync(b)
       if(!current.peers.includes(cmd.from))fail(422,'请选择小组中的其他管家。')
       if(b.permit&&b.permit.expires>Date.now())fail(409,'请先撤销原有的自动答复授权。')
@@ -180,9 +201,13 @@ export function peerClient(root:string,endpoint:string,
         until:current.now+duration,expires:Date.now()+duration,revision:s.rev}
       await save(b)
     }else{
-      const {op,...fields}=cmd
+      const {op,as:_member,...fields}=cmd
       const result=await send(op,fields,b)
       confirmed(result.status)
+      if(op==='reply'||op==='cancel'){
+        runtime.drop(b,cmd.id)
+        await save(b)
+      }
     }
     return view(b)
   }
@@ -215,7 +240,20 @@ export function peerClient(root:string,endpoint:string,
       if(!await authorized(s.tenant,s.actor,s.rev))fail(409,'身份已更新，请刷新后重试。')
       try{return await operate(s,cmd)}catch(e){if(e instanceof Offline)fail(422,unavailable);throw e}
     }),
-    tick:()=>waiting?Promise.resolve():serial(automatic),
-    close:async()=>{stop.abort();await tail},
+    tick:()=>waiting?Promise.resolve():serial(async()=>{
+      await automatic()
+      if(!investigate)return
+      const b=await read()
+      if(!b?.name)return
+      try{await runtime.pump(b)}
+      catch(e){
+        if((e as {statusCode?:number}).statusCode!==422)throw e
+        runtime.stop()
+        delete b.delegate
+        delete b.work
+        await save(b)
+      }
+    }),
+    close:async()=>{stop.abort();await tail;await runtime.wait()},
   }
 }

@@ -42,7 +42,7 @@ async function online(expectedPid){
   return {workers:health.workers,build:record.build,pid:record.pid,
     pairingInstance:health.codexPairing==='instance'?health.instance:undefined}
 }
-export async function chatLink(meetings=false){
+export async function chatLink(meetings=false,peers=false){
   const current=await online()
   if(!current||current.workers!==2)throw Error('后台服务尚未就绪，请稍后打开。')
   for(const file of await readdir(profile)){
@@ -56,7 +56,7 @@ export async function chatLink(meetings=false){
   // predates instance-bound pairing. New instances never read that format.
   const prefix=current.pairingInstance?current.pairingInstance+'-':''
   await writeFile(join(profile,'.codex-pair-'+prefix+id),'',{mode:0o600,flag:'wx'})
-  return home+'/codex-pair/'+id+(meetings?'?to=meetings':'')
+  return home+'/codex-pair/'+id+(meetings?'?to=meetings':peers?'?to=peers':'')
 }
 
 async function free(){
@@ -138,7 +138,7 @@ async function start(){
   const meetings=process.argv.includes('--meetings')
   console.log(meetings?'会议管家已就绪。默认本机提炼纪要，单独确认后才向 Codex 发送本次原文。':'Nexus 已开启 Codex 对话模式。主动发送给模型的内容将联网处理并消耗账号额度。')
   if(!process.argv.includes('--no-open')){
-    const url=await chatLink(meetings)
+    const url=await chatLink(meetings,process.argv.includes('--peers'))
     const chrome=meetings&&process.platform==='darwin'&&existsSync('/Applications/Google Chrome.app')
     const browser=spawn(process.platform==='darwin'?'/usr/bin/open':'xdg-open',chrome?['-a','Google Chrome',url]:[url],{stdio:'ignore'})
     browser.on('error',()=>console.error('无法打开浏览器，请检查系统默认浏览器。'))

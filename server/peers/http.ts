@@ -4,6 +4,7 @@ import {localRoot} from '../postgres.ts'
 import {codexEnabled} from '../chat/codex.ts'
 import {type Context,fail} from '../store.ts'
 import {peerAction,peerClient} from './client.ts'
+import {investigator} from './investigate.ts'
 
 export function registerPeers(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean){
   const path='/v1/chat/peers'
@@ -15,7 +16,7 @@ export function registerPeers(app:FastifyInstance,pool:Pool,auth:(req:FastifyReq
   const client=peerClient(localRoot,endpoint,async(tenant,actor,rev)=>{
     const match=await pool.query('SELECT 1 FROM sessions WHERE id=$1 AND actor=$2 AND rev=$3',[tenant,actor,rev])
     return match.rowCount===1
-  })
+  },investigator(pool))
   let timer:NodeJS.Timeout|undefined
   let closing=false
   let delay=4000
@@ -34,5 +35,11 @@ export function registerPeers(app:FastifyInstance,pool:Pool,auth:(req:FastifyReq
     return s
   }
   app.get(path,async req=>client.invoke(await owner(req)))
-  app.post(path,{bodyLimit:8192},async req=>client.invoke(await owner(req),peerAction.parse(req.body)))
+  app.post(path,{bodyLimit:8192},async req=>{
+    const s=await owner(req)
+    const cmd=peerAction.parse(req.body)
+    const out=await client.invoke(s,cmd)
+    if(cmd.op==='investigate'||cmd.op==='delegate')void client.tick().catch(()=>{})
+    return out
+  })
 }

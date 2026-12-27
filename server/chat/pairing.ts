@@ -31,9 +31,10 @@ export function registerCodexAccess(app:FastifyInstance,instance?:string){
       await unlink(ticket).catch(()=>fail(404))
     }finally{pending.delete(ticket)}
     for(const path of ['/v1/chat','/v1/studio'])reply.setCookie(key,proof,{path,sameSite:'strict',httpOnly:true})
-    // Only two in-app destinations. Never accept a redirect URL.
-    const meeting=(req.query as {to?:unknown}).to==='meetings'
-    return reply.redirect(meeting?'/#/meeting-desk':'/#/assistant',303)
+    // Only fixed in-app destinations. Never accept a redirect URL.
+    const target=(req.query as {to?:unknown}).to
+    return reply.redirect(target==='meetings'?'/#/meeting-desk':
+      target==='peers'&&process.env.NEXUS_PEER_ORIGIN?'/#/handoff?peers=1':'/#/assistant',303)
   })
   return (req:FastifyRequest)=>req.cookies[key]===proof
 }

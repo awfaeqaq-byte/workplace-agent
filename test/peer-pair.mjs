@@ -1,6 +1,6 @@
 // node test/peer-pair.mjs
 // Real loopback HTTP, two Nexus processes with separate PostgreSQL clusters,
-// two cookie jars, one temporary hub. No UI build, model or public endpoint.
+// two cookie jars, one temporary hub. No UI build or public endpoint. Only --codex uses a real model with synthetic questions.
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {randomBytes,randomUUID} from 'node:crypto'
@@ -14,9 +14,21 @@ import {request} from 'playwright'
 import {serviceHealth} from '../scripts/service-http.mjs'
 import {openHub} from '../server/peers/hub.ts'
 
+const live=process.argv.includes('--codex')
 const host='127.0.0.1'
 const endpoint='/v1/chat/peers'
 await using scratch=await mkdtempDisposable(join(tmpdir(),'nexus-peer-pair-'))
+const fixture=join(scratch.path,'codex-fixture.cjs')
+if(!live)await writeFile(fixture,`#!${process.execPath}
+const args=process.argv.slice(2)
+if(args[0]==='login'&&args[1]==='status')process.exit(0)
+if(args[0]!=='exec'||!args.includes('read-only'))process.exit(2)
+const prompt=require('node:fs').readFileSync(0,'utf8')
+if(!prompt.includes('联调')||prompt.includes('peer-device'))process.exit(3)
+const text=JSON.stringify({draft:'请先确认接口字段。',findings:'本机测试结果仅供自己查看。',followup:'还需核对哪些联调字段？'})
+console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}))
+console.log(JSON.stringify({type:'turn.completed'}))
+`,{mode:0o700})
 const hub=openHub(join(scratch.path,'hub'))
 hub.server.listen(0,host)
 await once(hub.server,'listening')
@@ -48,7 +60,7 @@ async function makeDevice(name){
     child=spawn(process.execPath,['server/main.ts'],{stdio:'ignore',env:{
       ...env,NEXUS_DATA_DIR:profile,NEXUS_PORT:String(port),NEXUS_PEER_ORIGIN:origin,
       NEXUS_DISABLE_LOCAL_MODEL:'1',NEXUS_LIVE_MODEL:'0',NEXUS_PRIVATE_LOG:'1',
-      NEXUS_CODEX_CHAT:'1',NEXUS_CODEX_BIN:join(scratch.path,'no-model-cli')
+      NEXUS_CODEX_CHAT:'1',...live?{CODEX_HOME:process.env.CODEX_HOME,NEXUS_CODEX_BIN:process.env.NEXUS_CODEX_BIN}:{NEXUS_CODEX_BIN:fixture}
     }})
     closed=once(child,'close')
     instance=await until(name+' 启动',async()=>{
@@ -164,6 +176,40 @@ try{
   const withdrawn=(await b.call()).tickets.find(t=>t.id===last.id)
   assert.equal(withdrawn?.status,'cancelled')
   assert.equal(withdrawn.question,'')
+  // Use only empty temporary workspaces. Even in --codex mode no project,
+  // existing account data, code, invites or real recipients are input.
+  const request={op:'ask',id:randomUUID(),to:'bob',question:'【委托】请查一下执行中心和主动调查的任务数，判断能否据此安排接口联调。'}
+  await b.call({op:'delegate',as:'bob',from:'alice',mode:'receipt',source:'runtime'})
+  await b.stop()
+  await a.call(request)
+  const watch=await a.call({op:'investigate',as:'alice',id:request.id,source:'runtime'})
+  assert.equal(watch.work.find(w=>w.id===request.id).status,'waiting')
+  await b.start()
+  const receipt='本岗执行中心任务0项，主动调查0项。'
+  const review=await until('收到已授权统计后自动复核',async()=>{
+    const board=await a.call()
+    const work=board.work?.find(w=>w.id===request.id)
+    if(work?.status==='failed')throw Error('发件方复核失败 '+work.error)
+    const t=board.tickets.find(t=>t.id===request.id)
+    if(t?.answer)assert.equal(t.answer,receipt)
+    assert(!JSON.stringify(board).includes('peer-device'))
+    if(work?.status==='ready'&&t?.answer===receipt)return work
+    if(!t?.answer){
+      const r=JSON.parse(await readFile(join(scratch.path,'bob','peer-device.json'),'utf8'))
+      if(r.work?.some(w=>w.id===request.id&&['failed','ready'].includes(w.status)))
+        throw Error('收件方未生成有效统计回执')
+    }
+  },live?300000:35000)
+  assert(review.findings&&review.draft&&review.refs.length===2)
+  await b.pair()
+  const receiver=await b.call()
+  assert(!receiver.delegate)
+  assert.equal(receiver.work.find(w=>w.id===request.id).status,'sent')
+  assert.equal(receiver.tickets.find(t=>t.id===request.id).answer,receipt)
+  if(live)console.log('Codex 已完成两端调查与复核，复核意见：',review.findings)
+  await a.call({op:'cancel',id:request.id})
+  assert(!(await b.call()).work?.length)
+  console.log('PASS 收件方重启后限次调查，自动回传仅含本岗统计，发件方本机复核，撤回清除两端结果')
   hub.revoke('alice')
   const retired=await a.call()
   assert(retired.revoked&&!retired.tickets.length)

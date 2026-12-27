@@ -5,6 +5,7 @@ import {chatMeeting} from './meeting-intent.ts'
 import {unrecognizedPeriod,watchDraft} from './watch-intent.ts'
 import {pendingDraft} from './workspace-intent.ts'
 
+import {peerIntent} from './peer-intent.ts'
 import {briefIntent} from './briefing-intent.ts'
 import type {BriefPeriod} from '../shared/briefing-window.ts'
 
@@ -46,6 +47,7 @@ export function planGoal(value:string,choice:GoalChoice,canChat:boolean):GoalRou
   }
   if(containsPrivateGoal(goal))return {kind:'disabled',reason:'请移除密钥、密码或带凭证的链接。'}
   if(choice==='studio')return {kind:'studio'}
+  if(choice==='auto'&&canChat&&peerIntent(goal))return {kind:'chat',web:false}
   const period=choice==='auto'&&briefIntent(goal)
   if(period)return {kind:'briefing',period}
   const watch=watchDraft(goal)

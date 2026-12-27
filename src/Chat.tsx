@@ -8,6 +8,8 @@ import type {ComputerState} from '../shared/computer.ts'
 import {webTask,type WebTask} from '../shared/web-intent.ts'
 import {Overlay,Confirm} from './ui.tsx'
 import {mark,type Live} from './ChatTurn.tsx'
+import {peerIntent} from './peer-intent.ts'
+import {PeerChat} from './PeerChat.tsx'
 import {ChatHistory} from './ChatHistory.tsx'
 import {WebComparisonWatch} from './WebComparisonWatch.tsx'
 import {sameComparison} from './WebComparisonSources.ts'
@@ -110,6 +112,8 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const [mode,setMode]=useState<ChatMode>(entry?'chat':restored?.mode??'chat')
   const [minutes,setMinutes]=useState<number|undefined>(restored?.minutes)
   const [live,setLive]=useState<Live&{stamp:string;id:string}>()
+  const [previewPeer,showPeer]=useState(false)
+  const [receipt,setReceipt]=useState<{scope:string;to:string}>()
   const [briefing,showBriefing]=useState<BriefPeriod>()
   const [operation,setOperation]=useState<Operation>()
   const [review,setReview]=useState<Review>()
@@ -154,9 +158,12 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   const unsaved=view.turns.some(t=>!t.saved&&edits.has(t.key)&&edits.get(t.key)!==t.output)
   // Explicit navigation keeps its local preview. Optional browsing does not
   // create a workspace until the server confirms the model selected it.
-  const briefPeriod=mode==='chat'&&!live&&!computer&&source==='auto'?briefIntent(text):undefined
-  const meeting=mode==='chat'&&!live?chatMeeting(text.trim(),source,computer):null
-  const plan=!meeting&&!hasMeetingAccess(text)&&!team&&engine.provider==='codex'&&mode==='chat'&&(computer||source==='auto')?
+  const delegation=!team&&!view.expired&&!live&&!computer&&mode==='chat'&&source==='auto'&&
+    engine.provider==='codex'&&!pairingPrompt(engine.detail)&&(actor==='director'||actor==='lin')?
+      peerIntent(text):undefined
+  const briefPeriod=mode==='chat'&&!live&&!computer&&source==='auto'&&!delegation?briefIntent(text):undefined
+  const meeting=mode==='chat'&&!live&&!delegation?chatMeeting(text.trim(),source,computer):null
+  const plan=!delegation&&!meeting&&!hasMeetingAccess(text)&&!team&&engine.provider==='codex'&&mode==='chat'&&(computer||source==='auto')?
     webTask((live?.text??text).trim(),last):null
   // A bare follow-up like “总结一下” belongs to the preceding conversation.
   // It can select the desk only after a browser turn. The server separately
@@ -169,7 +176,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     (!mounted||workspace?.state==='idle'&&workspace.owner==='agent'&&!workspace.running&&!workspace.fileOnly)
   // The separate reviewer accepts one address, never a truncated command.
   // Keep it available if a rejected send already opened computer mode.
-  const reviewAddress=!disabled&&mode==='chat'&&!meeting&&(computer||source==='auto')&&
+  const reviewAddress=!disabled&&!delegation&&mode==='chat'&&!meeting&&(computer||source==='auto')&&
     (engine.state==='missing'||!computer&&engine.provider!=='codex')&&!draftIssue(mode,text)?
       simpleReviewAddress(text):undefined
   const browserNeeded=!!web||!!reviewAddress||computer&&!!workspace?.fileOnly&&!!webTask(text.trim(),last)?.intent
@@ -254,6 +261,7 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
     })
     if(view.expired||review&&(review.rev!==view.rev||review.id!==view.id))setReview(undefined)
     setTransfer(undefined)
+    showPeer(false)
     setComparison(undefined)
     if(!view.turns.length)setFind(false)
   },[view.expired,view.id,view.rev])
@@ -389,6 +397,10 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
   function submit(next:ChatMode,value:string){
     const q=value.trim()
     if(!q||draftIssue(next,q)||active.current)return
+    if(next==='chat'&&delegation){
+      if(q===text.trim()&&owner===workspaceOwner())showPeer(true)
+      return
+    }
     if(next==='chat'&&source==='auto'&&!computer){
       const period=briefIntent(q)
       if(period){
@@ -477,7 +489,12 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
         {!pane&&<button type="button" onClick={()=>revealWorkspace()}>查看工作区</button>}
         {!computer&&web&&!disabled&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
       </div>}
-      <ChatComposer period={briefPeriod} text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
+      {receipt?.scope===scope&&<div className="nx-alert nx-peer-receipt" role="status">
+        <span>委托已送达中继，收件管家为 {receipt.to}。</span>
+        <a href="#/handoff?peers=1">查看小组回执</a>
+        <button type="button" aria-label="关闭委托回执" onClick={()=>setReceipt(undefined)}><X size={14}/></button>
+      </div>}
+      <ChatComposer delegation={!!delegation} period={briefPeriod} text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
         browserOnly={browserOnly} fileOnly={workspace?.fileOnly} disabled={disabled} sending={!!live} engine={engine} last={last} blocked={blocked} input={input}
         update={next=>{setText(next);if(!next.trim())setMinutes(undefined);if(notice?.undo)clearUndo()}} setSource={setSource}
         setMode={next=>{setMode(next);focus()}} setMinutes={setMinutes} toggleComputer={toggleComputer}
@@ -485,7 +502,12 @@ export function Chat({team,data,sessionRev,actor,reload}:Props){
         reviewAddress={blocked?undefined:reviewAddress} reviewWeb={()=>leaveWithDraft({mode:'review',goal:text,stamp})}/>
     </div></div>
     {briefing&&<BriefingDialog initial={briefing} actor={actor} revision={sessionRev} close={()=>showBriefing(undefined)}/>}
-    {briefPeriod?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">只读本岗跟进记录。不发送给模型，不保存为对话。</span></p>:
+    {delegation&&<PeerChat key={JSON.stringify([scope,text])} open={previewPeer} intent={delegation} owner={owner}
+      sessionRev={sessionRev} close={()=>showPeer(false)}
+      normal={()=>{showPeer(false);setSource('general');focus()}}
+      sent={to=>{showPeer(false);setText('');setReceipt({to,scope});setNotice(undefined);focus()}}/>}
+    {delegation?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">先在本机核对收件人和正文，确认后才发给小组。</span></p>:
+      briefPeriod?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">只读本岗跟进记录。不发送给模型，不保存为对话。</span></p>:
       meeting||hasMeetingAccess(text)?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">本次在会议管家处理，不会传给聊天模型或搜索引擎。</span></p>:
       reviewAddress&&!blocked?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">仅带入网址。点「开始核阅」后，目标网站才会收到访问请求。</span></p>:
       browserNeeded&&blocked&&!live?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">恢复工作区后请自行确认，管家不会自动重试。</span></p>:

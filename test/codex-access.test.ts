@@ -44,6 +44,13 @@ test('Codex 本地授权 · 浏览器单次配对、过期和任务范围',async
   assert.equal(success.headers.location,'/#/assistant')
   assert.deepEqual(success.cookies.map(c=>c.path).sort(),['/v1/chat','/v1/studio'])
   assert(success.cookies.every(c=>c.httpOnly&&c.sameSite==='Strict'))
+  process.env.NEXUS_PEER_ORIGIN='https://group.example.org'
+  for(const [digit,to,destination] of [['4','peers','/#/handoff?peers=1'],['5','//example.org','/#/assistant']]){
+    const other=digit.repeat(48)
+    await writeFile(ticket(other),'',{mode:0o600})
+    assert.equal((await app.inject(address(other)+'?to='+to)).headers.location,destination)
+  }
+  delete process.env.NEXUS_PEER_ORIGIN
   const {name,value}=success.cookies[0]
   assert.equal((await app.inject({url:'/v1/chat/status',cookies:{[name]:value}})).json().paired,true)
   const visible=()=>publicModels({models:[],mcp:[]}).some(m=>m.id===codexEntry.id)

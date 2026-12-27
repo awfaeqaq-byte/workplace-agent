@@ -27,6 +27,7 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
   const [owner]=useState(workspaceOwner)
   const entry=useOpeningDraft(studioEntry)
   const [initial]=useState(()=>draft(actor,rev,entry))
+  const [peerDraft,setPeerDraft]=useState(!!entry?.peerNote&&!!initial.text)
   const [saved]=useState(()=>!initial.goal?unfinished.read(owner):undefined)
   const [restored,setRestored]=useState(!!saved)
   const [previousNote]=useState(()=>initial.kind==='job'?unfinished.read(owner):undefined)
@@ -45,6 +46,8 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
   const update=(d:Draft)=>{
     fromEntry.current=false
     setInput(d);warn('');setRestored(false);setRevising(false)
+    // Keep peer material ephemeral and leave the existing editor's undo slots intact.
+    if(peerDraft)return
     const local=d.mode==='agent'||d.mode==='author'||d.mode==='custom'
     // Never revive a model/service selection, a file or a permission. Only the
     // local note editor can resume without asking the user to choose a source.
@@ -117,8 +120,11 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
       const {id}=await studioApi<{id:string}>(rev,controller.current.signal,c)
       if(c.op==='create'){
         if(c.input.source.kind==='note'&&c.input.source.text===input.text)submitted.set(input,id)
-        unfinished.save(owner,undefined);setRestored(false);setRevising(false)
-        displaced.save(owner,undefined);recover(false);fromEntry.current=false
+        if(!peerDraft){
+          unfinished.save(owner,undefined)
+          displaced.save(owner,undefined);recover(false)
+        }
+        setRestored(false);setRevising(false);fromEntry.current=false
         retry.current=undefined
         select(id);setTab('runs')
         window.scrollTo({top:0})
@@ -158,7 +164,7 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
       unfinished.save(owner,undefined)
       fromEntry.current=false
     }
-    setRestored(false);setRevising(fromReport)
+    setPeerDraft(false);setRestored(false);setRevising(fromReport)
     setInput({...draft(),...values});select('');warn('');tell('');window.scrollTo({top:0})
     focusGoal()
   }
@@ -173,7 +179,7 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
   const undoRevision=()=>{
     const prior=unfinished.read(owner)
     if(!prior){tell('原草稿已过期，请重新输入。');return}
-    setInput({...draft(),...prior});setRestored(true);setRevising(false)
+    setPeerDraft(false);setInput({...draft(),...prior});setRestored(true);setRevising(false)
   }
   const run=state?.runs.find(r=>r.id===selected)
   const model=!!state?.models.some(m=>m.available&&m.id!=='rules')
@@ -200,11 +206,15 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
         original={!offline&&workspaceOwner()===owner&&submitted.get(input)===run.id?input.text.trim():undefined}
         remove={()=>removeSet({name:'这条执行记录',cmd:{op:'delete',id:run.id,rev:run.rev}})}/>:
         <div className="st-stack">
+          {peerDraft&&<div className="nx-draft-note" role="status">
+            <span>已带入小组问答。请核对资料并选择引擎，提交后才会执行，结果不会回传给队友。离开本页不会保存这份草稿。</span>
+            {unfinished.read(owner)&&<button type="button" disabled={busy} onClick={undoRevision}>恢复原草稿</button>}
+          </div>}
           {revising&&<p className="nx-draft-note" role="status"><span>仅带入历史程序和目标。请重新选择资料、填写核对样例。</span>
             {unfinished.read(owner)&&<button type="button" onClick={undoRevision}>恢复原草稿</button>}</p>}
           {restored&&<p className="nx-draft-note" role="status"><span>已恢复未提交内容，请重新核对资料、引擎与授权。</span>
             <button type="button" disabled={busy} onClick={()=>compose({},false,true)}>清除草稿</button></p>}
-          {recoverable&&!revising&&!restored&&<div className="nx-draft-note" role="status">
+          {recoverable&&!revising&&!restored&&!peerDraft&&<div className="nx-draft-note" role="status">
             <span>上份草稿暂存 15 分钟，只恢复文字和本机样例。</span>
             <button type="button" disabled={busy} onClick={restoreDisplaced}>恢复上份草稿</button>
           </div>}

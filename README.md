@@ -32,6 +32,18 @@ npm run workbench
 
 **试跑不需要模型、企业密钥或注册云服务。** 如需彻底关闭本地模型，在上述启动命令前设置 `NEXUS_DISABLE_LOCAL_MODEL=1` 和 `NEXUS_LIVE_MODEL=0`。普通聊天和自由生成程序需要额外的引擎。若无可用模型，可从主页直接进入工作区、主动调查或执行中心，操作规则计算、复算、会议和协作。
 
+### 从 Git 更新并加入小组
+
+已在本机运行过 Nexus 的队友可以直接更新源码，无需下载试用包。在工作区干净的 `main` 分支执行 `git pull --ff-only origin main`。首次使用或拉取后依赖发生变化时再运行 `npm ci`。
+
+在 macOS 或 Linux 终端中，将下方示例地址替换为管理员提供的中继地址。首次使用可选空闲端口 4344。已加入的成员请沿用原项目目录、端口和浏览器，以便继续使用原设备身份。
+
+```sh
+NEXUS_PEER_ORIGIN=https://nexus.example.org NEXUS_PREVIEW_PORT=4344 npm run codex:preview -- --peers
+```
+
+若这个端口还在运行旧版，请先等任务完成，在原启动终端按 Ctrl+C 后再启动。浏览器会自动配对并打开「岗位协作 → 小组管家 · 跨电脑」。新成员用本人的一次性邀请码加入。详见[小组加入、委托和授权范围](docs/peers.md)。
+
 ### 启动项目时自动打开并配对
 
 本机可在项目的 `.local/desktop-port` 文件中写入一个独立预览端口（如 `4333`）。在这个目录执行 `npm start`、`npm run dev` 或 `npm run workbench` 时，Nexus 会等两个后台进程就绪，自动打开默认浏览器并配对到该端口的 Codex 对话页。重复启动会复用已有服务。`npm run status` 和 `npm run stop` 也指向这份工作区。

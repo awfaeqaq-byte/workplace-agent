@@ -154,7 +154,7 @@ function Board({actor,sessionRev,onDraft}:Props){
   return <div className="live-page ho-page">
     {header}
     {warning}
-    {!state.team&&(actor==='lin'||actor==='director')&&<PeerPanel sessionRev={sessionRev}/>}
+    {!state.team&&(actor==='lin'||actor==='director')&&<PeerPanel actor={actor} sessionRev={sessionRev}/>}
     <HandoffRelay state={state} actor={actor} busy={busy} send={load}/>
     {target&&!tickets.some(t=>t.id===target)&&<p className="ho-hint" role="status">当前列表中没有可查看的对应工单。请核对岗位和链接。</p>}
     {fresh?<div className="panel ho-start"><GettingStarted invite={invite}/>{inbox}</div>:
