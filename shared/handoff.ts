@@ -26,12 +26,16 @@ export type ReplyReview=
   | {state:'done';mode:'local'|'snapshot'|'merged';at:string;check:keyof typeof replyChecks;
       runAt?:string;basisUnavailable?:'paused'|'missing'}
 export type Ticket={
+  automatic?:true
   job?:string // Sent items only. Never reveal a source identifier to a recipient.
   review?:ReplyReview
   id:string;rev:number;sender:Actor;recipient:Actor;status:HandoffStatus
   question:string;excerpt:string;reply:string;expires:string;updated:string
 }
+export type HandoffOffer={id:string;owner:Actor;asker:Actor;question:string;expires:string;reply?:string;progressJob?:string}
 export type HandoffState={
+  offers?:HandoffOffer[]
+  progressJobs?:string[]
   recipients:Actor[]
   team:boolean
   tickets:Ticket[]
@@ -44,7 +48,9 @@ export type QuestionSelection=HandoffState&{
   links:Pick<Ticket,'id'|'recipient'|'status'|'expires'>[]
 }
 export type HandoffCommand=
-  | {op:'preview';job:string;revision:number;recipient:Actor;question:string;excerpt:string;hours:number}
+  | {op:'offer';asker:Actor;question:string;reply?:string;progress?:Stamp;confirmed:true}
+  | {op:'unlist';id:string}
+  | {op:'preview';job:string;revision:number;recipient:Actor;question:string;excerpt:string;hours:number;offer?:string}
   | Stamp & {op:'send';confirmed:true}
   | Stamp & {op:'reply';confirmed:true;reply:string}
   | Stamp & {op:'accept'|'release'|'decline'|'withdraw'|'retract'}

@@ -4,6 +4,8 @@ import type {Actor} from '../shared/flows.ts'
 import {correspondents,type HandoffCommand,type HandoffState,type Ticket} from '../shared/handoff.ts'
 import {HandoffCompose} from './HandoffCompose.tsx'
 import {HandoffItem} from './HandoffItem.tsx'
+import {HandoffRelay} from './HandoffRelay.tsx'
+import {PeerPanel} from './PeerPanel.tsx'
 import {GettingStarted,Guide,role} from './HandoffScope.tsx'
 import {workspaceFetch} from './workspace-intent.ts'
 import './live.css'
@@ -61,11 +63,12 @@ function Board({actor,sessionRev,onDraft}:Props){
         Date.parse(t.expires)>Date.now()).map(edition))
       setReplies(prev=>Object.keys(prev).every(k=>valid.has(k))?prev:
         Object.fromEntries(Object.entries(prev).filter(([key])=>valid.has(key))))
-      setState({jobs:result.jobs,tickets:result.tickets,recipients:result.recipients,team:result.team})
+      setState({jobs:result.jobs,tickets:result.tickets,recipients:result.recipients,team:result.team,
+        offers:result.offers,progressJobs:result.progressJobs})
       setWriteFirst(old=>old??(!linked('ticket')&&(!!linked('job')||!result.tickets.length)))
       // Choose once, so an automatic refresh cannot switch folders while typing.
       setFolder(old=>old??(result.tickets.length&&!result.tickets.some(t=>t.recipient===actor)?'out':'in'))
-      if(cmd&&cmd.op!=='preview'&&cmd.op!=='draft'){
+      if(cmd&&cmd.op!=='preview'&&cmd.op!=='draft'&&cmd.op!=='offer'&&cmd.op!=='unlist'){
         if(cmd.op==='send')setFolder('out')
         // A later poll may bring an answer while a second question is being
         // written. Focus only the revision reached by this explicit action.
@@ -110,12 +113,14 @@ function Board({actor,sessionRev,onDraft}:Props){
     setTarget('')
   },[target,state?.tickets,actor])
   useEffect(()=>{
-    const expires=state?.tickets.map(t=>Date.parse(t.expires))
+    const expires=state&&[...state.tickets,...state.offers??[]].map(t=>Date.parse(t.expires))
     if(!expires?.length)return
-    const timer=setTimeout(()=>setState(old=>old&&({...old,tickets:old.tickets.filter(t=>Date.parse(t.expires)>Date.now())})),
+    const timer=setTimeout(()=>setState(old=>old&&({...old,
+      tickets:old.tickets.filter(t=>Date.parse(t.expires)>Date.now()),
+      offers:old.offers?.filter(t=>Date.parse(t.expires)>Date.now())})),
       Math.max(0,Math.min(...expires)-Date.now()+20))
     return ()=>clearTimeout(timer)
-  },[state?.tickets])
+  },[state?.tickets,state?.offers])
 
   const header=<div className="page-header"><h1 className="live-with-icon"><ArrowLeftRight size={22}/>岗位协作</h1>
     <div className="ho-tools">{state&&<span className="live-fine">{role(actor,state.team)}</span>}
@@ -149,6 +154,8 @@ function Board({actor,sessionRev,onDraft}:Props){
   return <div className="live-page ho-page">
     {header}
     {warning}
+    {!state.team&&(actor==='lin'||actor==='director')&&<PeerPanel sessionRev={sessionRev}/>}
+    <HandoffRelay state={state} actor={actor} busy={busy} send={load}/>
     {target&&!tickets.some(t=>t.id===target)&&<p className="ho-hint" role="status">当前列表中没有可查看的对应工单。请核对岗位和链接。</p>}
     {fresh?<div className="panel ho-start"><GettingStarted invite={invite}/>{inbox}</div>:
       <div className={'ho-columns'+(writeFirst?' ho-writing':'')}>{writeFirst?[compose,inbox]:[inbox,compose]}</div>}

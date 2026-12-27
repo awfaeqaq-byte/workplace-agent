@@ -80,12 +80,12 @@ export function HandoffItem({item:t,actor,state,send,busy,onDraft,selected,reply
   return <article className="ho-item" tabIndex={-1} ref={target} aria-current={selected||undefined}>
     <div className="live-line">
       <strong>{inbound?'来自':'发往'} {role(other,team)}</strong>
-      <span className={'ho-tag '+t.status}>{handoffLabels[t.status]}</span>
+      <span className={'ho-tag '+t.status}>{t.automatic?(t.reply?'管家已自动答复':'等待管家答复'):handoffLabels[t.status]}</span>
     </div>
     {source&&<div className="ho-private"><LockKeyhole size={14}/><span>本岗职责 · {source.goal}</span></div>}
     <p className="ho-question">{t.question||'你已撤回本次委托，对方无法继续查阅。'}</p>
     {t.excerpt&&<blockquote><b>获准摘录</b>{t.excerpt}</blockquote>}
-    {t.reply&&<blockquote className="ho-answer"><b>{inbound?'我的答复':role(other,team)+' 的答复'}</b>{t.reply}</blockquote>}
+    {t.reply&&<blockquote className="ho-answer"><b>{inbound?'我的答复':role(other,team)+' 的答复'}{t.automatic?' · 已使用一次授权':''}</b>{t.reply}</blockquote>}
     {!inbound&&t.reply&&<HandoffReview review={t.review} job={t.job}/>}
     <small className="ho-meta">
       <span>#{t.id.slice(0,8)}</span>
@@ -94,7 +94,7 @@ export function HandoffItem({item:t,actor,state,send,busy,onDraft,selected,reply
     </small>
     {!available&&(accepted||pending)?<p className="ho-hint">
       {inbound?'发起岗位暂无有效设备，恢复后请重新预览并答复。':'接收岗位暂无有效设备。可撤回委托，或等待对方在到期前恢复授权。'}
-    </p>:<NextStep ticket={t} inbound={inbound}/>}
+    </p>:t.automatic&&pending?<p className="live-fine">管家正在核对授权。人工受理后将停止自动答复。</p>:<NextStep ticket={t} inbound={inbound}/>}
     <fieldset disabled={busy}>
       {inbound&&accepted&&(preview&&available?<Disclosure ticket={t} team={team} reply={reply}/>:<>
         <label className="live-field"><span className="ho-line">可披露的核查意见<span aria-hidden="true">{reply.length} / 500</span></span>

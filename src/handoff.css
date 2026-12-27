@@ -1,5 +1,16 @@
 .ho-page{--ho-soft:#f2f7f4;--ho-note:#684312;--ho-field:#bccdc5;color:var(--ink)}
 .ho-page .panel{box-shadow:none}
+.ho-relay.panel{padding:0;overflow-wrap:anywhere}
+.ho-relay summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px;cursor:pointer;list-style:none;padding:14px 18px;color:var(--green)}
+.ho-relay summary::-webkit-details-marker{display:none}
+.ho-relay summary svg:last-child{margin-left:auto}
+.ho-relay[open] summary svg:last-child{transform:rotate(180deg)}
+.ho-relay-body,.ho-relay fieldset,.ho-relay .ho-preview{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.ho-relay-body{padding:0 18px 18px;max-width:760px;font-size:14px;line-height:1.6}
+.ho-relay fieldset{padding:0;margin:0;border:none;min-width:0}
+.ho-relay fieldset>.btn{justify-self:start}
+.ho-relay .ho-answer{background:var(--ho-soft);border-radius:10px;padding:12px}
+.ho-relay .ho-preview dt:first-child{margin-top:0}
 .ho-page :is(p,dd,blockquote){margin:0;white-space:pre-wrap}
 .ho-page :is(small,.live-fine),.ho-guide p,.ho-empty p,.ho-private{font-size:13px;line-height:1.7;color:var(--lv-secondary)}
 .ho-page ::selection{color:var(--ink);background:#cce8d9}

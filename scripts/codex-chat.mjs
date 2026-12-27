@@ -91,7 +91,14 @@ async function ensureRunning(){
   if(revision!==await codeRevision(root))throw Error('构建期间源码已更新，请重新启动获取一致的版本。')
   await free()
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>
-    ['PATH','HOME','USER','LOGNAME','LANG','LC_ALL','TMPDIR','CODEX_HOME','SSL_CERT_FILE','SSL_CERT_DIR','NEXUS_CODEX_BIN','NEXUS_LIVEKIT_BIN'].includes(k)))
+    ['PATH','HOME','USER','LOGNAME','LANG','LC_ALL','TMPDIR','CODEX_HOME','SSL_CERT_FILE','SSL_CERT_DIR','NEXUS_CODEX_BIN','NEXUS_LIVEKIT_BIN','NEXUS_PEER_ORIGIN'].includes(k)))
+  // A checkout can opt in once. No public endpoint is built into the app.
+  if(env.NEXUS_PEER_ORIGIN===undefined){
+    const local=await readFile(join(root,'.local','peer-origin'),'utf8').catch(e=>{
+      if(e.code!=='ENOENT')throw e
+    })
+    if(local?.trim())env.NEXUS_PEER_ORIGIN=local.trim()
+  }
   const service=spawn(process.execPath,['server/main.ts'],{cwd:root,stdio:'inherit',env:{
     ...env,NEXUS_CODEX_CHAT:'1',NEXUS_DISABLE_LOCAL_MODEL:'1',NEXUS_LIVE_MODEL:'0',NEXUS_BUILD_ID:revision,
     NEXUS_UI_DIR:ui,NEXUS_DATA_DIR:profile,NEXUS_PORT:String(port),

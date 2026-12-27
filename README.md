@@ -32,6 +32,12 @@ npm run workbench
 
 **试跑不需要模型、企业密钥或注册云服务。** 如需彻底关闭本地模型，在上述启动命令前设置 `NEXUS_DISABLE_LOCAL_MODEL=1` 和 `NEXUS_LIVE_MODEL=0`。普通聊天和自由生成程序需要额外的引擎。若无可用模型，可从主页直接进入工作区、主动调查或执行中心，操作规则计算、复算、会议和协作。
 
+### 启动项目时自动打开并配对
+
+本机可在项目的 `.local/desktop-port` 文件中写入一个独立预览端口（如 `4333`）。在这个目录执行 `npm start`、`npm run dev` 或 `npm run workbench` 时，Nexus 会等两个后台进程就绪，自动打开默认浏览器并配对到该端口的 Codex 对话页。重复启动会复用已有服务。`npm run status` 和 `npm run stop` 也指向这份工作区。
+
+临时只启动服务可用 `npm start -- --no-open`。移除该文件即可恢复默认入口，已有数据保留。此设置仅在本目录生效，显式指定服务端口、数据目录或团队代理配置时仍按原配置启动。
+
 ### 在另一份工作区试用更新
 
 原窗口还有任务在跑时，可用 `npm run codex:preview` 打开新版。页面会标明「独立预览」。默认端口是 4332，数据保存在 `.local/codex-preview-4332-profile`。预览不会复制 4322 的会话、文件和企业连接。两边可使用同一台电脑上的 Codex CLI，分别配对，模型请求都会使用该账号额度。使用预览会议入口可运行 `npm run codex:preview -- --meetings`。仅打开页面不会入会或开麦。

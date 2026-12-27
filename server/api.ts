@@ -24,6 +24,7 @@ import {registerStudio} from './kernel/http.ts'
 import {registerMeetings} from './meetings/http.ts'
 import { registerLive } from './live/http.ts'
 import {registerCodexAccess} from './chat/pairing.ts'
+import {registerPeers} from './peers/http.ts'
 import {codexEnabled} from './chat/codex.ts'
 import { registerAssistant } from './chat/http.ts'
 import { fail, notify, scoped, setScope, tx, type Context } from './store.ts'
@@ -157,6 +158,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     return s
   }
   const paired=registerCodexAccess(app,instance)
+  registerPeers(app,pool,auth,paired)
   const workspaces=registerAssistant(app,pool,auth,paired)
   await registerTeam(app,pool,auth,{key:cookieId,secure:!!proxy,expire:s=>workspaces.expire(s)})
   await registerLive(app,pool,auth)

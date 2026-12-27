@@ -9,6 +9,7 @@ import {applyLive,initLiveStore,liveBadges,readLive,wakeForFile,monitoredFiles,r
 import {startLiveRuntime} from './runtime.ts'
 import {registerHandoff} from './handoff.ts'
 import {reviewNextHandoff} from './handoff-review.ts'
+import {relayNext} from './handoff-relay.ts'
 import {watchFeedChanges} from './changes.ts'
 import {researchSchema} from './research-policy.ts'
 import {crmThemes} from '../../shared/research-crm.ts'
@@ -111,7 +112,10 @@ export async function registerLive(app:FastifyInstance,pool:Pool,auth:(req:Fasti
   let runtime:ReturnType<typeof startLiveRuntime>
   let stopWatching:ReturnType<typeof watchFeedChanges>
   app.addHook('onReady',async()=>{
-    runtime=startLiveRuntime(pool,investigateLive,reviewNextHandoff)
+    runtime=startLiveRuntime(pool,investigateLive,async(db,signal)=>{
+      const delivered=await relayNext(db,signal)
+      return await reviewNextHandoff(db,signal)||delivered
+    })
     stopWatching=watchFeedChanges(()=>monitoredFiles(pool),async(id,since)=>{
       if(await wakeForFile(pool,id,Date.now(),since))runtime.kick()
     },async()=>{

@@ -9,5 +9,4 @@ fi
 if [[ ! -f node_modules/htmlparser2/package.json || ! -x node_modules/.bin/vite || ! -f node_modules/@modelcontextprotocol/sdk/package.json || ! -f node_modules/quickjs-emscripten/package.json || ! -x node_modules/.bin/oxlint ]]; then
   npm ci --no-audit --no-fund
 fi
-npm run build
-node scripts/local.mjs --today "$@"
+exec node scripts/project.mjs mac "$@"

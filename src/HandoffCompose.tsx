@@ -13,6 +13,7 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
   const [recipient,setRecipient]=useState<Actor|''>('')
   const [question,setQuestion]=useState('')
   const [excerpt,setExcerpt]=useState('')
+  const [offer,setOffer]=useState('')
   const [hours,setHours]=useState(24)
   const [preview,setPreview]=useState<Preview>()
   const [notice,setNotice]=useState('')
@@ -20,12 +21,13 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
   const returnToQuestion=useRef(false)
   const selected=jobs.find(j=>j.id===job)
   const available=!!recipient&&recipients.includes(recipient)
+  const card=!questionOnly&&available?state.offers?.find(o=>o.owner===recipient&&Date.parse(o.expires)>Date.now()):undefined
   const suggestions=selected&&available?handoffQuestions(selected.topics??[],recipient).filter(text=>!question.includes(text)):[]
   const showing=preview&&selected?.rev===preview.revision&&recipient===preview.ticket.recipient&&available&&
     confirmBy(preview.ticket)>Date.now()?preview.ticket:undefined
 
   const clearText=(message:string)=>{
-    setQuestion('');setExcerpt('');setPreview(undefined)
+    setQuestion('');setExcerpt('');setPreview(undefined);setOffer('')
     setNotice(message)
   }
   // Restore focus when the field remounts, before a fast next Tab or text
@@ -48,6 +50,9 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
     }
   },[job,selected?.rev,recipient,available,preview])
   useEffect(()=>{
+    if(offer&&offer!==card?.id)clearText('该授权已失效。可重新填写问题，请对方人工答复。')
+  },[offer,card?.id])
+  useEffect(()=>{
     if(!preview)return
     const timer=setTimeout(()=>{
       setPreview(undefined)
@@ -57,7 +62,7 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
   },[preview])
   async function prepare(){
     if(!selected||!available||question.trim().length<2)return
-    const result=await send({op:'preview',job:selected.id,revision:selected.rev,question,excerpt,recipient,hours})
+    const result=await send({op:'preview',job:selected.id,revision:selected.rev,question,excerpt,recipient,hours,offer:offer||undefined})
     if(result?.preview){
       setPreview({ticket:result.preview,revision:selected.rev})
       setNotice('')
@@ -78,6 +83,7 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
     {notice&&<p className="ho-hint" role="status">{notice}</p>}
     {showing?<fieldset disabled={busy}>
       <Disclosure team={team} ticket={showing}/>
+      {showing.automatic&&<small>由对方管家按授权答复一次。若授权失效，工单将转为人工核查。</small>}
       <small>请在 {time(confirmBy(showing))} 前确认。{team?'接收岗位的授权设备均可查看。':'这是本机演练。切换到接收岗位即可查看。'}</small>
       <div className="ho-tools">
         <button className="btn primary" onClick={()=>void confirm(showing)}>确认发送</button>
@@ -107,6 +113,13 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
         </select></label>
       </div>
       {team&&!recipients.length&&<p className="ho-invite">请管理员在<a href="#/team">成员与设备</a>邀请同事。对方加入并有有效设备后，就能选择岗位。</p>}
+      {card&&<div className="ho-suggestions">
+        <small><Lightbulb size={15}/>对方管家可答 · {time(card.expires)} 前有效</small>
+        {offer?<><p>{card.question}</p><button onClick={()=>clearText('')}>改为人工核查</button></>:
+          <button disabled={!!question||!!excerpt} onClick={()=>{setOffer(card.id);setQuestion(card.question);setNotice('')}}>{card.question}<ChevronRight size={15}/></button>}
+        {!offer&&(question||excerpt)&&<small>清空问题与摘录后可选择自动答复。</small>}
+      </div>}
+      {!offer&&<>
       {suggestions.length>0&&<div className="ho-suggestions" role="group" aria-label="核查问题建议">
         <small><Lightbulb size={15}/>{question?'可追加的问句':'可选问句'} · 不带入原文</small>
         {suggestions.map(text=><button key={text} type="button" disabled={appendQuestion(question,text)===question}
@@ -128,6 +141,7 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
           placeholder="可粘贴本机资料或最近一轮原文中的一句话。"/>
       </label>
       <p className="ho-private"><LockKeyhole size={15}/>只发送问题、摘录和工单信息。更换职责或接收岗位会清空文字。</p></>}
+      </>}
       <button className="btn primary" disabled={!selected||!available||question.trim().length<2} onClick={()=>void prepare()}>
         预览对方可见内容 <ArrowRight size={15}/>
       </button>

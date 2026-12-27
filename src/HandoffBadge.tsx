@@ -71,7 +71,7 @@ function Replies({sessionRev,job}:Source){
     {data===null?'当前无法核验，已隐藏答复。':data?'暂无可见核查意见。':'正在核验权限…'}</p>
   return <div className="live-stack">
     {tickets.map(t=><div className="ho-reply" key={t.id}>
-      <strong>{people[t.recipient][data?.team?1:0]} · {handoffLabels[t.status]}</strong>
+      <strong>{people[t.recipient][data?.team?1:0]} · {t.automatic?'管家已自动答复':handoffLabels[t.status]}</strong>
       <p className="live-fine">{t.question}</p>
       {t.reply&&<p style={{whiteSpace:'pre-wrap'}}>{t.reply}</p>}
       {t.reply&&<HandoffReview review={t.review} job={t.job}/>}

@@ -6,14 +6,19 @@ import {correspondents,type HandoffState,type HandoffTopic,type QuestionSelectio
 import type {LiveJob} from '../../shared/live.ts'
 import type {Actor} from '../../shared/flows.ts'
 import {type Client,type Context,fail,scoped,setScope,tx} from '../store.ts'
-import {otherTeamRoles,withTeamRoster} from '../team/roster.ts'
+import {otherTeamRoles,withTeamRoster,type MemberDevice} from '../team/roster.ts'
+import {listOffers,manageOffer,relaySchema,shareableProgress} from './handoff-relay.ts'
 import {sensitive} from '../chat/content.ts'
 
 const stamp={id:z.uuid(),rev:z.number().int().positive()}
 const text=(n:number,min=0)=>z.string().trim().min(min).max(n).refine(s=>!sensitive(s)&&!s.includes('\0')&&s.isWellFormed())
 const schema=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('preview'),job:z.uuid(),revision:stamp.rev,recipient:z.enum(correspondents),
-    question:text(260,2),excerpt:text(160),hours:z.number().int().min(1).max(168)}),
+    question:text(260,2),excerpt:text(160),hours:z.number().int().min(1).max(168),offer:z.uuid().optional()}),
+  z.strictObject({op:z.literal('offer'),asker:z.enum(correspondents),question:text(260,2),
+    reply:text(500,2).optional(),progress:z.strictObject(stamp).optional(),confirmed:z.literal(true)})
+    .refine(o=>!!o.reply!==!!o.progress),
+  z.strictObject({op:z.literal('unlist'),id:z.uuid()}),
   z.strictObject({op:z.literal('send'),...stamp,confirmed:z.literal(true)}),
   z.strictObject({op:z.literal('reply'),...stamp,confirmed:z.literal(true),reply:text(500,2)}),
   z.strictObject({op:z.literal('draft'),...stamp,personalJob:z.uuid().optional()}),
@@ -66,9 +71,10 @@ async function init(pool:Pool){
     DROP TRIGGER IF EXISTS end_handoffs ON live_jobs;
     CREATE TRIGGER end_handoffs AFTER UPDATE OF body ON live_jobs FOR EACH ROW
       WHEN (NEW.body->>'status'='revoked') EXECUTE FUNCTION nexus_end_handoffs();
+    ${relaySchema}
   `))
 }
-const columns='id,rev,status,sender,recipient,question,excerpt,reply,expires,updated'
+const columns='id,rev,status,sender,recipient,question,excerpt,reply,expires,updated,offer IS NOT NULL AS automatic'
 // Only the sender can see whether or how the private job was rechecked.
 // A worker lease is never returned, even to the sender. Expose a linkable
 // timestamp only while that exact report is available to its owning role.
@@ -87,6 +93,7 @@ const projection=columns+`,
     FROM live_jobs j WHERE j.id=live_handoffs.job AND j.body->>'status'<>'revoked') END AS review`
 function visible(tickets:Ticket[]){
   for(const ticket of tickets){
+    if(!ticket.automatic)delete ticket.automatic
     if(!ticket.job)delete ticket.job
     if(!ticket.review)delete ticket.review
   }
@@ -130,15 +137,16 @@ type Board=Omit<HandoffState,'recipients'|'team'>
 async function state(c:Client):Promise<Board>{
   const {rows:tickets}=await c.query<Ticket>('SELECT '+projection+
     " FROM live_handoffs WHERE status<>'preview' AND expires>clock_timestamp() ORDER BY updated DESC")
-  const {rows}=await c.query<Omit<HandoffState['jobs'][number],'topics'>&{latest:Clues|null}>(`
+  const {rows}=await c.query<Omit<HandoffState['jobs'][number],'topics'>&{latest:Clues|null;ready:boolean}>(`
     SELECT id,(body->>'rev')::int AS rev,body->>'goal' AS goal,length(body->>'notes')>0 AS "hasNotes",
+      (${shareableProgress}) AS ready,
       CASE WHEN body#>>'{runs,0,goal}'=body->>'goal' THEN jsonb_build_object(
         'missing',body#>'{runs,0,discovery,economics,missing}',
         'signals',body#>'{runs,0,discovery,signals}',
         'summary',body#>>'{runs,0,summary}','findings',body#>'{runs,0,findings}') END AS latest
     FROM live_jobs WHERE body->>'status'<>'revoked' ORDER BY body->>'createdAt' DESC`)
   const jobs=rows.map(({id,rev,goal,hasNotes,latest})=>({id,rev,goal,hasNotes,topics:handoffTopics(goal,latest)}))
-  return {tickets:visible(tickets),jobs}
+  return {tickets:visible(tickets),jobs,progressJobs:rows.filter(j=>j.ready).map(j=>j.id)}
 }
 async function own(c:Client,id:string){
   // live_jobs RLS only admits the current actor, including for draft creation.
@@ -147,17 +155,27 @@ async function own(c:Client,id:string){
   return row.body
 }
 async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promise<Board>{
+  if(cmd.op==='offer'||cmd.op==='unlist'){
+    await manageOffer(c,s,cmd,recipients())
+    return state(c)
+  }
   if(cmd.op==='preview'){
     if(!recipients().includes(cmd.recipient))fail(422,'请选择当前工作区内可接收核查的其他岗位。')
     const job=await own(c,cmd.job)
     if(job.rev!==cmd.revision)fail(409,'职责已更新，请核对后重新预览。')
+    if(cmd.offer){
+      const card=await c.query(`SELECT 1 FROM live_handoff_offers WHERE id=$1 AND owner=$2 AND asker=$3
+        AND question=$4 AND expires>clock_timestamp()`,[cmd.offer,cmd.recipient,s.actor,cmd.question])
+      if(cmd.excerpt||!card.rowCount)fail(409,'自动答复授权或问题已变化，请重新选择。')
+    }
     if(cmd.excerpt&&![job.notes,...(job.runs[0]?.evidence??[]).map(e=>e.excerpt)].some(v=>v.includes(cmd.excerpt)))
       fail(422,'摘录须来自这项职责当前的本机资料或最近一轮原文。')
     await c.query("DELETE FROM live_handoffs WHERE sender=$1 AND (expires<=clock_timestamp() OR (status='preview' AND updated<clock_timestamp()-interval '10 min'))",[s.actor])
     const {rows:[preview]}=await c.query<Ticket>(
-      'INSERT INTO live_handoffs(id,tenant,job,source_rev,sender,recipient,question,excerpt,expires,review) '+
-      `VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$9::int*interval '1 hour','{"state":"ready"}') RETURNING `+columns,
-      [randomUUID(),s.tenant,job.id,job.rev,s.actor,cmd.recipient,cmd.question,cmd.excerpt,cmd.hours])
+      'INSERT INTO live_handoffs(id,tenant,job,source_rev,sender,recipient,question,excerpt,expires,review,offer) '+
+      `VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$9::int*interval '1 hour','{"state":"ready"}',$10) RETURNING `+columns,
+      [randomUUID(),s.tenant,job.id,job.rev,s.actor,cmd.recipient,cmd.question,cmd.excerpt,cmd.hours,cmd.offer])
+    if(!preview.automatic)delete preview.automatic
     return {...await state(c),preview}
   }
   // Lock a source before its ticket to match the revoke/delete lock order.
@@ -196,11 +214,12 @@ async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promis
       return {...await state(c),draft:{goal:ticket.question,notes}}
   }
   const result=await c.query("UPDATE live_handoffs SET status=$1,reply=$2,rev=rev+1,updated=clock_timestamp(),"+
+    "offer=CASE WHEN $1='pending' AND status='preview' THEN offer END,asked_by=$4,"+
     `review=CASE WHEN $1 IN ('withdrawn','sealed','declined') THEN NULL
       WHEN $1='answered' AND review->>'state'='ready' THEN '{"state":"pending"}'::jsonb ELSE review END,
      review_token=NULL,review_until=NULL,`+
     "question=CASE WHEN $1='withdrawn' THEN '' ELSE question END,excerpt=CASE WHEN $1='withdrawn' THEN '' ELSE excerpt END "+
-    "WHERE id=$3 AND expires>clock_timestamp()",[next,reply,cmd.id])
+    "WHERE id=$3 AND expires>clock_timestamp()",[next,reply,cmd.id,cmd.op==='send'&&ticket.automatic?s.device:null])
   if(!result.rowCount)fail(404)
   return state(c)
 }
@@ -208,7 +227,7 @@ async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promis
 const selection=z.strictObject({job:z.uuid(),revision:z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).refine(n=>n<=2_147_483_647)})
 type Selection=z.infer<typeof selection>
 async function board(pool:Pool,s:Context,cmd?:Command,source?:Selection):Promise<HandoffState>{
-  const work=async(c:Client,recipients:()=>Actor[])=>{
+  const work=async(c:Client,recipients:()=>Actor[],devices?:MemberDevice[])=>{
     if(source){
       // Keep the source lock through preview/send. The narrow form does not
       // accept an excerpt-bearing preview produced by a different surface.
@@ -216,10 +235,10 @@ async function board(pool:Pool,s:Context,cmd?:Command,source?:Selection):Promise
       if(j.rev!==source.revision||j.status!=='active'||!j.runs[0]||j.bindingLost)
         fail(409,'原调查已变化、暂停或撤回。请回到主动调查看最新结果。')
       if(cmd?.op==='preview'){
-        if(cmd.excerpt)fail(422,'本入口只允许发送核查问题。')
+        if(cmd.excerpt||cmd.offer)fail(422,'本入口只允许发送普通核查问题。')
         if(cmd.job!==j.id||cmd.revision!==j.rev)fail(409,'请核对原调查版本。')
       }else if(cmd?.op==='send'){
-        const match=await c.query("SELECT 1 FROM live_handoffs WHERE id=$1 AND sender=$2 AND job=$3 AND source_rev=$4 AND excerpt='' AND status='preview'",
+        const match=await c.query("SELECT 1 FROM live_handoffs WHERE id=$1 AND sender=$2 AND job=$3 AND source_rev=$4 AND excerpt='' AND offer IS NULL AND status='preview'",
           [cmd.id,s.actor,j.id,j.rev])
         if(!match.rowCount)fail(404)
       }else if(cmd)fail(422,'本入口仅供预览或确认核查问题。')
@@ -235,14 +254,14 @@ async function board(pool:Pool,s:Context,cmd?:Command,source?:Selection):Promise
       }
       return selection
     }
-    return {...result,recipients:recipients(),team:!!s.device}
+    return {...result,recipients:recipients(),team:!!s.device,offers:await listOffers(c,s,devices)}
   }
   if(!s.device)return scoped(pool,s,'live-'+s.actor,c=>work(c,()=>correspondents.filter(a=>a!==s.actor)))
   return withTeamRoster(pool,s,async(c,devices)=>{
     // Only the deduplicated role names leave the service. Business data and
     // mutations still run under the authenticated user's PostgreSQL policy.
     await setScope(c,s.tenant,'live-'+s.actor)
-    return work(c,()=>otherTeamRoles(devices,s))
+    return work(c,()=>otherTeamRoles(devices,s),devices)
   })
 }
 
