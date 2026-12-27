@@ -58,7 +58,17 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
     try{return await fn(ctrl.signal)}finally{active.delete(key)}
   }
   app.get('/v1/chat',async req=>({...view(await readThread(pool,await session(req))),engine:status(req)}))
-  app.get('/v1/chat/status',async req=>{await session(req);return status(req)})
+  app.get('/v1/chat/status',async req=>{
+    const s=await session(req)
+    const current=status(req)
+    // Only a currently paired, local chat can refresh a stale login. Many
+    // open tabs share one bounded login check and no prompt is sent.
+    if(!s.device&&current.provider==='codex'&&current.state==='cold'){
+      void warm().catch(()=>{})
+      return status(req)
+    }
+    return current
+  })
   app.post('/v1/chat/start',async req=>{
     await session(req)
     z.strictObject({}).parse(req.body)

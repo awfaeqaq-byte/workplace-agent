@@ -13,18 +13,28 @@ const display='Codex · GPT-6.1 Sol'
 const desktop='/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
 const disabled=['shell_tool','unified_exec','computer_use','apps','hooks','plugins','image_generation','multi_agent','multi_agent_v2','memories']
 const ready='Codex 已登录，使用当前账号额度'
-const missing='本机 Codex 不可用，请检查 CLI 安装及登录状态后刷新。'
+const missing='本机 Codex 不可用，请检查 CLI 安装及登录状态后重试。'
+const loginTimeout=10_000
 const unavailable='模型请求未完成，请检查 Codex 登录、网络和剩余额度后重试。'
 let status:Engine={provider:'codex',model:display,state:'cold',detail:'等待检查 Codex 登录'}
 let checking:Promise<void>|undefined
 let active=false
+let checkedAt:number|undefined
+// Wall time advances while a laptop sleeps even when timers do not. A
+// passive read can mark a check stale, but must never launch a CLI itself.
+function staleLogin(){
+  if(checkedAt===undefined||!['ready','missing'].includes(status.state))return false
+  const age=Date.now()-checkedAt
+  return age<0||age>=(status.state==='ready'?5*60_000:60_000)
+}
 
 export function codexEnabled(){
   const e=process.env
   return e.NEXUS_CODEX_CHAT==='1'&&!e.NEXUS_PUBLIC_ORIGIN&&!e.NEXUS_PUBLIC_PROXY&&!e.NEXUS_WORKER_ID
 }
 export function codexStatus():Engine{
-  return active?{...status,state:'generating',detail:'Codex 正在回答'}:{...status}
+  if(active)return {...status,state:'generating',detail:'Codex 正在回答'}
+  return staleLogin()?{...status,state:'cold',detail:'等待重新核对 Codex 登录'}:{...status}
 }
 function update(state:Engine['state'],detail:string){status={...status,state,detail}}
 
@@ -40,6 +50,7 @@ async function run(args:string[],input:string,signal:AbortSignal){
   const cwd=await mkdtemp(join(tmpdir(),'nexus-codex-'))
   try{
     signal.throwIfAborted()
+    if(args[0]==='exec'&&staleLogin())throw Error(missing)
     return await new Promise<string>((resolve,reject)=>{
       const child=execFile(bin,args,{env,cwd,signal,killSignal:'SIGKILL',maxBuffer:2_000_000,windowsHide:true,encoding:'utf8'},
         (error,stdout)=>error?reject(Error(unavailable)):resolve(stdout))
@@ -53,13 +64,18 @@ async function run(args:string[],input:string,signal:AbortSignal){
 
 export async function codexWarm(){
   if(!codexEnabled())throw Error(missing)
-  if(status.state==='ready')return
+  if(active||status.state==='ready'&&!staleLogin())return
   if(!checking){
     update('starting','检查本机 Codex 登录')
-    checking=run(['login','status'],'',AbortSignal.timeout(10_000))
-      .then(()=>update('ready',ready))
+    const started=Date.now()
+    checking=run(['login','status'],'',AbortSignal.timeout(loginTimeout))
+      .then(()=>{
+        const elapsed=Date.now()-started
+        if(elapsed<0||elapsed>=loginTimeout)throw Error(missing)
+        update('ready',ready)
+      })
       .catch(()=>{update('missing',missing);throw Error(missing)})
-      .finally(()=>{checking=undefined})
+      .finally(()=>{checkedAt=Date.now();checking=undefined})
   }
   await checking
 }

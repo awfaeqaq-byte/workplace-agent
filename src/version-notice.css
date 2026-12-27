@@ -1,0 +1,39 @@
+.nx-version-notice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px var(--gutter);
+  color: #69411c;
+  background: #fff7e9;
+  border-bottom: 1px solid #f0dfc4;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.nx-version-notice [role="status"] { flex: 1; min-width: 0 }
+.nx-version-notice strong { margin-right: 12px }
+.nx-version-notice button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 36px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-weight: 600;
+}
+.nx-version-notice button:hover { background: #f6e8ce }
+.nx-version-notice button[aria-expanded="true"] svg { transform: rotate(180deg) }
+/* Reserve space for the notice without covering the editor or the desk. */
+.frame:has(> .nx-version-notice + .chat-main) {
+  display: grid;
+  height: 100dvh;
+  grid-template-rows: auto auto minmax(300px,1fr);
+  grid-template-columns: minmax(0,1fr);
+}
+.nx-version-notice + .chat-main { width: 100%; min-height: 0 }
+.nx-version-notice + .chat-main .nx-split { height: 100% }
+@media (max-width: 740px) {
+  .nx-version-notice { padding: 7px 11px; gap: 7px; align-items: flex-start }
+  .nx-version-notice strong { display: block; margin: 0 }
+  .nx-version-notice > svg { margin-top: 2px }
+  .nx-version-notice button { margin-block: -8px }
+}

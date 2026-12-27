@@ -111,7 +111,14 @@ export class Workspace {
   get comparisonExcerpt(){return this.browser?.comparisonExcerpt}
   get searchResults(){return this.browser?.searchResults??[]}
   get idle(){return Date.now()-this.lastActivity}
-  touch(){this.lastActivity=Date.now()}
+  // Wall time passes while the host sleeps. A queued input or callback can
+  // run before HTTP polling or a timer. Revoke the lease synchronously on
+  // the first check, then let Chromium and the journal finish closing.
+  retireIfIdle(){
+    if(!this.closed&&this.idle>=45*60_000)void this.close('空闲超时，已关闭桌面')
+    return this.closed
+  }
+  touch(){if(!this.closed&&!this.retireIfIdle())this.lastActivity=Date.now()}
   private validateUrl(raw:string){
     const profile=this.forms?.profile.view
     if(profile?.offline&&[profile.landing,profile.rules,profile.source].includes(raw))return raw
@@ -201,10 +208,10 @@ export class Workspace {
     await this.started
   }
   private permit(){
-    if(this.closed||this.error||this.loading)fail(409,this.error||'工作区尚未就绪。')
+    if(this.retireIfIdle()||this.error||this.loading)fail(409,this.error||'工作区尚未就绪。')
   }
   private record(title:string,detail='',web?:Step['web']){
-    if(this.closed)return
+    if(this.retireIfIdle())return
     const step={id:++this.serial,title,detail,at:Date.now()}
     this.steps=[...this.steps.slice(-65),step]
     this.status=title
@@ -226,7 +233,7 @@ export class Workspace {
     this.touch()
   }
   private matches(stamp:Stamp){
-    if(this.closed||stamp.id!==this.id||stamp.epoch!==this.epoch)fail(409,'控制权已变化，之前的动作已取消。')
+    if(this.retireIfIdle()||stamp.id!==this.id||stamp.epoch!==this.epoch)fail(409,'控制权已变化，之前的动作已取消。')
   }
   private async sequence<T>(op:()=>Promise<T>){
     const exec=this.machineQueue.then(op)
@@ -415,8 +422,8 @@ export class Workspace {
   }
 
   async run<T>(signal:AbortSignal,emit:(step:Step)=>void,work:(s:AbortSignal)=>Promise<T>){
+    if(this.retireIfIdle())fail(409,'请先启动工作区。')
     if(this.job)fail(409,'工作区已有任务正在运行。')
-    if(this.closed)fail(409,'请先启动工作区。')
     const stop=new AbortController()
     const timeout=AbortSignal.timeout(8*60_000)
     const combined=AbortSignal.any([stop.signal,signal,this.life.signal,timeout])
@@ -431,6 +438,7 @@ export class Workspace {
       if(this.human)this.record('等待交还管家','你仍持有控制权。')
       this.audit('开始一轮工作区任务')
       const result=await work(combined)
+      this.retireIfIdle()
       combined.throwIfAborted()
       this.audit('本轮工作区任务结束')
       return result
@@ -449,7 +457,7 @@ export class Workspace {
     }
   }
   async acquire(signal:AbortSignal){
-    while(this.human&&!this.closed)await delay(120,undefined,{signal})
+    while(this.human&&!this.retireIfIdle())await delay(120,undefined,{signal})
     signal.throwIfAborted()
     this.permit()
     return {epoch:this.epoch,signal:AbortSignal.any([signal,this.lease.signal])}
@@ -547,7 +555,7 @@ export class Workspace {
     const check=()=>{
       signal.throwIfAborted()
       this.job?.signal.throwIfAborted()
-      if(this.human||this.epoch!==epoch||this.closed||!this.job)fail(409,'工作区控制权已改变。')
+      if(this.retireIfIdle()||this.human||this.epoch!==epoch||!this.job)fail(409,'工作区控制权已改变。')
     }
     check()
     if(this.fileOnly&&!['list','read_file','write_file','terminal'].includes(a.tool))fail(409,'浏览器暂时不可用。')

@@ -4,6 +4,7 @@ import {randomBytes,randomUUID} from 'node:crypto'
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {setTimeout as wait} from 'node:timers/promises'
 import type {ChatEvent,ChatView} from '../shared/chat.ts'
 import type {WorkspaceState} from '../shared/workspace.ts'
 import {comparisonSheet} from '../src/web-comparison-sheet.ts'
@@ -212,6 +213,31 @@ console.log(JSON.stringify({type:'turn.completed'}))
       assert.equal(failed.model,summary.model)
       assert.match(failed.output,/暂时无法生成/)
       assert.match(await readFile(record,'utf8'),/运动方向/)
+      assert.equal(visited.length,7)
+      // A sleeping computer may resume with the page still open and the
+      // housekeeping interval not yet fired. The old lease must end before
+      // the first poll, while files in this user's own role remain durable.
+      const beforeSleep=await view()
+      const take=await app.inject({method:'POST',url:'/v1/workspace/control',cookies,headers,
+        payload:{op:'take',id:beforeSleep.id,epoch:beforeSleep.epoch}})
+      assert.equal(take.json().mine,true)
+      const now=Date.now
+      const wake=t.mock.method(Date,'now',()=>now()+24*60*60_000)
+      try{
+        const stale=await app.inject({url:'/v1/workspace/state',cookies,headers})
+        assert.equal(stale.statusCode,404)
+      }finally{wake.mock.restore()}
+      const boot=await app.inject({method:'POST',url:'/v1/workspace/start',cookies,headers,payload:{}})
+      assert.equal(boot.statusCode,200)
+      let fresh=boot.json<WorkspaceState>()
+      for(let i=0;i<100&&fresh.state==='starting';i++){await wait(100);fresh=await view()}
+      assert.notEqual(fresh.id,beforeSleep.id)
+      assert.equal(fresh.state,'idle')
+      assert.equal(fresh.owner,'agent')
+      assert.equal(fresh.webStep,undefined)
+      const restoredFile=await app.inject({url:'/v1/workspace/file?'+new URLSearchParams({id:fresh.id,name:'核对.txt'}),headers,cookies})
+      assert.equal(restoredFile.statusCode,200)
+      assert.equal(restoredFile.body,file.body)
       assert.equal(visited.length,7)
     }finally{await app.close()}
   }finally{await db.stop()}

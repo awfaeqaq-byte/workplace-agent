@@ -52,6 +52,10 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
   const publicRequest=(req:FastifyRequest)=>!!proxy&&req.headers.host===proxy.host
   const oldCookie='nexus_demo_'+port
   const cookieId=owner?'nexus_demo_w'+owner.slice(0,24):oldCookie
+  // This is the hash of the running local launch, not the current checkout
+  // on disk. Only a matching, identified Codex launcher injects it in the UI.
+  const revision=process.env.NEXUS_BUILD_ID
+  const uiBuild=instance&&owner&&codexEnabled()&&revision&&/^[a-f0-9]{64}$/.test(revision)?revision:undefined
   const stream=new Map<ServerResponse,Context>()
   let watcher:PoolClient|undefined, closing=false
   const announce=(target:string,scope:string)=>{
@@ -213,7 +217,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     // A fresh local cookie can have the same role and revision as the previous
     // one. Distinguish their in-memory forms without exposing a tenant or token.
     const localScope=localSessionLabel(s.tenant)
-    return {actor:s.actor,rev:s.rev,workers:workers(),localScope}
+    return {actor:s.actor,rev:s.rev,workers:workers(),localScope,uiBuild}
   })
   // This is the one explicit simulator control, not an enterprise sign-in endpoint.
   app.post('/v1/demo/actor',async(req)=>{

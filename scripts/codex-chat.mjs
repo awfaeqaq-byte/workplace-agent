@@ -86,7 +86,8 @@ async function ensureRunning(){
   const dir=await lstat(join(root,ui)).catch(e=>{if(e.code!=='ENOENT')throw e})
   if(dir&&!dir.isDirectory())throw Error('前端构建位置必须是本机独立目录。')
   await build({envDir:false,build:{outDir:ui,emptyOutDir:true},logLevel:'warn',
-    define:{'import.meta.env.NEXUS_PREVIEW_BUILD':JSON.stringify(preview?revision.slice(0,10):'')}})
+    define:{'import.meta.env.NEXUS_PREVIEW_BUILD':JSON.stringify(preview?revision.slice(0,10):''),
+      'import.meta.env.NEXUS_UI_BUILD':JSON.stringify(revision)}})
   if(revision!==await codeRevision(root))throw Error('构建期间源码已更新，请重新启动获取一致的版本。')
   await free()
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>

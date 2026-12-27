@@ -32,8 +32,9 @@ const {ui,profile}=edition(true,String(port))
 const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^NEXUS_|^PG[A-Z]|^DATABASE_URL$|^OPENAI_|^ANTHROPIC_/i.test(key)))
 Object.assign(env,{NEXUS_PREVIEW_PORT:String(port),NEXUS_CODEX_BIN:join(root,'no-external-engine')})
 const running=[]
-function run(args,script=false){
-  const child=spawn(process.execPath,script?args:['scripts/codex-chat.mjs','--preview','--no-open',...args],{cwd:root,env,stdio:['ignore','pipe','pipe']})
+function run(args,script=false,previewPort=port){
+  const child=spawn(process.execPath,script?args:['scripts/codex-chat.mjs','--preview','--no-open',...args],
+    {cwd:root,env:{...env,NEXUS_PREVIEW_PORT:String(previewPort)},stdio:['ignore','pipe','pipe']})
   const task={child,log:'',exited:once(child,'close')}
   running.push(task)
   child.stdout.on('data',chunk=>task.log+=chunk)
@@ -76,11 +77,14 @@ try{
   await assert.rejects(access(join(root,'.local','codex-profile')))
   console.log('PASS 端口占用时没有构建和配对。并发启动只生成一份构建和一套服务，两个后台进程就绪，原工作区没有被创建。')
   browser=await chromium.launch().catch(()=>chromium.launch({channel:'chrome',headless:true}))
-  const p=await browser.newPage({viewport:{width:1440,height:920},serviceWorkers:'block',locale:'zh-CN'})
+  const ctx=await browser.newContext({viewport:{width:1440,height:920},serviceWorkers:'block',locale:'zh-CN'})
+  const p=await ctx.newPage()
   const errors=[]
+  const local=new Set([home])
   p.on('pageerror',e=>errors.push(e.message))
-  await p.route('**/*',route=>{
-    if(new URL(route.request().url()).origin===home)return route.continue()
+  await ctx.route('**/*',route=>{
+    const url=new URL(route.request().url())
+    if(local.has(url.origin)&&url.pathname!=='/v1/chat/send')return route.continue()
     errors.push('unexpected origin')
     return route.abort()
   })
@@ -96,8 +100,10 @@ try{
   assert.equal(await p.locator('.nx-reconnect code').innerText(),'NEXUS_PREVIEW_PORT='+port+' npm run codex:preview')
   await p.setViewportSize({width:320,height:760})
   assert.ok(await p.locator('.nx-reconnect').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
-  await browser.close()
-  browser=undefined
+  const draft=page=>page.getByLabel('给管家发消息',{exact:true})
+  const notice=page=>page.locator('.nx-version-notice')
+  await draft(p).fill('原标签未发送的草稿')
+  assert.equal(await notice(p).count(),0)
   // Create and consume the short-lived token within the child process only.
   const pair=run(['--input-type=module','-e',[
     "process.argv.push('--preview')",
@@ -143,11 +149,58 @@ try{
     "await writeFile('pending-link',await chatLink(),{mode:0o600,flag:'wx'})",
   ].join(';')],true)
   assert.equal((await pending.exited)[0],0)
+  // Run a second build alongside the previous one, in the same browser.
+  // Neither the shared cookie host nor the changed source alone establishes
+  // a UI mismatch. Each page must compare with its own running service.
+  const seat=createServer()
+  seat.listen(0,'127.0.0.1')
+  await once(seat,'listening')
+  const peerPort=seat.address().port
+  await new Promise(resolve=>seat.close(resolve))
+  assert(![4321,4322,4332,17880,17881,port].includes(peerPort))
+  const peerHome='http://127.0.0.1:'+peerPort
+  local.add(peerHome)
+  const peer=run([],false,peerPort)
+  await until(peer,()=>peer.log.includes('后台 2/2'))
+  const newer=await ctx.newPage()
+  newer.on('pageerror',e=>errors.push(e.message))
+  await newer.goto(peerHome+'/#/assistant')
+  await draft(newer).waitFor({timeout:10000})
+  assert.equal(await draft(newer).inputValue(),'')
+  await draft(newer).fill('另一个预览的草稿')
+  const session=async origin=>(await ctx.request.get(origin+'/v1/session',{maxRedirects:0})).json()
+  const [one,two]=await Promise.all([session(home),session(peerHome)])
+  assert.match(one.uiBuild,/^[a-f0-9]{64}$/)
+  assert.match(two.uiBuild,/^[a-f0-9]{64}$/)
+  assert.notEqual(one.uiBuild,two.uiBuild)
+  assert.notEqual(one.localScope,two.localScope)
+  assert.equal(await notice(p).count()+await notice(newer).count(),0)
   main.child.kill('SIGTERM')
   await main.exited
   const restarted=run([])
   await until(restarted,()=>restarted.log.includes('后台 2/2'))
   assert.notEqual((await serviceHealth(port)).instance,health.instance)
+  assert.equal((await session(home)).uiBuild,two.uiBuild)
+  await p.bringToFront()
+  await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+  await notice(p).waitFor({timeout:10000})
+  assert.match(await notice(p).innerText(),/草稿.*录音.*任务.*交还.*刷新/)
+  for(const width of [320,390,900,1440]){
+    await p.setViewportSize({width,height:780})
+    assert.ok(await notice(p).evaluate(el=>el.scrollWidth<=el.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth+1))
+    assert.ok(await draft(p).evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight))
+    if(process.argv.includes('--capture'))await p.screenshot({path:'.local/research-check/codex-version-'+width+'.png',animations:'disabled'})
+  }
+  await notice(p).getByRole('button',{name:'收起版本提醒'}).press('Enter')
+  assert.doesNotMatch(await notice(p).innerText(),/草稿/)
+  await notice(p).getByRole('button',{name:'展开版本提醒'}).press('Space')
+  assert.equal(await draft(p).inputValue(),'原标签未发送的草稿')
+  assert.equal(await draft(newer).inputValue(),'另一个预览的草稿')
+  assert.equal(await notice(newer).count(),0)
+  assert.deepEqual(errors,[])
+  await browser.close()
+  browser=undefined
+  console.log('PASS 双预览并行时按各自服务核对构建。旧标签保留草稿、提示刷新前的操作，320–1440 宽度均可展开收起。')
   const check=run(['--input-type=module','-e',[
     "process.argv.push('--preview')",
     "const {chatLink}=await import('./scripts/codex-chat.mjs')",

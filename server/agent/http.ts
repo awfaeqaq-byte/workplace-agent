@@ -51,16 +51,19 @@ export function registerWorkspaces(app:FastifyInstance,auth:(req:FastifyRequest)
     desks.delete(id)
     await d?.close(reason)
   }
-  const timer=setInterval(()=>{
-    // Faults release the WSL processes immediately. Preserve the diagnostic
-    // until the user can see it and explicitly restart, just like other state.
-    for(const d of desks.values())if(d.closed||!d.busy&&d.idle>45*60_000)void expire(d.session,d,'空闲超时，已关闭桌面')
-  },60000).unref()
+  // Timer callbacks can be delayed across OS sleep. Recheck on entry
+  // before touching the old desk, honoring any controls, or allocating a
+  // slot. A legitimate job has an eight-minute maximum runtime.
+  function reap(){
+    for(const [key,d] of desks)if(d.retireIfIdle())desks.delete(key)
+  }
+  const timer=setInterval(reap,60000).unref()
   app.addHook('preClose',async()=>{
     clearInterval(timer)
     await Promise.allSettled([...desks.values()].map(d=>expire(d.session,d,'服务关闭，保留工作文件')))
   })
   function ensure(s:Context,id?:string){
+    reap()
     let d=desks.get(sessionKey(s))
     if(id&&(!d||d.id!==id||d.closed||d.broken))fail(409,'电脑工作区已变化，请重新打开后再试。')
     if(!d||d.closed||d.broken){
@@ -76,6 +79,7 @@ export function registerWorkspaces(app:FastifyInstance,auth:(req:FastifyRequest)
     const s=await auth(req)
     if(req.headers['x-session-revision']!==String(s.rev))fail(409,'请刷新当前身份。')
     const client=z.uuid().parse(req.headers['x-workspace-client'])
+    if(!start)reap()
     const desk=start?ensure(s):desks.get(sessionKey(s))
     if(!desk||desk.closed)fail(404)
     return {s,desk,client}

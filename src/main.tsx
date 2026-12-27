@@ -13,6 +13,7 @@ import {readChat} from './chat-client.ts'
 import './base.css'
 import './shell.css'
 import { QuickFind } from './QuickFind.tsx'
+import { VersionNotice } from './VersionNotice.tsx'
 import {bindWorkspace,invalidateWorkspace,workspaceFetch} from './workspace-intent.ts'
 import {workspaceStamp} from '../shared/workspace-stamp.ts'
 import { pageJump, type Jump } from './overview.ts'
@@ -64,7 +65,7 @@ const personal:Record<string,{title:string;desk:string;icon:LucideIcon}>={today:
   desk:{title:'浏览器工作区',desk:'个人管家',icon:PanelsTopLeft}}
 const canChat=(actor?:Actor)=>actor==='director'||actor==='lin'
 const current=()=>{const name=location.hash.replace(/^#\/?/,'').split('?')[0];return name==='assistant'||Object.hasOwn(personal,name)||Object.hasOwn(pages,name)?name:'today'}
-type Session={rev:number;actor:Actor;workers:number;team?:TeamIdentity|null;localScope?:string}
+type Session={rev:number;actor:Actor;workers:number;team?:TeamIdentity|null;localScope?:string;uiBuild?:string}
 function sessionKey(s?:Session){
   return JSON.stringify([s?.team?.device,s?.localScope,s?.actor,s?.rev])
 }
@@ -283,7 +284,8 @@ function App(){
       setOnline(true);disconnect(false)
       if(data.team===null&&current()!=='team')location.hash='/team'
       if(data.team&&Object.hasOwn(pages,current()))location.hash='/today'
-      sessionSet(prev=>prev&&sessionKey(prev)===sessionKey(data)&&prev.workers===data.workers&&prev.team?.expiresAt===data.team?.expiresAt?prev:data)
+      sessionSet(prev=>prev&&sessionKey(prev)===sessionKey(data)&&prev.workers===data.workers&&
+        prev.uiBuild===data.uiBuild&&prev.team?.expiresAt===data.team?.expiresAt?prev:data)
       setError('')
     }catch(err){
       if(token!==sessionCounter.current||!alive.current)return
@@ -433,6 +435,7 @@ function App(){
           {session?.team?<a className="demo-tag" href="#/team">{people[actor][1]}</a>:<Identity actor={actor} change={change}/>}
         </div>
       </header>
+      <VersionNotice key={session?.uiBuild} running={session?.uiBuild}/>
       <main className={chatting?'main chat-main':'main'} key={page+'-'+session?.rev} tabIndex={-1}>
         {!chatting&&!real&&page!=='sales'&&<div className="page-header"><h1>{title}</h1>{active?.data&&actor==='director'&&<button className="btn" onClick={()=>setConfirm(true)} disabled={busy}><RotateCcw size={15}/>重置场景</button>}</div>}
         <Suspense fallback={<Loading/>}>{error?<div role="alert" className="panel no-access"><h2>暂时无法读取</h2><p>{error}</p><button className="btn primary" onClick={()=>{void sync();void load()}}>重新连接</button></div>:
