@@ -22,6 +22,7 @@ import {askAboutReport} from './studio-client.ts'
 import {LivePlan} from './LivePlan.tsx'
 import {SourceChoices,WorkSourceCard,WorkSourceConsent,WorkSourcePicker,WorkVersion,useWorkSource,type SourceMode} from './LiveWorkSource.tsx'
 import {RecordPreview} from './RecordPreview.tsx'
+import {EquipmentQuotes} from './EquipmentQuotes.tsx'
 import './live-plan.css'
 import {editorMemory,workspaceOwner,workspaceFetch} from './workspace-intent.ts'
 import {Notebook} from './Notebook.tsx'
@@ -307,6 +308,8 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
             <span className={notes.length>30000?'live-danger':''}>{notes.length.toLocaleString()} / 30,000</span>
           </div>
           <RecordPreview text={notes}/>
+          {!crm&&!bid&&!policy&&<EquipmentQuotes text={notes} scope={scope} locked={busy||checkingOrigin||uploading||!!conflict}
+            apply={value=>{setNotes(value);preserve(goal,value);setInvalid('')}}/>}
         </>}
         {workspace&&<WorkSourcePicker work={work} lost={!!job?.bindingLost} onPick={()=>{setInvalid('');clearError()}}/>}
         {feed&&<p className="live-fine">{job?.feed?'继续使用原来分配的 CSV 路径。':'创建后分配本机专属 CSV 路径。将数据保存到该路径后，管家会定时重读。'}</p>}
