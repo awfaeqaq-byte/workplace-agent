@@ -1,4 +1,16 @@
 .ho-page .peer-panel{padding:0;scroll-margin-top:72px;min-width:0;overflow-wrap:anywhere}
+.peer-page{max-width:860px;margin-inline:auto}
+.peer-page .peer-body>div{max-width:none}
+.peer-page .peer-body>.ho-line{align-items:center}
+.peer-page .peer-panel>summary{padding-block:17px;background:var(--surface-soft);border-radius:inherit}
+.peer-page .peer-panel[open]>summary{border-radius:14px 14px 0 0}
+.peer-page .peer-blocked,.peer-invite{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:14px}
+.peer-page .peer-blocked .nx-reconnect{display:grid;gap:10px;justify-items:start}
+.peer-invite{font-size:14px;line-height:1.7;color:var(--text)}
+.peer-invite :is(label,pre){width:100%}
+.peer-invite pre{user-select:all;direction:ltr}
+.peer-invite :is(input,button){font-size:14px;min-height:42px}
+.peer-invite :is(small,.hint){font-size:13px;color:var(--muted)}
 .peer-panel>summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;list-style:none;cursor:pointer;padding:14px 18px;color:var(--green)}
 .peer-panel>summary::-webkit-details-marker{display:none}
 .peer-panel>summary svg:last-child{margin-left:auto}
@@ -10,7 +22,10 @@
 .peer-body .ho-tabs{padding-top:10px}
 .peer-panel fieldset{margin:0;padding:0;border:none;min-width:0}
 .peer-panel fieldset>.btn,.peer-mail .ho-item>button,.peer-work>.btn{justify-self:start}
-.peer-body .peer-join{max-width:490px;grid-template-columns:minmax(0,1fr) auto;align-items:end;margin-top:14px}
+.peer-body .peer-join{max-width:510px;grid-template-columns:minmax(0,1fr) auto;align-items:end;margin-top:14px}
+.peer-join :is(.peer-address,.peer-join-note){grid-column:1/-1}
+.peer-join-note{color:var(--text)}
+.peer-members .peer-welcome{padding:14px 16px;border-radius:9px;background:var(--ho-soft);color:var(--text);margin-top:12px;line-height:1.85}
 .peer-panel .peer-join>.btn{min-height:43px}
 .peer-panel input:not([type=checkbox]){width:100%;min-width:0;border:1px solid var(--ho-field);border-radius:8px;padding:9px 11px;background:var(--paper);color:var(--ink);font:inherit;font-weight:400;min-height:43px}
 .peer-body .peer-mail{border-top:1px solid var(--lv-line);padding-top:15px}

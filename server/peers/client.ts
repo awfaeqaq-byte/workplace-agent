@@ -5,8 +5,10 @@ import {z} from 'zod'
 import {label,asMember,workActions,workFields,workRuntime,type Investigate} from './work.ts'
 import {sensitive} from '../chat/content.ts'
 import {fail,type Context} from '../store.ts'
+import {inviteCode,peerAdmin,peerInvite} from './admin.ts'
+import {publicPeerFetch,publicPeerOrigin} from './transport.ts'
 
-// The endpoint is a server setting, never a field in an incoming message.
+// A local deployment can pin the group endpoint, including a loopback test hub.
 export function peerOrigin(input:string){
   const url=new URL(input)
   if(input!==url.origin||url.username||url.password||
@@ -18,7 +20,7 @@ const text=(limit:number)=>z.string().trim().min(1).max(limit).refine(x=>x.isWel
 const question=text(300),answer=text(600)
 export const peerAction=z.discriminatedUnion('op',[
   ...workActions,
-  z.strictObject({op:z.literal('join'),code:z.string().regex(/^[A-Za-z0-9_-]{32}$/)}),
+  z.strictObject({op:z.literal('join'),code:inviteCode,origin:z.string().max(266).optional()}),
   z.strictObject({...asMember,op:z.literal('ask'),to:label,id:z.uuid(),question}),
   z.strictObject({...asMember,op:z.literal('reply'),id:z.uuid(),answer}),
   z.strictObject({...asMember,op:z.literal('cancel'),id:z.uuid()}),
@@ -52,9 +54,9 @@ export function matchPermit(rule:Rule,name:string,tickets:Ticket[],now:number){
 
 const unavailable='暂时无法核对中继状态，请先刷新确认送达结果。'
 class Offline extends Error{}
-async function request(origin:string,op:string,payload:object,token:string|undefined,stop:AbortSignal){
+async function request(transport:typeof publicPeerFetch,origin:string,op:string,payload:object,token:string|undefined,stop:AbortSignal){
   try{
-    const response=await fetch(origin+'/v1/peers/'+op,{
+    const response=await transport(origin+'/v1/peers/'+op,{
       method:'POST',headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},
       body:JSON.stringify(payload),signal:AbortSignal.any([stop,AbortSignal.timeout(5500)]),redirect:'error',
     })
@@ -87,9 +89,12 @@ const duration=8*60*60_000
 
 // One connector per private desktop profile. Keep the credential outside the
 // browser, the team database, prompts and exports. Serialize UI and timer work.
-export function peerClient(root:string,endpoint:string,
-  authorized:(tenant:string,actor:string,revision:number)=>Promise<boolean>,investigate?:Investigate){
-  const origin=peerOrigin(endpoint)
+export function peerClient(root:string,endpoint:string|undefined,
+  authorized:(tenant:string,actor:string,revision:number)=>Promise<boolean>,investigate?:Investigate,
+  options:{transport?:typeof publicPeerFetch;admin?:ReturnType<typeof peerAdmin>}={}){
+  const fixed=endpoint?peerOrigin(endpoint):''
+  const transport:typeof publicPeerFetch=options.transport??(fixed?((url,init)=>fetch(url,init)):publicPeerFetch)
+  const admin=options.admin??peerAdmin(root)
   const file=join(root,'peer-device.json')
   const stop=new AbortController()
   let tail=Promise.resolve()
@@ -108,7 +113,7 @@ export function peerClient(root:string,endpoint:string,
        process.platform!=='win32'&&(f.uid!==process.getuid?.()||f.mode&0o077))fail(403,'请核对本机小组配置权限。')
     const safe=binding.safeParse(JSON.parse(await readFile(file,'utf8')))
     if(!safe.success)fail(409,'本机小组配置已损坏。')
-    if(safe.data.origin!==origin)fail(409,'小组地址已变化。请在原地址解除绑定后重试。')
+    if(safe.data.origin!==(fixed||publicPeerOrigin(safe.data.origin)))fail(409,'小组地址已变化。请在原地址解除绑定后重试。')
     return safe.data
   }
   async function save(b:Binding){
@@ -118,7 +123,7 @@ export function peerClient(root:string,endpoint:string,
       await rename(tmp,file)
     }finally{await unlink(tmp).catch(()=>{})}
   }
-  const send=(op:string,body:object,b?:Binding)=>request(origin,op,body,b?.token,stop.signal)
+  const send=(op:string,body:object,b:Binding)=>request(transport,b.origin,op,body,op==='join'?undefined:b.token,stop.signal)
   async function sync(b:Binding){
     const data=await send('sync',{},b)
     confirmed(data.status)
@@ -131,14 +136,14 @@ export function peerClient(root:string,endpoint:string,
     exclusive:fn=>serial(fn,true),
     reply:async(b,id,answer)=>{confirmed((await send('reply',{id,answer},b)).status)}
   },investigate)
-  const empty={enabled:true,origin,tickets:[],peers:[]}
+  const empty={enabled:true,origin:fixed,tickets:[],peers:[]}
   const summary=(b:Binding)=>b.permit&&{question:b.permit.question,from:b.permit.from,expires:b.permit.expires}
   async function view(b:Binding){
     try{
       const box=await sync(b)
       if(runtime.reconcile(b,box))await save(b)
       const {name,peers,tickets}=box
-      return {...empty,name,peers,tickets,permit:summary(b),...runtime.snapshot(b)}
+      return {...empty,origin:b.origin,name,peers,tickets,canInvite:await admin.allowed(b),permit:summary(b),...runtime.snapshot(b)}
     }catch(e){
       if((e as {statusCode?:number}).statusCode===422){
         runtime.stop()
@@ -146,17 +151,22 @@ export function peerClient(root:string,endpoint:string,
         delete b.delegate
         delete b.permit
         await save(b)
-        return {...empty,name:b.name,revoked:true,offline:true}
+        return {...empty,origin:b.origin,name:b.name,revoked:true,offline:true}
       }
-      if(e instanceof Offline)return {...empty,name:b.name,offline:true,...runtime.snapshot(b,true),
+      if(e instanceof Offline)return {...empty,origin:b.origin,name:b.name,offline:true,...runtime.snapshot(b,true),
         permit:b.permit&&{from:b.permit.from,expires:b.permit.expires,question:''}}
       throw e
     }
   }
-  async function operate(s:Context,cmd?:Action){
-    let b=await read()
+  async function owned(s:Context){
+    const b=await read()
     if(s.device||s.actor!=='lin'&&s.actor!=='director'||b&&(s.tenant!==b.tenant||s.actor!==b.actor))
       fail(403,'请回到已配对的原个人工作区。')
+    return {device:b,actor:s.actor}
+  }
+  async function operate(s:Context,cmd?:Action){
+    const owner=await owned(s)
+    let b=owner.device
     if(cmd&&cmd.op!=='join'&&cmd.as&&b?.name!==cmd.as)fail(409,'本机管家已更换，请重新确认。')
     if(cmd?.op==='leave'){
       runtime.stop()
@@ -165,12 +175,15 @@ export function peerClient(root:string,endpoint:string,
     }
     if(cmd?.op==='join'){
       if(b?.name)fail(409,'本机已绑定小组。')
+      const origin=fixed||b?.origin||publicPeerOrigin(cmd.origin??'')
+      if(cmd.origin!==undefined&&publicPeerOrigin(cmd.origin)!==origin)
+        fail(409,'邀请中的中继与本机当前地址不同，未发送邀请码。')
       // Preserve the same token across a lost join response; never save the code.
       if(!b||b.pending!==digest(cmd.code)){
-        b={origin,tenant:s.tenant,actor:s.actor,token:randomBytes(32).toString('hex'),pending:digest(cmd.code)}
+        b={origin,tenant:s.tenant,actor:owner.actor,token:randomBytes(32).toString('hex'),pending:digest(cmd.code)}
         await save(b)
       }
-      const result=await send('join',{code:cmd.code,token:b.token})
+      const result=await send('join',{code:cmd.code,token:b.token},b)
       if(result.status===401)await unlink(file)
       confirmed(result.status,true)
       const joined=z.strictObject({name:label}).safeParse(result.value)
@@ -182,7 +195,7 @@ export function peerClient(root:string,endpoint:string,
     }
     if(!b?.name){
       if(cmd)fail(409,'请先加入小组。')
-      return empty
+      return b?.pending?{...empty,origin:b.origin,pending:true}:empty
     }
     if(runtime.expire(b,s.rev))await save(b)
     if(!cmd)return view(b)
@@ -236,6 +249,19 @@ export function peerClient(root:string,endpoint:string,
     }
   }
   return {
+    invite:(s:Context,input:unknown)=>serial(async()=>{
+      const cmd=peerInvite.parse(input)
+      const {device:b}=await owned(s)
+      if(!b?.name||b.name!==cmd.as||!await admin.allowed(b))fail(403,'仅已授权的本机管理员可以邀请队友。')
+      const current=()=>authorized(s.tenant,s.actor,s.rev)
+      if(!await current())fail(409,'身份已更新，请刷新后重试。')
+      const box=await sync(b).catch(()=>fail(422,'请先确认本机管家仍连接到小组。'))
+      if(box.name===cmd.member||box.peers.includes(cmd.member))fail(409,'这个代号已加入小组。')
+      if(!await current())fail(409,'身份已更新，未生成邀请。')
+      const invitation=await admin.issue(b,cmd.member,stop.signal)
+      if(!await current())fail(409,'身份已更新，已隐藏邀请。请等 15 分钟后再试。')
+      return invitation
+    }),
     invoke:(s:Context,cmd?:Action)=>serial(async()=>{
       if(!await authorized(s.tenant,s.actor,s.rev))fail(409,'身份已更新，请刷新后重试。')
       try{return await operate(s,cmd)}catch(e){if(e instanceof Offline)fail(422,unavailable);throw e}

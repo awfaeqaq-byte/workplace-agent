@@ -6,13 +6,15 @@ import type {Actor} from '../shared/flows.ts'
 import {peerToStudio} from './studio-client.ts'
 import type {PeerCommand,PeerDelegate,PeerWork} from '../shared/peer-work.ts'
 import {Delegate,Investigation,OfflineWork,sources} from './PeerInvestigation.tsx'
+import {Invite,Join} from './PeerEnrollment.tsx'
+import {PairLocal} from './PairLocal.tsx'
 import './peers.css'
 
 export type Ticket={id:string;from:string;to:string;question:string;answer?:string
   status:'pending'|'answered'|'cancelled';created:number;expires:number}
-type State={enabled:true;origin:string;name?:string;peers:string[];tickets:Ticket[];offline?:boolean;revoked?:boolean
+type State={enabled:true;origin:string;name?:string;peers:string[];tickets:Ticket[];offline?:boolean;revoked?:boolean;canInvite?:boolean;pending?:boolean
   work?:PeerWork[];delegate?:PeerDelegate;permit?:{from:string;question:string;expires:number}}
-type Command=PeerCommand|{op:'join';code:string}|{op:'ask';id:string;to:string;question:string}
+type Command=PeerCommand|{op:'join';code:string;origin?:string}|{op:'ask';id:string;to:string;question:string}
   |{op:'reply';id:string;answer:string}|{op:'cancel';id:string}
   |{op:'permit';from:string;question:string;answer:string}|{op:'revoke'|'leave'}
 type SendCommand=(cmd:Command)=>Promise<boolean>
@@ -21,14 +23,14 @@ export type Actions={send:SendCommand;busy:boolean}
 type Transfer={item:Ticket;findings?:string}
 type OpenStudio={openStudio:(value:Transfer)=>void}
 
-export function PeerPanel({actor,sessionRev}:{actor:Actor;sessionRev:number}){
+export function PeerPanel({actor,sessionRev,dedicated=false}:{actor:Actor;sessionRev:number;dedicated?:boolean}){
   const [owner]=useState(workspaceOwner)
   const [state,setState]=useState<State>()
-  const [open,setOpen]=useState(false)
+  const [open,setOpen]=useState(dedicated)
+  const [blocked,setBlocked]=useState('')
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const [stale,setStale]=useState(false)
-  const panel=useRef<HTMLDetailsElement>(null)
   const problem=useRef<HTMLParagraphElement>(null)
   const pending=useRef<AbortController|undefined>(undefined)
   const sending=useRef(false)
@@ -44,19 +46,24 @@ export function PeerPanel({actor,sessionRev}:{actor:Actor;sessionRev:number}){
         headers:{'x-session-revision':String(sessionRev),...(cmd?{'content-type':'application/json'}:{})},
         body:cmd?JSON.stringify(cmd.op==='join'?cmd:{...cmd,as:state?.name}):undefined,signal:AbortSignal.any([request.signal,AbortSignal.timeout(15000)])})
       if(request.signal.aborted)return false
-      if([401,403].includes(res.status)||!cmd&&[404,409].includes(res.status)){
-        setState(undefined);setOpen(false);setError('')
-        return false
-      }
       const data=await res.json()
       if(request.signal.aborted)return false
+      if([401,403].includes(res.status)||!cmd&&[404,409].includes(res.status)){
+        setState(undefined);setOpen(dedicated);setError('')
+        setBlocked(data.message||'请回到已配对的原个人工作区。')
+        return false
+      }
       if(!res.ok){
-        if(!cmd)setStale(true)
+        if(!cmd){setStale(true);setBlocked('暂时无法读取小组，请稍后重试。')}
         if(interactive)setError(data.message||'操作未完成，请刷新后重试。')
         return false
       }
       setStale(false)
-      if(!data.enabled){setState(undefined);setOpen(false);setError('');return false}
+      if(!data.enabled){
+        setBlocked('请在本机的 Codex 个人工作区打开「小组管家」。')
+        setState(undefined);setOpen(dedicated);setError('');return false
+      }
+      setBlocked('')
       setState(data)
       if(transfer){
         // Verify again before copying. A revoked or stale ticket may still be visible
@@ -79,8 +86,9 @@ export function PeerPanel({actor,sessionRev}:{actor:Actor;sessionRev:number}){
       return true
     }catch{
       if(!request.signal.aborted){
-        if(!cmd)setStale(true)
+        if(!cmd){setStale(true);setBlocked('暂时无法读取小组，请稍后重试。')}
         if(transfer)setError('当前无法核验这条问答，未转交。请刷新后重试。')
+        else if(cmd?.op==='join')setError('暂时无法确认加入结果，请刷新后用原邀请码重试。')
         else if(cmd)setError('暂时无法确认结果，请刷新核对。重试同一问题会沿用原编号。')
       }
       return false
@@ -95,35 +103,32 @@ export function PeerPanel({actor,sessionRev}:{actor:Actor;sessionRev:number}){
   },[])
   useEffect(()=>{if(error)problem.current?.focus()},[error])
   useEffect(()=>{
-    if(!state?.enabled)return
-    const linked=()=>{
-      if(new URLSearchParams(location.hash.split('?')[1]).get('peers')!=='1'||!panel.current)return
-      panel.current.open=true
-      panel.current.scrollIntoView({block:'start'})
-    }
-    linked()
-    window.addEventListener('hashchange',linked)
-    return ()=>window.removeEventListener('hashchange',linked)
-  },[state?.enabled])
-  useEffect(()=>{
     if(!open)return
     const refresh=()=>{if(!document.hidden)void load()}
-    refresh()
+    if(!dedicated)refresh()
     document.addEventListener('visibilitychange',refresh)
     const timer=setInterval(refresh,6000)
     return ()=>{clearInterval(timer);document.removeEventListener('visibilitychange',refresh)}
   },[open])
-  if(!state)return null
+  if(!state)return dedicated?<section className="panel peer-blocked">
+    <p role="status">{blocked||'正在核对本机小组身份…'}</p>
+    {blocked==='请使用本机已配对的浏览器。'&&<PairLocal peers/>}
+    {blocked&&<button className="text-button" onClick={()=>{setBlocked('');void load()}}><RefreshCw size={15}/>重新检查</button>}
+  </section>:null
   const received=state.tickets.filter(t=>t.to===state.name&&t.status==='pending'&&t.expires>Date.now()).length
-  const status=stale?'等待重新连接':state.revoked?'身份已失效':state.offline?'中继离线':!state.name?'使用邀请码加入':
-    received?received+' 条待答复':'已加入 · '+state.name
-  return <details ref={panel} className="panel peer-panel" onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary><Network size={18}/><b>小组管家 · 跨电脑</b><small>{status}</small><ChevronDown size={16}/></summary>
+  const status=stale?'等待重新连接':state.revoked?'身份已失效':state.offline?'中继离线':state.pending?'加入待确认':!state.name?'使用邀请码加入':
+    '已加入 · '+state.name+(received?' · '+received+' 条待答复':'')
+  return <details open={open} className="panel peer-panel" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary><Network size={18}/><b>{dedicated?state.name&&!stale?'我的小组':'连接小组':'小组管家 · 跨电脑'}</b><small>{status}</small><ChevronDown size={16}/></summary>
     <div className="peer-body">
       <div className="ho-line">
-        <small>{state.name&&!stale?'本机管家 '+state.name+' · ':''}中继 {state.origin}</small>
-        <button className="text-button" disabled={busy} onClick={()=>{setError('');void load()}}>
-          <RefreshCw size={14}/>刷新小组</button>
+        <small>{state.origin&&!stale?'中继 '+state.origin:'与队友的管家互发问题、委托和答复。'}</small>
+        <div className="ho-tools">
+          <button className="text-button" disabled={busy} onClick={()=>{setError('');void load()}}>
+            <RefreshCw size={14}/>刷新小组</button>
+          {open&&state.name&&state.canInvite&&!state.offline&&!state.revoked&&!stale&&
+            <Invite key={state.origin+' '+state.name} origin={state.origin} as={state.name} peers={state.peers} sessionRev={sessionRev} busy={busy}/>}
+        </div>
       </div>
       {stale?<p role="alert" className="ho-error">暂时无法核验本机身份，已隐藏小组内容。请重新连接。</p>:
         state.revoked?<p role="status" className="ho-hint">身份已失效，请解绑本机管家后向管理员申请新的邀请码。</p>:
@@ -133,22 +138,10 @@ export function PeerPanel({actor,sessionRev}:{actor:Actor;sessionRev:number}){
         <p className="live-fine">中继管理员可读取问答，消息最多保留 24 小时。只发送可共享的文字。</p>
         {state.name?<Members key={state.origin+' '+state.name} state={state} busy={busy} send={load}
           openStudio={value=>void load(undefined,value)}/>:
-          <Join key={state.origin} busy={busy} send={load}/>}
+          open&&!stale&&<Join key={state.origin} origin={state.origin} pending={state.pending} busy={busy} send={load}/>}
       </div>
     </div>
   </details>
-}
-
-function Join({send,busy}:Actions){
-  const [code,setCode]=useState('')
-  return <fieldset disabled={busy} className="peer-join">
-    <label className="live-field">一次性邀请码
-      <input type="password" autoComplete="off" value={code} spellCheck={false} maxLength={32}
-        placeholder="向小组管理员获取 32 位邀请码" onChange={e=>setCode(e.target.value.trim())}/>
-    </label>
-    <button className="btn primary" disabled={!/^[A-Za-z0-9_-]{32}$/.test(code)}
-      onClick={()=>void send({op:'join',code})}>加入小组</button>
-  </fieldset>
 }
 
 function Members({state,send,busy,openStudio}:Actions&OpenStudio&{state:State}){
@@ -162,11 +155,11 @@ function Members({state,send,busy,openStudio}:Actions&OpenStudio&{state:State}){
   const messages=state.tickets.filter(t=>t.expires>current).sort((a,b)=>b.created-a.created)
   const work=new Map(state.work?.map(w=>[w.id,w]))
   return <div className="peer-members">
-    <div className="ho-tools ho-tabs" role="group" aria-label="小组互通方式">
+    {!!state.peers.length&&<div className="ho-tools ho-tabs" role="group" aria-label="小组互通方式">
       <button aria-pressed={tab==='ask'} onClick={()=>setTab('ask')}>向队友提问</button>
       <button aria-pressed={tab==='task'} onClick={()=>setTab('task')}>发起委托</button>
       <button aria-pressed={tab==='auto'} onClick={()=>setTab('auto')}>自动答复</button>
-    </div>
+    </div>}
     {permit&&<div className="ho-preview">
       <div className="ho-line"><b>已授权自动答复 {permit.from} 一次</b>
         <button className="text-button ho-danger" disabled={busy} onClick={()=>void send({op:'revoke'})}>撤销自动答复</button>
@@ -179,7 +172,9 @@ function Members({state,send,busy,openStudio}:Actions&OpenStudio&{state:State}){
       <small>{time(delegate.expires)} 到期。已开始的调查请在对应问题下取消。</small>
     </div>}
     {state.offline&&state.work&&<OfflineWork work={state.work} busy={busy} send={send}/>}
-    {!state.offline&&!state.peers.length&&<p className="ho-hint">暂时没有其他成员。请队友在自己的电脑上使用独立邀请码加入同一小组。</p>}
+    {!state.offline&&!state.peers.length&&<p className="peer-welcome">{state.canInvite?
+      '小组里暂时只有你。点「邀请队友」，为每位队友生成一份邀请。队友加入后就可以互相提问、委托调查和设置自动答复。':
+      '小组里暂时只有你。其他队友使用各自的邀请码加入后，就能互相提问和委托调查。'}</p>}
     {tab==='auto'&&!permit&&!delegate&&!!state.peers.length&&<div className="peer-auto">
       <div className="ho-tools" role="group" aria-label="自动答复方式">
         <button className="btn" aria-pressed={!fixed} onClick={()=>setFixed(false)}>后台调查</button>

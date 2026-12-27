@@ -9,7 +9,7 @@ import {investigator} from './investigate.ts'
 export function registerPeers(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean){
   const path='/v1/chat/peers'
   const endpoint=process.env.NEXUS_PEER_ORIGIN
-  if(!endpoint||!codexEnabled()){
+  if(!codexEnabled()){
     app.get(path,async()=>({enabled:false}))
     return
   }
@@ -37,6 +37,12 @@ export function registerPeers(app:FastifyInstance,pool:Pool,auth:(req:FastifyReq
   app.get(path,async req=>client.invoke(await owner(req)))
   app.post(path,{bodyLimit:8192},async req=>{
     const s=await owner(req)
+    const body=req.body as {op?:unknown;origin?:unknown}|null
+    if(body?.op==='invite'||body?.op==='join'&&body.origin!==undefined){
+      if(!req.headers['x-workspace-scope']||req.headers.origin!=='http://'+req.headers.host||
+        req.headers['sec-fetch-site']!=='same-origin')fail(403,'请在本机小组页面操作。')
+      if(body.op==='invite')return client.invite(s,body)
+    }
     const cmd=peerAction.parse(req.body)
     const out=await client.invoke(s,cmd)
     if(cmd.op==='investigate'||cmd.op==='delegate')void client.tick().catch(()=>{})

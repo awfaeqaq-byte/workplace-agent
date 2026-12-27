@@ -36,7 +36,7 @@ function failure(err:unknown):ChatEvent{
 }
 
 export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean){
-  const unpaired='请用「打开 Nexus Codex」在这个浏览器中连接，再发消息。'
+  const unpaired='此浏览器未配对，请在本机重新配对后再发消息。'
   function status(req:FastifyRequest){
     const value=engineStatus()
     return value.provider==='codex'&&!paired(req)?{...value,state:'missing' as const,detail:unpaired}:value

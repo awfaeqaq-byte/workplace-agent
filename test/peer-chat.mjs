@@ -73,7 +73,7 @@ try{
   await page.goto(base+'/#/assistant')
   await input.fill('帮我问一下 harness，准备好了吗？')
   await btn('预览委托').click()
-  await page.getByText(/请先在岗位协作中加入小组/).waitFor()
+  await page.getByText(/请先打开「小组管家」/).waitFor()
   assert.equal(await recipientField.count(),0)
   await btn('改为仅对话').click()
   assert.equal(await input.inputValue(),'帮我问一下 harness，准备好了吗？')

@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
-import {ArrowLeftRight,Inbox,RefreshCw,Send} from 'lucide-react'
+import {ArrowLeftRight,Inbox,Network,RefreshCw,Send} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import {correspondents,type HandoffCommand,type HandoffState,type Ticket} from '../shared/handoff.ts'
 import {HandoffCompose} from './HandoffCompose.tsx'
@@ -15,7 +15,13 @@ type Props={actor:Actor;sessionRev:number;onDraft?:(goal:string,notes:string)=>v
 const linked=(field:'job'|'ticket')=>new URLSearchParams(location.hash.split('?')[1]).get(field)||''
 const edition=(t:Ticket)=>t.id+'-'+t.rev
 
-export function Handoff(props:Props){
+export function Handoff(props:Props&{peers?:boolean}){
+  if(props.peers)return <div className="live-page ho-page peer-page">
+    <div className="page-header"><h1 className="live-with-icon"><Network size={22}/>小组管家</h1></div>
+    {props.actor==='lin'||props.actor==='director'?
+      <PeerPanel actor={props.actor} sessionRev={props.sessionRev} dedicated/>:
+      <section className="panel"><p>切换回个人管家身份后，可在这里加入小组和收发委托。</p></section>}
+  </div>
   if(!correspondents.some(a=>a===props.actor))return <section className="panel ho-unavailable">
     <h1>岗位协作</h1><p>当前身份没有跨岗位收发正文的权限。请切换到有授权的业务岗位。</p>
   </section>

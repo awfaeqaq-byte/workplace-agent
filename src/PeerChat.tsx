@@ -27,7 +27,7 @@ async function mailbox(owner:object,rev:number,signal:AbortSignal,cmd?:Ask):Prom
   if(workspaceOwner()!==owner)throw Error(different)
   if(!res.ok)throw Error(result.message||'小组请求未完成。')
   if(!result.enabled)throw Error('当前工作区尚未启用跨电脑小组。')
-  if(!result.name||result.revoked)throw Error('请先在岗位协作中加入小组。')
+  if(!result.name||result.revoked)throw Error('请先打开「小组管家」，粘贴邀请并加入小组。')
   if(result.offline)throw Error(cmd?issue:'暂时无法连接小组中继。')
   return result
 }
@@ -96,7 +96,7 @@ export function PeerChat({intent,sessionRev,owner,open,close,normal,sent}:Props)
       if(!controller.signal.aborted)setSending(false)
     }
   }
-  return <Overlay title="核对小组委托" sub="跨电脑 · 岗位协作" close={()=>{if(!posting.current)close()}}>
+  return <Overlay title="核对小组委托" sub="跨电脑 · 小组管家" close={()=>{if(!posting.current)close()}}>
     <div className="nx-peer-review">
       {directory?<><div className="nx-peer-path"><Network size={16}/><b>{directory.name}</b><span>经 {directory.origin}</span></div>
         <label>收件管家

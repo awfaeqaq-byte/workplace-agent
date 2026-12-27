@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { Suspense, lazy, useEffect, useLayoutEffect, useState, useRef, useCallback, type ComponentType } from 'react'
-import { PanelLeftClose, PanelLeftOpen, Search, ChevronDown, House, Workflow, Users, PlugZap, Inbox, ArrowLeftRight, BookOpenText, Boxes, BriefcaseBusiness, Building2, ChevronRight, ClipboardCheck, Cpu, FileCheck2, LineChart, Menu, MessagesSquare, PanelsTopLeft, Radar, RotateCcw, Settings2, ShieldCheck, Truck, Video, X, type LucideIcon } from 'lucide-react'
+import { Network, PanelLeftClose, PanelLeftOpen, Search, ChevronDown, House, Workflow, Users, PlugZap, Inbox, ArrowLeftRight, BookOpenText, Boxes, BriefcaseBusiness, Building2, ChevronRight, ClipboardCheck, Cpu, FileCheck2, LineChart, Menu, MessagesSquare, PanelsTopLeft, Radar, RotateCcw, Settings2, ShieldCheck, Truck, Video, X, type LucideIcon } from 'lucide-react'
 import type {TeamIdentity} from '../shared/team.ts'
 const previewBuild=import.meta.env.NEXUS_PREVIEW_BUILD as string|undefined
 const Today=lazy(async()=>({default:(await import('./Today.tsx')).Today}))
@@ -60,11 +60,17 @@ const personal:Record<string,{title:string;desk:string;icon:LucideIcon}>={today:
   studio:{title:'执行中心',desk:'个人管家',icon:Workflow},
   'meeting-desk':{title:'会议管家',desk:'个人管家',icon:Video},
   handoff:{title:'岗位协作',desk:'我的协作',icon:ArrowLeftRight},
+  peers:{title:'小组管家',desk:'跨电脑协作',icon:Network},
   bridge:{title:'企业连接',desk:'接入与办理',icon:PlugZap},
   team:{title:'成员与设备',desk:'工作区',icon:Users},
   desk:{title:'浏览器工作区',desk:'个人管家',icon:PanelsTopLeft}}
 const canChat=(actor?:Actor)=>actor==='director'||actor==='lin'
-const current=()=>{const name=location.hash.replace(/^#\/?/,'').split('?')[0];return name==='assistant'||Object.hasOwn(personal,name)||Object.hasOwn(pages,name)?name:'today'}
+const peerHref='#/handoff?peers=1'
+const current=()=>{
+  const [name,query]=location.hash.replace(/^#\/?/,'').split('?')
+  if(name==='handoff'&&new URLSearchParams(query).get('peers')==='1')return 'peers'
+  return name==='assistant'||Object.hasOwn(personal,name)||Object.hasOwn(pages,name)?name:'today'
+}
 type Session={rev:number;actor:Actor;workers:number;team?:TeamIdentity|null;localScope?:string;uiBuild?:string}
 function sessionKey(s?:Session){
   return JSON.stringify([s?.team?.device,s?.localScope,s?.actor,s?.rev])
@@ -102,12 +108,12 @@ async function api(path:string,body?:unknown,rev?:number){
   return data
 }
 const sections = [
-  {label:'常用', routes:['today','assistant','companion']},
+  {label:'常用', routes:['today','assistant','companion','peers']},
   {label:'工作', routes:['live','studio','meeting-desk','handoff','desk']},
   {label:'管理', routes:['bridge','team']}
 ]
 const destinations = {...personal, assistant:{...assistant,icon:MessagesSquare}} as Record<string,{title:string;desk:string;icon:LucideIcon}>
-const sharedRoutes = (chat:boolean) => sections.flatMap(group=>group.routes).filter(name=>chat||name!=='assistant')
+const visibleRoute = (name:string,chat:boolean,team:boolean) => name==='peers'?chat&&!team:name!=='assistant'||chat
 const mac = navigator.platform.toLowerCase().includes('mac')
 const railPreference = 'nexus.compactNavigation'
 type FindTrigger={
@@ -175,9 +181,9 @@ function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,togg
             {sections.map(({label,routes},index)=><div key={label} className="navset">
               {index>0&&<div className="nav-label">{label}</div>}
               {routes.map(key=>{
-                if(key==='assistant'&&!chatHref)return null
+                if(!visibleRoute(key,!!chatHref,!!team))return null
                 const {icon:Icon,title}=destinations[key]
-                return <a key={key} href={'#/'+key} className={'nav-link'+(key==='assistant'?' chat-nav':'')}
+                return <a key={key} href={key==='peers'?peerHref:'#/'+key} className={'nav-link'+(key==='assistant'?' chat-nav':'')}
                   aria-current={page===key?'page':undefined} title={title} onClick={close}>
                   <Icon size={18}/><span>{title}</span>
                   {key==='studio'&&revision&&<StudioBadge sessionRev={revision}/>}
@@ -420,7 +426,10 @@ function App(){
     if(session)offerWatch({goal,notes,reviewAt,urls:[],minutes:60},session.rev,actor)
   }
   if(session?.team===null)return <main className="main"><Suspense fallback={<Loading/>}><Team sessionRev={0} actor="guest" team={null}/></Suspense></main>
-  const jumps:Jump[]=finding?sharedRoutes(!!chatHref).map(key=>pageJump(key,destinations[key].title,destinations[key].desk)):[]
+  const jumps:Jump[]=finding?sections.flatMap(group=>group.routes)
+    .filter(key=>visibleRoute(key,!!chatHref,!!session?.team))
+    .map(key=>key==='peers'?{href:peerHref,title:personal.peers.title,note:personal.peers.desk,words:'小组 互联 互通 加入 邀请码 邀请队友 中继 委托 自动答复'}:
+      pageJump(key,destinations[key].title,destinations[key].desk)):[]
   if(finding&&chatHref)jumps.push({title:'管家电脑',href:'#/assistant?computer=1',note:'打开管家的浏览器与文件区',words:'云电脑 工作区 浏览器 文件 computer'})
   if(finding&&!session?.team)jumps.push(...Object.entries(pages).map(([key,p])=>pageJump(key,p.title,'场景演练 · '+p.desk)))
   return <><div className={'app'+(compact?' rail-compact':'')} inert={disconnected} key={sessionKey(session)}>
@@ -444,6 +453,8 @@ function App(){
              page==='bridge'?<Bridge sessionRev={session.rev} actor={actor}/>:
              page==='companion'?<Companion team={!!session.team} sessionRev={session.rev} actor={actor}/>:
              page==='meeting-desk'?<MeetingDesk actor={actor} sessionRev={session.rev} onDraft={onDraft}/>:
+             page==='peers'&&!session.team?<Handoff actor={actor} sessionRev={session.rev} peers/>:
+             page==='peers'?<section className="panel"><h1>小组管家</h1><p>请回到本机个人工作区加入小组。</p></section>:
              page==='handoff'?<Handoff actor={actor} sessionRev={session.rev} onDraft={onDraft}/>:
              page==='live'?<Live sessionRev={session.rev} actor={actor}/>:<LiveDesk sessionRev={session.rev} actor={actor}/>}
           </Suspense>):!active?<Loading/>:active.data===null?<Hidden change={change}/>:

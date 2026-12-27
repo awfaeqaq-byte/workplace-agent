@@ -11,6 +11,7 @@ import {draftIssue,limits,watchInput,type ChatMode} from './chat-draft.ts'
 import {watchDraft} from './watch-intent.ts'
 import {calendarLabel} from '../shared/live-calendar.ts'
 import {chatMeeting} from './meeting-intent.ts'
+import {PairLocal} from './PairLocal.tsx'
 
 const suggestions=[
   {icon:Mail,title:'跟进老客户',label:'查历史询价，起草回访邮件',prompt:'查一下远川设备二号线的历史询价，帮我写一封简短的回访邮件。'},
@@ -116,25 +117,15 @@ function webPreview(task:WebTask,last?:Turn){
 }
 
 // Presentation only. The server checks the launcher grant on each request.
-export const pairingPrompt=(detail:string)=>detail.includes('打开 Nexus Codex')
+export const pairingPrompt=(detail:string)=>detail.includes('此浏览器未配对')||detail.includes('打开 Nexus Codex')
 
 function ModelIssue({engine,retry,retrying,hideLink}:Pick<Props,'engine'|'retry'|'retrying'>&{hideLink:boolean}){
   const codex=engine.provider==='codex'
   const connect=codex&&engine.state==='missing'
-  // Build metadata selects help text only. Neither a port nor a build label
-  // says whether the user has paired this browser.
-  const preview=!!import.meta.env.NEXUS_PREVIEW_BUILD
-  const port=window.location.port
-  const previewCommand=(port&&port!=='4332'?'NEXUS_PREVIEW_PORT='+port+' ':'')+'npm run codex:preview'
   const label=codex?'Codex 暂不可用':
     (engine.state==='missing'?'未配置本机模型':'本机模型暂不可用')
   return <div className="nx-model-issue" role="status" id="nx-model-issue">
-    {connect&&pairingPrompt(engine.detail)?<details className="nx-reconnect">
-      <summary>{preview?'重新配对独立预览':'从原入口重新配对'}<ChevronDown size={13}/></summary>
-      <p>{preview?<>请在项目里运行 <code>{previewCommand}</code>，回到独立预览。</>:
-        <>使用「打开 Nexus Codex」或在项目里运行 <code>npm run codex</code>。</>}</p>
-      <p>在此浏览器打开原工作区的新链接，再回来点「重新检查」。一次性链接 90 秒内有效。</p>
-    </details>:connect?<span>请检查本机 Codex 是否已安装并登录。</span>:<details><summary>{label}<ChevronDown size={13}/></summary>
+    {connect&&pairingPrompt(engine.detail)?<PairLocal/>:connect?<span>请检查本机 Codex 是否已安装并登录。</span>:<details><summary>{label}<ChevronDown size={13}/></summary>
       <p>{engine.detail}</p>
     </details>}
     {!hideLink&&<a href="#/desk" title="无需对话模型即可核对公开网页">网页核阅<ArrowUpRight size={14}/></a>}

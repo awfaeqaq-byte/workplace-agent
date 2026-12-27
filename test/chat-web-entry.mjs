@@ -166,12 +166,22 @@ await isolated(true,async({p,pair,btn,field,go,fit,install,posts,fileOnly,startF
   await status.getByText('此浏览器未配对').waitFor()
   assert(await send.isDisabled())
   await review.waitFor()
-  await issue.locator('summary').click()
-  assert.match(await issue.innerText(),/原工作区.*一次性链接 90 秒/s)
-  const preview=(await p.title()).includes('独立预览')
-  assert.equal(await issue.locator('code').innerText(),preview?'NEXUS_PREVIEW_PORT='+new URL(p.url()).port+' npm run codex:preview':'npm run codex')
+  // Never open the host's default browser. An accepted request does not
+  // authorize this tab until the new browser actually redeems the ticket.
+  let pairingRequest
+  await p.route('**/v1/chat/pair-local',route=>{
+    pairingRequest=route.request()
+    return route.fulfill({json:{opened:true}})
+  })
+  await btn('在本机重新配对').click()
+  await issue.getByText(/请查看默认浏览器/).waitFor()
+  assert.equal(pairingRequest.method(),'POST')
+  assert.equal((await pairingRequest.allHeaders()).origin,new URL(p.url()).origin)
+  assert.deepEqual(pairingRequest.postDataJSON(),{to:'assistant'})
+  assert.doesNotMatch(await issue.innerText(),/npm run|\.command/)
+  assert(await send.isDisabled())
+  assert.equal(await field.inputValue(),text)
   await fit('unpaired',320)
-  await issue.locator('summary').click()
   await field.fill('用百度搜 bilibili')
   assert.equal(await intent.count(),0,'no promise or partial handoff while unpaired')
   assert(await send.isDisabled())
