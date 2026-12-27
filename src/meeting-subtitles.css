@@ -1,0 +1,8 @@
+.ms-preview{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere;font-size:14px}
+.ms-total{display:flex;gap:8px;align-items:center;flex-wrap:wrap;color:var(--accent)}
+.ms-total span,.ms-preview small{color:var(--text);font-size:13px;line-height:1.6}
+.ms-preview .meet-warning{margin:0;font-size:13px;line-height:1.65}
+.ms-preview label{display:grid;gap:7px;font-weight:550}
+.ms-preview textarea{min-width:0;width:100%;resize:vertical;max-height:36dvh;padding:10px 12px;background:var(--surface-soft);color:var(--ink);border:1px solid var(--rule);border-radius:9px;font:inherit;font-weight:400;line-height:1.7}
+.ms-preview .actions-row{justify-content:flex-end;flex-wrap:wrap}
+@media(max-width:560px){.ms-preview textarea{font-size:16px}.ms-preview .btn{min-height:42px}}

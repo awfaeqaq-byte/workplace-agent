@@ -6,6 +6,8 @@ import {fragments,identify,localDate,matchMeetingDuties,meetingAnchor,meetingDra
 import {dayAt,type RoomNote} from '../shared/meeting-room.ts'
 import {Confirm,Overlay} from './ui.tsx'
 import {MeetingRoom} from './MeetingRoom.tsx'
+import {parseSubtitles} from '../shared/meeting-subtitles.ts'
+import MeetingSubtitlePreview,{previewData,type SubtitleDraft} from './MeetingSubtitlePreview.tsx'
 import {preparePrivateDuty} from './meeting-followup.ts'
 import {meetingEntry} from './meeting-intent.ts'
 import {useOpeningDraft} from './use-opening-draft.ts'
@@ -153,6 +155,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
   const [pause,setPause]=useState<LiveJob>()
   const [showAll,setShowAll]=useState(false)
   const [importing,setImporting]=useState(false)
+  const [subtitles,preview]=useState<SubtitleDraft>()
   useMeetingActivity(active?'dictation':importing?'import':undefined,error)
   const leave=useMeetingExit(stop)
   const speech=useRef<Speech|undefined>(undefined)
@@ -262,15 +265,35 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
     }
   },[])
   async function importText(file:File){
+    if(importing||active||subtitles||workspaceOwner()!==owner)return
     setImporting(true);setError('')
-    const id=session.id
+    const {id,day,text:original}=stored.current
     try{
-      if(file.size>120004)throw Error()
+      // Container overhead (timecodes, cue IDs, styling) does not count
+      // towards the 30,000-character editable transcript.
+      if(file.size>512*1024){setError('原文件超过 512 KB，未导入。请先按时间段拆分文件。');return}
       const data=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()).replace(/\r\n?/g,'\n')
       if(!data.trim()||data.includes('\0'))throw Error()
-      if(stored.current.id===id&&memory.value===stored.current&&picker.current)append(data)
-    }catch{setError('请导入 UTF-8 编码的非空文本或字幕，最多 30,000 字符。')}
+      if(workspaceOwner()!==owner||memory.value!==stored.current||!picker.current)return
+      if(stored.current.id!==id||stored.current.text!==original||stored.current.day!==day){
+        setError('会议原文或日期已改变，请重新选择文件。');return
+      }
+      const review=parseSubtitles(data,file.name.split('.').at(-1))
+      if(review)preview({id,day,original,review})
+      else append(data)
+    }catch{setError('请导入 UTF-8 编码的非空文本或字幕。未写入原文。')}
     finally{setImporting(false)}
+  }
+  function appendSubtitles(){
+    if(!subtitles||!picker.current||workspaceOwner()!==owner||memory.value!==stored.current)return
+    const {id,day,original}=subtitles
+    if(stored.current.id!==id||stored.current.text!==original||stored.current.day!==day){
+      preview(undefined);setError('会议原文或日期已改变，请重新选择文件。');return
+    }
+    const {text,issue}=previewData(subtitles)
+    if(issue||!text||!append(text))return
+    preview(undefined)
+    requestAnimationFrame(()=>locate(original.split('\n').length+(original&&!original.endsWith('\n')?1:0)))
   }
   function listen(){
     const Engine=speechEngine()
@@ -306,6 +329,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
       setActive(true)
     }catch{stop();setError('无法启动麦克风听写，请使用会议文本或字幕。')}
   }
+  const pasted=useMemo(()=>parseSubtitles(session.text),[session.text])
   const items=useMemo(()=>{
     const lines=session.text.split('\n')
     const unconfirmed=new Set(session.unconfirmed)
@@ -454,7 +478,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
           }}/>
           <button className="text-button" disabled={importing||active} onClick={()=>picker.current?.click()}><FileUp size={15}/>追加文本或字幕</button>
         </div>
-        <label className="meet-line meet-date">会议日期<input type="date" value={session.day} disabled={active} onChange={e=>save({day:e.target.value,drafts:{},selected:[]})}/></label>
+        <label className="meet-line meet-date">会议日期<input type="date" value={session.day} disabled={active||importing} onChange={e=>save({day:e.target.value,drafts:{},selected:[]})}/></label>
         <textarea ref={transcript} className="meet-transcript" aria-label="会议原文" spellCheck={false} autoComplete="off"
           placeholder={'粘贴转写或按「姓名：原话」逐行输入。\n\n请保留承诺、截止时间和后续更正。'}
           value={session.text} disabled={importing}
@@ -471,6 +495,9 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
             }else{setError('');save({text:e.target.value})}
           }}/>
         {partial&&<p className="meet-interim">听写中　{partial}</p>}
+        {pasted&&(pasted.invalid.length?
+          <p className="meet-warning" role="alert">粘贴的字幕在第 {pasted.invalid[0]} 行附近有异常，已停止提取事项。请检查时间轴、空行和发言标签，或改用「追加文本或字幕」核对文件。</p>:
+          <small>识别到 {pasted.cues} 段字幕。多行原话的引用指向第一行。用「追加文本或字幕」可先核对重复与重叠发言。</small>)}
         {privateText&&<p className="meet-warning" role="status">原文可能包含会议链接或访问资料。请先核对并移除敏感内容，再联网整理、保存或导出。</p>}
         <div className="meet-line">
           {active?<button className="btn meet-stop" onClick={stop}><Square size={14}/>停止听写</button>:
@@ -581,6 +608,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory}:Props&{owner:object;memory
       onConfirm={()=>{setPause(undefined);void load(pause)}}/>}
     {reset&&<Confirm title="清空会后核对区？" copy="仅清空原文、勾选和草稿记录。正在接收的字幕和已创建的职责继续运行，需分别结束或暂停。" ok="清空并开始" close={()=>setReset(false)}
       onConfirm={()=>{stop();setJobs(undefined);save(empty(key));setReset(false);setError('');setShowAll(false);choosePerson('');filter('all');void load()}}/>}
+    {subtitles&&<MeetingSubtitlePreview draft={subtitles} close={()=>preview(undefined)} apply={appendSubtitles}/>}
     {voice&&<Overlay title="使用浏览器听写" close={()=>setVoice(false)}>
       <div className="meet-edit">
         <p>将使用本机麦克风进行中文听写。浏览器可能把音频发送给其语音识别服务商处理，无法保证离线。请先取得所有参会者的同意，并确认符合单位的资料规定。</p>

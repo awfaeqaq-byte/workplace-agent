@@ -1,6 +1,7 @@
 // Local, deterministic candidate extraction. As with nanoMuse's evidence
 // review, keep source fragments intact and only offer a bounded action.
 // A suggestion is not a standing instruction. Scheduling belongs to Live.
+import {parseSubtitles,subtitleLabel} from './meeting-subtitles.ts'
 export type MeetingQuote={line:number;speaker:string;text:string;time:string;id?:string}
 export type MeetingItem={
   id:string; owner:string; action:string; deadline:string; due:string; condition:string
@@ -65,6 +66,18 @@ export function deadlineOf(text:string,day:string,priorDay=''){
 // SRT, WebVTT (including voice tags), and plain speaker-labelled text.
 // Preserve line numbers for review. A cue without a speaker remains unassigned.
 export function* fragments(raw:string){
+  const subtitles=parseSubtitles(raw)
+  if(subtitles){
+    // Reject partial evidence on broken timelines. Comments and cue IDs
+    // must never reach the room's automatic reminder grammar.
+    if(subtitles.invalid.length)return
+    let sourceLine=0,index=0
+    for(const {speaker,time,text,line} of subtitles.lines){
+      if(line!==sourceLine){sourceLine=line;index=0}
+      for(const sentence of sentences(text,speaker))yield {...sentence,time,line,id:line+'-'+index++}
+    }
+    return
+  }
   let time='',voice=''
   const lines=raw.replace(/^\uFEFF/,'').split(/\r?\n/)
   for(const [i,line] of lines.entries()){
@@ -74,27 +87,34 @@ export function* fragments(raw:string){
     const cue=text.match(/^((?:\d+:)?\d\d:\d\d)(?:[.,]\d+)?\s*-->/)
     if(cue){time=cue[1];voice='';continue}
     const stamp=text.match(/^\[?(\d{1,2}:\d\d(?::\d\d)?)\]?\s+/)
-    if(stamp){time=stamp[1];text=text.slice(stamp[0].length)}
+    if(stamp){time=stamp[1];voice='';text=text.slice(stamp[0].length)}
     const voiceTag=text.match(/^<v(?:\.[^\s>]+)?\s+([^>]{1,24})>/)
     if(voiceTag){voice=voiceTag[1];text=text.slice(voiceTag[0].length).replace(/<\/v>$/,'')}
+    const stamped=stamp?.[0].startsWith('[')
+    const timed=stamped&&subtitleLabel(text)
     const label=text.match(/^([\p{L}\d ._·-]{1,20})\s*[:：]\s*(?!\d\d(?:\s|$))/u)
     const quoted=text.match(/^([\p{L}\d·]{1,12})\s+(?=[“「"])/u)
     let speaker=voice
-    if(label&&!/^(责任人|负责人|待办|任务|行动项|注意|结论|更正|决定|截止时间)$/.test(label[1])&&(!/\d$/.test(label[1])||/^(?:发言人|说话人|Speaker)\s*\d+$/i.test(label[1]))){
+    if(timed){speaker=timed.name;text=timed.body}
+    else if(!stamped&&label&&!/^(责任人|负责人|待办|任务|行动项|注意|结论|更正|决定|截止时间)$/.test(label[1])&&(!/\d$/.test(label[1])||/^(?:发言人|说话人|Speaker)\s*\d+$/i.test(label[1]))){
       speaker=label[1].trim()
       text=text.slice(label[0].length)
     }else if(quoted){speaker=quoted[1];text=text.slice(quoted[0].length)}
     if(!text){voice=speaker;continue}
-    for(const [index,part] of (text.match(/[^。！？；!?;]+[。！？；!?;]?/g)??[]).entries()){
-      let sentence=part.trim()
-      const next=index>0&&sentence.match(/^([\p{L}·]{2,8})[：:](?!\d)/u)
-      if(next&&!/^(更正|注意|任务|待办|责任人|负责人|行动项)$/.test(next[1])){
-        speaker=next[1]
-        sentence=sentence.slice(next[0].length).trim()
-      }
-      if(sentence&&!/^[”」"]$/.test(sentence))yield {line:i+1,speaker,text:sentence,time,id:(i+1)+'-'+index}
-    }
+    let index=0
+    for(const sentence of sentences(text,speaker))yield {...sentence,line:i+1,time,id:(i+1)+'-'+index++}
     if(stamp)time=''
+  }
+}
+function* sentences(text:string,speaker:string){
+  for(const [index,part] of (text.match(/[^。！？；!?;]+[。！？；!?;]?/g)??[]).entries()){
+    let sentence=part.trim()
+    const next=index>0&&sentence.match(/^([\p{L}·]{2,8})[：:](?!\d)/u)
+    if(next&&!speaker.startsWith('发言人待核（')&&!/^(更正|注意|任务|待办|责任人|负责人|行动项)$/.test(next[1])){
+      speaker=next[1]
+      sentence=sentence.slice(next[0].length).trim()
+    }
+    if(sentence&&!/^[”」"]$/.test(sentence))yield {speaker,text:sentence}
   }
 }
 const work=/(?:提交|送审|整理|跟进|对接|答复|回复|回客户|核对|核查|查证|复核|盘点|比对|查阅|排查|确认|更新|检查|联系|准备|完成|交付|发给|给出|提供|报价|发出|处理|起草|审核|汇总|安排|给.{1,18}意见)/
@@ -131,6 +151,7 @@ function conditionOf(text:string){
   return [start,hold].filter(Boolean).join('，')
 }
 function names(speaker:string,body:string){
+  if(speaker.startsWith('发言人待核（'))return ''
   const named=body.match(/(?:^|[，,])\s*(?:由|请|让|交给|负责人[：:]|责任人[：:])\s*([\p{L}·]{2,10}?)(?=负责|跟进|来|在|今天|明天|下?周|于|提交|完成|整理|核对|处理|[，,])/u)
     ??body.match(/^(?!我|今天|明天|后天|本周|下周)([\p{L}·]{2,8}?)(?=负责|承诺|答应)/u)
   if(named)return named[1]
