@@ -245,6 +245,7 @@ function economics(group:string,rows:Reading[],report:LiveRun,equipment:boolean,
     return result
   }
   result.mode='estimate'
+  result.costBasis={at:report.at,keepMonthly:loss+care,replacementMonthly:newLoss+newCare,replacementNet:net}
   if(net>0&&savings>0)result.paybackMonths=round(net/savings)
   result.annualDifference=round(12*savings-net)
   result.breakEvenPrice=round(12*savings+resale-setup-switchLoss)

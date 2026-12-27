@@ -24,6 +24,9 @@ export type Economics={
   annualDifference?:number; breakEvenPrice?:number
   rejectedQuotes?:string[]; quoteIssue?:string
   quoteChecks?:QuoteCheck[]
+  // Owner-only aggregate costs, before rounding monthly amounts converted
+  // from yearly charges. Older snapshots lack this optional basis.
+  costBasis?:{at:string;keepMonthly:number;replacementMonthly:number;replacementNet:number}
 }
 
 // Local-only equipment review. Department handoffs have an explicit allowlist.

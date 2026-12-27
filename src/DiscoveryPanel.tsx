@@ -1,6 +1,7 @@
 import {ChevronDown, ScanLine} from 'lucide-react'
 import type {Discovery,QuoteCheck,Economics} from '../shared/discovery.ts'
 import {EquipmentReview} from './EquipmentReview.tsx'
+import {EquipmentRepair} from './EquipmentRepair.tsx'
 import {CrmPanel} from './ResearchCrm.tsx'
 import {DiscoveryScenario} from './DiscoveryScenario.tsx'
 import {asEstimate} from './discovery-scenario.ts'
@@ -48,6 +49,7 @@ function EquipmentEstimate({econ,reportKey,summary='',compact=false}:{econ:Econo
     {source&&(compact?<details><summary>调整假设，比较换新成本 <ChevronDown size={14}/></summary>
       <DiscoveryScenario key={JSON.stringify([reportKey,econ.group,source])} source={source}/>
     </details>:<DiscoveryScenario key={JSON.stringify([reportKey,econ.group,source])} source={source}/>)}
+    <EquipmentRepair key={JSON.stringify([reportKey,econ.group,econ.costBasis,econ.currency])} econ={econ}/>
   </>
 }
 
