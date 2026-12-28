@@ -9,9 +9,9 @@ import {containsPrivateGoal} from './workbench-intent.ts'
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import './peer-conversation.css'
 
-type Props={name:string;self?:string;closeLabel?:string;sessionRev:number;onClose:()=>void;onUpdate:()=>void}
+type Props={name:string;self?:string;peerBinding?:string;closeLabel?:string;sessionRev:number;onClose:()=>void;onUpdate:()=>void}
 type Command={op:'ask';as:string;to:string;id:string;question:string}|{op:'reply';as:string;id:string;answer:string}
-type Box={enabled:boolean;origin:string;name?:string;offline?:boolean;revoked?:boolean;peers:string[];tickets:Ticket[];work?:PeerWork[]}
+type Box={enabled:boolean;origin:string;name?:string;peerBinding?:string;offline?:boolean;revoked?:boolean;peers:string[];tickets:Ticket[];work?:PeerWork[]}
 type Thread={self:string;origin:string;items:Ticket[];automatic:Set<string>}
 type Note={text:string;task:boolean;attempt?:string}
 type Drafts={reply?:string;notes:Record<string,Note>}
@@ -43,22 +43,24 @@ const uncertain='还未收到发送回执。请刷新对话核对，重试会沿
 class Unavailable extends Error{}
 
 export function PeerConversation(props:Props){
-  return <Conversation key={props.sessionRev+'/'+props.self+'/'+props.name} {...props}/>
+  return <Conversation key={props.sessionRev+'/'+props.self+'/'+props.name+'/'+props.peerBinding} {...props}/>
 }
 
-function Conversation({name,self:expected,closeLabel='返回我的管家',sessionRev,onClose,onUpdate}:Props){
+function Conversation({name,self:expected,peerBinding,closeLabel='返回我的管家',sessionRev,onClose,onUpdate}:Props){
   const [owner]=useState(workspaceOwner)
   const [thread,show]=useState<Thread>()
   const [blocked,block]=useState('')
   const [error,warn]=useState('')
   const [busy,wait]=useState(false)
   const [drafts,edit]=useState<Drafts>({notes:{}})
+  const latest=useRef(drafts)
   const [review,preview]=useState<Command>()
   const [notice,tell]=useState('')
   const input=useRef<HTMLTextAreaElement>(null)
   const list=useRef<HTMLDivElement>(null)
   const pinned=useRef(true)
   const scope=useRef('')
+  const binding=useRef(peerBinding)
   const signature=useRef<string|undefined>(undefined)
   const active=useRef<AbortController|null>(null)
   const sending=useRef(false)
@@ -67,11 +69,28 @@ function Conversation({name,self:expected,closeLabel='返回我的管家',sessio
 
   function save(next:Drafts){
     if(!scope.current||workspaceOwner()!==owner)return
+    latest.current=next
     edit(next)
     const notes=Object.fromEntries(Object.entries(next.notes).filter(([,n])=>n.text.trim()&&!containsPrivateGoal(n.text)))
     const entries=draftsFor(owner)
     if(Object.keys(notes).length)entries.set(scope.current,{at:Date.now(),drafts:{reply:next.reply,notes}})
     else entries.delete(scope.current)
+  }
+  function reconcileDrafts(fresh:Thread){
+    // An offline mailbox proves nothing. Once it is verified, remove drafts
+    // tied to closed or withdrawn tickets without clearing unrelated questions.
+    const open=new Set(fresh.items.filter(t=>t.to===fresh.self&&t.status==='pending').map(t=>t.id))
+    const current=latest.current
+    const keep=(id:string)=>id==='new'||open.has(id)
+    const removed=current.reply&&!open.has(current.reply)
+    if(!removed&&Object.keys(current.notes).every(keep))return
+    const notes=Object.fromEntries(Object.entries(current.notes).filter(([id])=>keep(id)))
+    save({reply:removed?undefined:current.reply,notes})
+    if(removed){
+      preview(undefined)
+      warn('')
+      tell('原来信已撤回、到期或已有答复，已移除对应的答复草稿。')
+    }
   }
   function focus(){requestAnimationFrame(()=>input.current?.focus({preventScroll:true}))}
   function select(reply?:string){
@@ -95,13 +114,14 @@ function Conversation({name,self:expected,closeLabel='返回我的管家',sessio
   async function request(signal:AbortSignal,cmd?:Command):Promise<Thread>{
     if(owner!==workspaceOwner())throw new Unavailable(changed)
     const res=await workspaceFetch('/v1/chat/peers',{method:cmd?'POST':'GET',cache:'no-store',
-      headers:{'x-session-revision':String(sessionRev),...(cmd?{'content-type':'application/json'}:{})},
+      headers:{'x-session-revision':String(sessionRev),...(cmd?{'content-type':'application/json'}:{}),
+        ...(binding.current?{'x-peer-binding':binding.current}:{})},
       body:cmd?JSON.stringify(cmd):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])})
     const data=await res.json()
     signal.throwIfAborted()
     if(owner!==workspaceOwner())throw new Unavailable(changed)
     if(!res.ok){
-      if([401,403].includes(res.status)||!cmd&&[404,409].includes(res.status))throw new Unavailable(data.message||changed)
+      if([401,403,409].includes(res.status)||!cmd&&res.status===404)throw new Unavailable(data.message||changed)
       if(cmd&&res.status<500)throw Error(data.message||'发送未完成，请重新核对。')
       throw new Unavailable(cmd?uncertain:offline)
     }
@@ -109,19 +129,20 @@ function Conversation({name,self:expected,closeLabel='返回我的管家',sessio
     if(box.revoked)throw new Unavailable('本机的小组身份已失效，请重新加入小组。')
     if(box.offline)throw new Unavailable(cmd?uncertain:offline)
     if(!box.enabled||!box.name)throw new Unavailable('请先在小组管家中加入小组。')
-    if(expected&&box.name!==expected)throw new Unavailable(changed)
+    if(expected&&box.name!==expected||binding.current&&binding.current!==box.peerBinding)throw new Unavailable(changed)
     if(name===box.name||!box.peers.includes(name))throw new Unavailable('当前小组已找不到这位管家。')
     const self=box.name
-    const key=JSON.stringify([sessionRev,box.origin,self,name])
+    const key=JSON.stringify([sessionRev,box.origin,self,name,box.peerBinding])
     if(scope.current&&key!==scope.current)throw new Unavailable(changed)
     if(!scope.current){
       scope.current=key
+      binding.current=box.peerBinding
       const saved=draftsFor(owner).get(key)
-      if(saved)edit(saved.drafts)
+      if(saved){latest.current=saved.drafts;edit(saved.drafts)}
     }
     const items=box.tickets.filter(t=>t.expires>Date.now()&&
       (t.from===name&&t.to===self||t.from===self&&t.to===name)).sort((a,b)=>a.created-b.created)
-    const automatic=new Set(box.work?.filter(w=>w.mode==='receipt'&&['queued','running','sending'].includes(w.status)).map(w=>w.id))
+    const automatic=new Set(box.work?.filter(w=>w.mode==='receipt'&&['queued','running','confirming','sending'].includes(w.status)).map(w=>w.id))
     return {self,origin:box.origin,items,automatic}
   }
 
@@ -134,6 +155,7 @@ function Conversation({name,self:expected,closeLabel='返回我的管家',sessio
       // Re-read both members before a confirmed send. No body goes to an
       // unverified address. Lost responses can be reconciled without replay.
       let fresh=await request(ctl.signal)
+      reconcileDrafts(fresh)
       if(cmd&&!receipt(fresh,cmd,name)){
         if(cmd.as!==fresh.self||cmd.op==='ask'&&cmd.to!==name)throw new Unavailable(changed)
         if(cmd.op==='reply'&&!fresh.items.some(t=>t.id===cmd.id&&t.question===reply?.question&&canReply(fresh,t))){
@@ -148,7 +170,7 @@ function Conversation({name,self:expected,closeLabel='返回我的管家',sessio
       if(signature.current!==undefined&&signature.current!==next)updating.current()
       signature.current=next
       if(cmd){
-        const notes={...drafts.notes}
+        const notes={...latest.current.notes}
         delete notes[slot]
         save({notes})
         warn('');preview(undefined);tell('消息已送达中继。')

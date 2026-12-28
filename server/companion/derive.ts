@@ -122,7 +122,17 @@ export function collect(book:Notebook,hint:Suggestion|undefined,now:number){
   if(!Number.isFinite(at)||at<now-14*day||at>now+60_000)return
   const fingerprint=identity(kind,text)
   if(book.ignored.some(i=>i.key===fingerprint&&Date.parse(i.until)>now))return
-  const same=book.entries.find(e=>e.fingerprint===fingerprint||identity(e.kind,e.text)===fingerprint)
+  // A decision points to one specific accepted case. Its owner may have
+  // edited the summary, scheduled it or approved it alongside other cases.
+  // Never rotate such evidence out or extend an existing approval.
+  if(kind==='decision'){
+    const found=book.entries.find(e=>e.kind==='decision'&&e.citations.some(c=>c.ref===citation.ref))
+    if(found)return found
+  }
+  const same=kind==='decision'?
+    book.entries.find(e=>e.kind==='decision'&&e.status==='pending'&&!e.remindAt&&e.text===text&&
+      e.citations.length<3&&e.citations.every(c=>c.quote===text)):
+    book.entries.find(e=>e.fingerprint===fingerprint||identity(e.kind,e.text)===fingerprint)
   if(same){
     if(same.status==='saved'||same.citations.some(c=>c.ref===citation.ref))return same
     // Keep the latest three excerpts in chronological order even after backfills.
@@ -141,13 +151,16 @@ export function collect(book:Notebook,hint:Suggestion|undefined,now:number){
 // Expiry applies on every synchronous read too. It must not depend on the
 // scheduler waking on time. If a live source disappeared, drop its excerpts.
 export function tidy(book:Notebook,now:number,visible:Set<string>){
+  const changed=new Set<string>()
   book.ignored=book.ignored.filter(i=>Date.parse(i.until)>now)
   for(const card of book.entries.slice()){
     if(Date.parse(card.expiresAt)<=now){forget(book,card,now);continue}
     if(card.kind!=='decision')continue
+    if(card.citations.some(c=>!visible.has(c.ref)))changed.add(card.id)
     card.citations=card.citations.filter(c=>visible.has(c.ref))
     if(!card.citations.length)book.entries=book.entries.filter(e=>e.id!==card.id)
   }
+  return changed
 }
 
 // The model receives only selected, approved summaries. Evidence stays in
@@ -156,7 +169,15 @@ export function relevant(book:Notebook,text:string){
   if(!book.settings.recall||sensitive(text)||/不要(?:使用|读取|参考|回忆)|不[要用]记忆|忽略记忆|忘掉/.test(text))return []
   const all=/我的(?:记忆|偏好|习惯|兴趣|待办|任务|关注)|我(?:曾经|之前|最近|上次|平时|一般|喜欢|在关注|关心|还有什么)|你(?:还)?记得|记住了什么/.test(text)
   const query=normal(text)
-  return book.entries.filter(e=>e.status==='saved').map(e=>{
+  // Separate confirmations do not give the same background fact extra weight.
+  const decisions=new Set<string>()
+  return book.entries.filter(e=>{
+    if(e.status!=='saved')return false
+    if(e.kind!=='decision')return true
+    if(decisions.has(e.text))return false
+    decisions.add(e.text)
+    return true
+  }).map(e=>{
     const content=normal(e.text)
     const overlap=new Set<string>()
     for(let i=0;i<content.length-1;i++){

@@ -1,3 +1,4 @@
+import {emptyNotices} from './fixtures/empty-notices.mjs'
 // node test/workspace-ui.mjs -- no server, model, WSL or external HTTP required.
 // Build in memory. Use a real DeskBrowser for JPEGs, typing and navigation.
 // The two temporary browser contexts only receive locally fulfilled responses.
@@ -48,6 +49,13 @@ try{
   const docs=new Map([['样本.txt','<b>原始文本</b>']])
   const chat={id:'thread',rev:1,turns:[],engine:{provider:'codex',state:'ready',model:'Codex · GPT-6.1 Sol',detail:'离线测试'}}
   let owner,client,frames=0,expired=false,finishJob,pendingFrame
+  let delayedFrame
+  function holdNextFrame(){
+    delayedFrame={captured:Promise.withResolvers(),send:Promise.withResolvers()}
+    const {captured}=delayedFrame
+    setTimeout(()=>captured.reject(Error('没有按时收到下一张浏览器画面')),6000).unref()
+    return delayedFrame
+  }
   const testPage='<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script src="/app.js"></script></body></html>'
   await host.addInitScript(()=>{window.EventSource=class extends EventTarget{close(){}}})
   await host.route('**/*',async route=>{
@@ -61,6 +69,7 @@ try{
     if(path==='/nexus.svg')return route.fulfill({contentType:'image/svg+xml',body:readFileSync('public/nexus.svg')})
     if(path==='/v1/session')return json({actor:'director',rev:41,workers:2})
     if(r.headers()['x-session-revision']!=='41')errors.push('session revision missing')
+    if(path==='/v1/chat/notices')return json(emptyNotices(r))
     if(r.method()==='GET'&&path==='/v1/live/badges')return json([])
     if(r.method()==='GET'&&['/v1/studio/count','/v1/companion/badge','/v1/live/handoffs/count'].includes(path))return json({count:0})
     if(path==='/v1/chat')return json(chat)
@@ -110,12 +119,22 @@ try{
         frames++
         // As in Workspace.frame, share an in-flight capture. A page transition
         // can interrupt Chrome's screenshot. The UI must retry the next frame.
-        pendingFrame??=driver.frame().finally(()=>{pendingFrame=undefined})
+        pendingFrame??=driver.frame(!!owner).finally(()=>{pendingFrame=undefined})
         const jpg=await pendingFrame.catch(()=>null)
         if(!jpg)return json({message:'画面暂时不可用。'},422)
-        return route.fulfill({contentType:'image/jpeg',body:jpg})
+        const code=driver.viewedFrames.code(jpg)
+        if(delayedFrame){
+          const held=delayedFrame
+          delayedFrame=undefined
+          held.captured.resolve(code)
+          await held.send.promise
+        }
+        return route.fulfill({contentType:'image/jpeg',headers:code?{'X-Nexus-Frame':code}:{},body:jpg})
       }
-      case 'input':await driver.input(body.input);break
+      case 'input':
+        if(body.frame&&!await driver.acceptsFrame(body.frame,body.input))return json({message:'画面已变化，请核对后再操作。'},409)
+        await driver.input(body.input)
+        break
       case 'command':
         if(body.command==='blocked')return json({message:'命令超出可用范围。'},422)
         state.terminal+='$ '+body.command+'\n/work\n'
@@ -124,6 +143,7 @@ try{
       case 'file':return route.fulfill({contentType:'application/octet-stream',body:docs.get(url.searchParams.get('name'))})
       case 'upload':docs.set(body.name,Buffer.from(body.base64,'base64').toString());break
       case 'control':
+        driver.viewedFrames.clear()
         state.epoch++
         if(body.op==='take'){owner=client;state.state='paused'}
         if(body.op==='release'){owner=undefined;state.state='idle'}
@@ -207,11 +227,67 @@ try{
   await btn('查看电脑').tap()
   await interactive()
   const local=await frame.boundingBox(),search=target.getByRole('searchbox'),box=await search.boundingBox()
-  await frame.tap({position:{x:(box.x+30)*local.width/1120,y:(box.y+box.height/2)*local.height/720}})
+  const position={x:(box.x+30)*local.width/1120,y:(box.y+box.height/2)*local.height/720}
+  // Deliver a valid JPEG after the remote page has already reloaded at
+  // the same URL. Hold the next one until the old gesture is checked.
+  const oldFrame=holdNextFrame()
+  const oldCode=await oldFrame.captured.promise
+  assert.ok(oldCode)
+  await target.reload()
+  await target.evaluate(()=>{document.addEventListener('click',()=>{document.body.dataset.clicked='yes'})})
+  const fresh=holdNextFrame()
+  oldFrame.send.resolve()
+  const freshCode=await fresh.captured.promise
+  assert.ok(freshCode&&freshCode!==oldCode)
+  try{
+    const posted=p.waitForRequest(r=>r.url().endsWith('/v1/workspace/input')&&r.postDataJSON().input.type==='click')
+    await frame.tap({position})
+    assert.equal((await posted).postDataJSON().frame,oldCode)
+    await p.getByText(/画面已变化，请核对后再操作/).waitFor()
+    assert.equal(await target.evaluate(()=>document.body.dataset.clicked),undefined)
+    await btn('关闭工作区提示').tap()
+  }finally{fresh.send.resolve()}
+  const displaying=holdNextFrame()
+  await displaying.captured.promise
+  // The next reload happens between mouse-down and mouse-up. Even if the
+  // replacement JPEG is already visible, keep the gesture and text draft
+  // with the original document. Nothing should reach the new search box.
+  const typing=p.getByLabel('网页输入文字')
+  await typing.fill('上一页的输入')
+  const area=await frame.boundingBox()
+  await p.mouse.move(area.x+position.x,area.y+position.y)
+  await p.mouse.down()
+  await target.reload()
+  await target.evaluate(()=>document.addEventListener('click',()=>{document.body.dataset.clicked='yes'}))
+  const replacement=holdNextFrame()
+  displaying.send.resolve()
+  const replacementCode=await replacement.captured.promise
+  assert.ok(replacementCode&&replacementCode!==freshCode)
+  const latest=holdNextFrame()
+  replacement.send.resolve()
+  await latest.captured.promise
+  try{
+    for(const kind of ['click','text']){
+      const posted=p.waitForRequest(r=>r.url().endsWith('/v1/workspace/input')&&r.postDataJSON().input.type===kind)
+      if(kind==='click')await p.mouse.up()
+      else await btn('输入').tap()
+      assert.equal((await posted).postDataJSON().frame,freshCode)
+      await p.getByText(/画面已变化，请核对后再操作/).waitFor()
+      await btn('关闭工作区提示').tap()
+    }
+    assert.equal(await target.evaluate(()=>document.body.dataset.clicked),undefined)
+    assert.equal(await typing.inputValue(),'上一页的输入')
+    assert.equal(await search.inputValue(),'')
+  }finally{latest.send.resolve()}
+  await frame.tap({position})
   await p.getByLabel('网页输入文字').fill('查询测试')
   await btn('输入').tap()
   await p.waitForFunction(()=>!document.querySelector('[aria-label="网页输入文字"]').value)
   assert.equal(await search.inputValue(),'查询测试')
+  for(const kind of ['click','text']){
+    const action=requests.findLast(([key,body])=>key==='input'&&body.input.type===kind)?.[1]
+    assert.ok(action?.frame,kind+' must be sent with the viewed frame')
+  }
   await btn('回车').tap()
   await target.waitForURL(url=>url.origin+url.pathname===searchUrl)
   assert.deepEqual(queries,['查询测试'])

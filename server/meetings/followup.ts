@@ -1,9 +1,49 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {z} from 'zod'
 import type {LiveCommand,LiveJob,LiveRun,Mission} from '../../shared/live.ts'
+import {identify} from '../../shared/meeting-desk.ts'
 import {meetingClaim,privateMeetingScope,reminderRoles} from '../../shared/meeting-minutes.ts'
 import {sensitive} from '../chat/content.ts'
-import {fail,type Context} from '../store.ts'
+import {fail,type Client,type Context} from '../store.ts'
+
+// Recognition may add a full stop. Preserve names, questions and the rest
+// of the source verbatim when deciding whether a promise already exists.
+export const promiseText=(quote:string)=>quote.replace(/。$/,'')
+
+// Automatic reminders keep the first and most recent quote. A manual
+// review may also include the intervening revisions. A paused duty can
+// only be replaced when its evidence is followed by a new correction.
+function laterEvidence(previous:string,next:string,notes:string){
+  const prior=previous.split('\n').map(promiseText),current=next.split('\n')
+  if(current.length<=prior.length||promiseText(current.at(-1)!)===prior.at(-1))return false
+  let matched=0
+  for(const quote of current.slice(0,-1)){
+    if(promiseText(quote)===prior[matched])matched++
+  }
+  if(matched!==prior.length)return false
+  const day=notes.split('\n',2)[1].slice(-10)
+  const [item]=identify(current.map(q=>q.replace('　','：')).join('\n'),day)
+  return item?.kind==='revised'&&item.quotes.length===current.length
+}
+
+// Both caption intake and manually confirmed drafts insert under the same
+// room lock, with the current live role's RLS. Read in a separate statement
+// after acquiring the lock so a concurrent commit is visible.
+export async function meetingDutyExists(c:Client,s:Context,job:Pick<LiveJob,'id'|'notes'>){
+  const claim=meetingClaim(job.notes,job.id)
+  if(!claim)return false
+  const {room,anchor,evidence}=claim
+  await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([s.tenant,'live-'+s.actor,room])])
+  const {rows}=await c.query<{id:string;notes:string;status:string}>(`
+    SELECT id,body->>'notes' notes,body->>'status' status FROM live_jobs
+    WHERE body->>'status'<>'revoked' AND (body->>'notes' LIKE $1 OR body->>'notes' LIKE $2)
+  `,['会议跟进 '+room+'/%','会议核查 '+room+'/%'])
+  return rows.some(old=>{
+    const found=meetingClaim(old.notes,old.id)
+    return found?.room===room&&promiseText(found.anchor)===promiseText(anchor)&&
+      (old.status!=='paused'||!laterEvidence(found.evidence,evidence,job.notes))
+  })
+}
 
 // A marker copied into a note is not an approval. The first, explicit
 // confirmation stages only digests for a short time. The second click

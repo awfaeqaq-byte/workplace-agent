@@ -35,7 +35,10 @@ test('侧栏只投影在组管家的往来方向、时间与待答数量，不�
     for(const other of [{...session,tenant:'another'},{...session,actor:'lin' as const},{...session,device:'team'}])
       await assert.rejects(client.contacts(other),/原个人工作区/)
     assert.equal(polls,0)
-    assert.deepEqual(await client.contacts(session),{enabled:true,name:'alice',contacts:[
+    const directory=await client.contacts(session)
+    assert(typeof directory.peerBinding==='string')
+    assert.match(directory.peerBinding,/^[a-f0-9]{64}$/)
+    assert.deepEqual(directory,{enabled:true,name:'alice',peerBinding:directory.peerBinding,contacts:[
       {name:'dave',pending:1,last:'sent',lastAt:80},
       {name:'bob',pending:2,last:'received',lastAt:55},
       {name:'carl',pending:0,last:'answered',lastAt:50},

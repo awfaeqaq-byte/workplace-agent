@@ -14,7 +14,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=
   const status=chat.getByRole('article').last().getByRole('status')
   const preview=p.locator('.nx-editor').getByText(/www\.douyin\.com/)
   const actions=[],chatPosts=[],turns=[],unexpected=[]
-  let state,result,initialTicket
+  let state,result,initialTicket,legacy=false
   await p.route(root+'/v1/chat/desktop',async route=>{
     const body=route.request().postDataJSON()
     if(body.op==='frame')return route.fulfill({status:404})
@@ -24,6 +24,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=
       // The simulated tab and new single-use ticket survive background polls.
       if(!state){
         state=await response.json()
+        if(legacy)delete state.operationsSupported
         initialTicket=state.ticket
       }
       return route.fulfill({response,json:state})
@@ -66,7 +67,12 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=
     assert.equal(await input.inputValue(),'')
     assert.equal(chatPosts.length,chatCount)
     assert.equal(actions.length,count+1,'one action per submitted prompt')
-    assert.deepEqual(actions.at(-1),{...request,ticket:ticket??initialTicket,confirmed:true})
+    const {operationId,...issued}=actions.at(-1)
+    if(state.operationsSupported){
+      assert.match(operationId,/^[0-9a-f-]{36}$/)
+      assert.equal(actions.filter(a=>a.operationId===operationId).length,1)
+    }else assert.equal(operationId,undefined)
+    assert.deepEqual(issued,{...request,ticket:ticket??initialTicket,confirmed:true})
     assert.match(actions.at(-1).ticket,/^[0-9a-f-]{36}$/)
     assert.deepEqual(unexpected,[])
     return status.innerText()
@@ -99,6 +105,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=
   assert.doesNotMatch(blocked,/已切到|视频正在播放/)
 
   await p.reload()
+  legacy=true // This fresh connection simulates a host predating operation IDs.
   state=undefined
   await input.waitFor()
   assert.equal(await desktop.isVisible(),false)

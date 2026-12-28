@@ -49,6 +49,8 @@ export type LiveTool = {
 export type LiveRun = {
   sourceEpoch?:string
   workVersion?:string
+  // Opaque version of the observed file. Never a path or a reusable grant.
+  feedVersion?:string
   // Persist the outcome before a later acknowledgement clears attention.
   receipt?:'initial'|'notice'|'quiet'
   bid?:BidReport
@@ -64,7 +66,17 @@ export type LiveRun = {
   evidence:LiveEvidence[]; metrics:LiveMetric[]; warnings:string[]; trace:string[];
   tool?:LiveTool; model?:string; reused:boolean
 }
+// reviewedAt acknowledges an alarm. A successful retry needs a separate
+// evidence timestamp, including when the source digest has not changed.
+export type ReviewRecovery={
+  reviewAt:string
+  state:'scheduled'|'regular'|'exhausted'|'recovered'
+  attempts:number
+  retryAt?:string
+  recoveredAt?:string
+}
 export type LiveJob = LiveInput & {
+  reviewRecovery?:ReviewRecovery
   bindingLost?:true
   bindingLostAt?:string
   // Opaque comparison boundary. This is never the storage key of a file.

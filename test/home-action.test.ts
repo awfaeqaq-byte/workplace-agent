@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {homeAction,workFromLink} from '../src/home-action.ts'
+import {homeAction,runtimeView,runtimeQuery,workFromLink} from '../src/home-action.ts'
 import {peerIntent} from '../src/peer-intent.ts'
 
 test('主页 · 识别本轮提问，保留原文供核对',()=>{
@@ -29,10 +29,39 @@ test('主页 · 委托保留单独的收件人预览，浏览、普通问答和�
   }
 })
 
+test('任务进度只匹配独立的查看请求，保留事项、定时要求和普通问题的原有路由',()=>{
+  for(const text of ['任务进度','看看我的任务','你现在在忙什么？','我的任务进度怎么样了','你在做什么','现在有哪些任务在跑','查看进行中的任务','帮我看看后台任务','你刚刚做了什么？',
+    '有哪些任务正在运行？','看看你在忙啥','查看正在运行的任务','帮我查一下我的任务进度','现在有什么后台任务','我的任务完成了吗？'])
+    assert.equal(runtimeQuery(text),true,text)
+  for(const text of ['我的事项','看看我的待办','帮我写一份任务进度报告','怎么做任务进度页面','取消我的任务','不要看任务进度','每天查一下任务进度','帮我问 @销售 你在忙什么','会议纪要：你在忙什么','任务进度 https://example.org','我的任务是打开网页'])
+    assert.equal(runtimeQuery(text),false,text)
+})
+
 test('主页 · 只把工作台里的任务链接映射为对应的跟进或执行详情',()=>{
   const record='cd9abffd-1704-4c88-9efe-f8ca896be61c'
+  assert.deepEqual(workFromLink('#/meeting-desk?invitation='+record,'邀请'),{kind:'meeting',record,goal:'邀请'})
+  for(const href of ['#/meeting-desk','#/meeting-desk?invitation=bad','#/meeting-desk?invitation='+record+'&accept=1','#/meeting-desk?invitation='+record+'?op=accept'])
+    assert.equal(workFromLink(href,'邀请'),undefined)
   assert.deepEqual(workFromLink('#/studio?run='+record,'停机统计'),{kind:'studio',record,goal:'停机统计'})
   assert.equal(workFromLink('#/live?job='+record,'报价')?.record,record)
-  for(const href of ['#/live?job=missing','#/studio?watch='+record,'#/bridge?run='+record,'https://example.org/#/live?job='+record])
+  assert.deepEqual(workFromLink('#/studio?watch='+record,'换新报价'),{kind:'calculation',record,goal:'换新报价'})
+  assert.deepEqual(workFromLink('#/bridge?action='+record,'回执'),{kind:'receipt',record,goal:'回执'})
+  for(const href of ['#/bridge?action=broken','#/bridge?action='+record+'&action='+record,'#/bridge?action='+record+'&approve=1'])
+    assert.equal(workFromLink(href,'回执'),undefined)
+  assert.deepEqual(workFromLink('#/handoff?peers=1&ticket='+record,'小组'),{kind:'peers',record,goal:'小组'})
+  assert.deepEqual(workFromLink('#/handoff?ticket='+record,'岗位'),{kind:'handoff',record,goal:'岗位'})
+  for(const href of ['#/handoff?ticket=broken','#/handoff?job='+record,'#/live?job=missing','#/studio?watch='+record+'&stop=1','#/studio?watch='+record+'&run='+record,'#/studio?watch=broken','#/studio?watch='+record+'&watch='+record,'#/bridge?run='+record,'https://example.org/#/live?job='+record])
     assert.equal(workFromLink(href,'处理'),undefined)
+})
+
+test('对话里的进度、协作、记忆和未办结事项只接受单独问句',()=>{
+  for(const text of ['我还有哪些事没做完？','我还有什么没处理完','我还有什么没做','我还有什么没处理','还有哪些任务没有完成？','未办结事项'])
+    assert.equal(runtimeView(text),'pending',text)
+  for(const text of ['我的长期记忆','你记住了哪些','你都记住了我哪些事','看看你记住了什么','你还记得我什么？','请帮我查看我的记忆'])
+    assert.equal(runtimeView(text),'recall',text)
+  for(const text of ['谁回复了我？','我的协作','看看小组委托进度','管家协作进度'])
+    assert.equal(runtimeView(text),'cooperation',text)
+  for(const text of ['你在忙什么','任务进度'])assert.equal(runtimeView(text),'tasks')
+  for(const text of ['不要看我的记忆','告诉 @同事 谁回复了我','转发我的记忆','“我的协作”','我还有什么没做完？帮我催他','我的事项','根据我的记忆写周报','帮我查一下会议里的任务进度','我的记忆 https://example.org','删除我的记忆'])
+    assert.equal(runtimeView(text),undefined,text)
 })

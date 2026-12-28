@@ -1,3 +1,4 @@
+import {emptyNotices} from './fixtures/empty-notices.mjs'
 // Render the production app with only in-memory responses. The browser and
 // chat are synthetic, so a draft that dispatches any action fails this test.
 import assert from 'node:assert/strict'
@@ -46,6 +47,7 @@ try{
     if(path==='/v1/session')return json(session)
     if((path==='/v1/live'||path==='/v1/chat')&&(url.search||req.postData()))errors.push('unexpected draft content')
     if(path==='/v1/live'&&req.method()==='GET'){liveReads++;return json({jobs:[]})}
+    if(path==='/v1/chat/notices')return json(emptyNotices(req))
     if(path==='/v1/live/badges')return json([])
     if(['/v1/studio/count','/v1/companion/badge','/v1/live/handoffs/count'].includes(path))return json({count:0})
     if(path==='/v1/chat'&&req.method()==='GET')return holdRead?holdRead(route):json(chat)

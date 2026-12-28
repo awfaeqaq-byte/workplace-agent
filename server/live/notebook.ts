@@ -3,6 +3,8 @@ import type {LiveCommand,LiveJob,LiveRun,Notebook} from '../../shared/live.ts'
 import {fail} from '../store.ts'
 import {requirePolicyProof,retireProofs} from './policy-proof.ts'
 import {changeMeetingDeadline,rememberMeeting} from '../meetings/followup.ts'
+import {completeReview,deferReview,earlyReview,hasReviewEvidence,pendingReview} from './review-recovery.ts'
+import {nextPeriodAt} from '../../shared/live-calendar.ts'
 
 const day=86400000
 const iso=(ms:number)=>new Date(ms).toISOString()
@@ -79,6 +81,7 @@ export function decideCase(job:LiveJob,cmd:Extract<LiveCommand,{op:'case'}>,now=
   }
   item.changedAt=iso(now)
   changeMeetingDeadline(job,item,action)
+  if(job.reviewRecovery&&job.reviewRecovery.reviewAt!==job.reviewAt)delete job.reviewRecovery
   if(job.runs[0]?.signal===item.origin&&!job.runs[0]?.reviewAt)delete job.runs[0].attention
   refreshPending(job)
   const verb={close:'本人核对凭证并办结',accept:'接受跟进',dismiss:'暂不跟进',reschedule:'调整复查时间',reopen:'重新跟进'}[action]
@@ -87,6 +90,8 @@ export function decideCase(job:LiveJob,cmd:Extract<LiveCommand,{op:'case'}>,now=
 
 export function watchDeadline(job:LiveJob,defaultTime:number,startedAt=0){
   let earliest=job.fileCheckAt?Math.min(defaultTime,Date.parse(job.fileCheckAt)):defaultTime
+  const retry=earlyReview(job)
+  if(retry!==undefined)earliest=Math.min(earliest,retry)
   const policy=job.runs[0]?.policy
   const bid=job.runs[0]?.bid
   if(job.bid&&bid?.state==='result'&&bid.deadline&&!bid.due){
@@ -117,7 +122,8 @@ export function watchDeadline(job:LiveJob,defaultTime:number,startedAt=0){
 function dueText(job:LiveJob){
   const open=job.book?.cases.filter(c=>c.state==='tracking'&&c.followAt&&c.reminded)??[]
   const review=job.reviewAt&&job.reviewedAt===job.reviewAt?'已到约定复查时间，仍需确认进度。':''
-  return review+(open.length?open.length+' 件跟进到期，尚未登记完成凭证。'+open[0].title:'')
+  return review+(open.length?open.length+' 件跟进到期，尚未登记完成凭证。'+open[0].title:'')+
+    (pendingReview(job)?' 本轮读取失败，请人工核对。':'')
 }
 export function refreshPending(job:LiveJob){
   const previous=job.pendingDue
@@ -138,17 +144,19 @@ function markDue(job:LiveJob,at:string,review:boolean){
   job.pendingDue={at,text:dueText(job)}
   return due.length
 }
-export function rememberFailure(job:LiveJob,startedAt:number){
+export function rememberFailure(job:LiveJob,startedAt:number,now=startedAt,cycle=nextPeriodAt(job,now)){
   const review=!!job.reviewAt&&job.reviewedAt!==job.reviewAt&&Date.parse(job.reviewAt)<=startedAt
   const count=markDue(job,iso(startedAt),review)
+  if(review||pendingReview(job))deferReview(job,now,cycle)
   if(review||count){
     const alert=job.pendingDue!
-    alert.text+=' 本轮读取失败，请人工核对。'
+    if(pendingReview(job))alert.text=dueText(job)
+    else alert.text+=' 本轮读取失败，请人工核对。'
     record(notebook(job),alert.at,alert.text)
   }
 }
 
-export function rememberRun(job:LiveJob,run:LiveRun){
+export function rememberRun(job:LiveJob,run:LiveRun,finishedAt=Date.parse(run.at),cycle?:number){
   const b=notebook(job),now=Date.parse(run.at)
   retireProofs(job,run.at,'政策版本、制度或证据已变化。',run)
   b.checks++
@@ -199,6 +207,15 @@ export function rememberRun(job:LiveJob,run:LiveRun){
     }
   }
   if(key||run.replaces||!run.warnings.length)b.lastSignal=key
+  // Preserve alerts for new, independent findings. Mark the recovered
+  // receipt only after the normal signal/case logic has made its decision.
+  if(review&&!hasReviewEvidence(job,run)){
+    delete run.reviewAt
+    run.trace.push('约定来源尚未取得完整依据，本次只记录提醒。')
+    deferReview(job,finishedAt,cycle??nextPeriodAt(job,finishedAt))
+    refreshPending(job)
+  }else if(completeReview(job,run))refreshPending(job)
+  else if(pendingReview(job))deferReview(job,finishedAt,cycle??nextPeriodAt(job,finishedAt))
   if(job.pendingDue&&run.attention?.at===run.at&&!review){
     job.pendingDue={at:run.at,text:run.attention.text+' '+dueText(job)}
   }

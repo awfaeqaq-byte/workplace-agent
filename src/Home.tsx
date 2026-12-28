@@ -3,6 +3,7 @@ import {ArrowUpLeft,ArrowUpRight,ArrowRight,CheckCheck,ChevronRight,Clock3,FileT
   ListTodo,MessagesSquare,Network,Radio,RefreshCw,RotateCw,Table2,Video,X} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import {areas,type Snapshot} from '../shared/today.ts'
+import {onTaskChange} from './runtime-changes.ts'
 import {openItems,readOverview} from './overview.ts'
 import {mark} from './ChatTurn.tsx'
 import {workspaceOwner} from './workspace-intent.ts'
@@ -12,6 +13,8 @@ import {BriefingBody} from './Briefing.tsx'
 import {periodLabels} from '../shared/briefing-window.ts'
 import './home.css'
 
+const Calculation=lazy(async()=>({default:(await import('./HomeCalculation.tsx')).HomeCalculation}))
+const Receipt=lazy(async()=>({default:(await import('./HomeReceipt.tsx')).HomeReceipt}))
 const Watch=lazy(async()=>({default:(await import('./HomeWatch.tsx')).HomeWatch}))
 const Run=lazy(async()=>({default:(await import('./HomeRun.tsx')).HomeRun}))
 const Meeting=lazy(async()=>({default:(await import('./HomeMeeting.tsx')).HomeMeeting}))
@@ -31,17 +34,19 @@ export function useHomeOverview(enabled:boolean,actor:Actor,revision:number){
     readOverview(actor,revision,ctl.signal).then(data=>{
       if(!ctl.signal.aborted&&owner===workspaceOwner()){set(data);fail(false)}
     }).catch(()=>{if(!ctl.signal.aborted){set(undefined);fail(true)}})
+      .finally(()=>{if(request.current===ctl)request.current=undefined})
   },[enabled,actor,revision,owner])
   useEffect(()=>{
     if(!enabled)return
     refresh()
     const update=()=>{if(!document.hidden)refresh()}
+    const unsubscribe=onTaskChange('notices',update,()=>!!request.current)
     const timer=setInterval(update,15_000)
     document.addEventListener('visibilitychange',update)
     window.addEventListener('live-badges',update)
     window.addEventListener('studio-changed',update)
     return ()=>{
-      clearInterval(timer);request.current?.abort()
+      unsubscribe();clearInterval(timer);request.current?.abort()
       document.removeEventListener('visibilitychange',update)
       window.removeEventListener('live-badges',update)
       window.removeEventListener('studio-changed',update)
@@ -189,13 +194,15 @@ export function HomeActivity({item,actor,sessionRev,open,overview,onClose,onAsk,
       <button type="button" title="关闭此操作" aria-label="关闭此操作" onClick={onClose}><X size={17}/></button>
     </div>
     <div className="hm-content" onInputCapture={()=>{
-      if(kind==='watch'||kind==='studio'||kind==='peers')editing.current=true
+      if(kind==='watch'||kind==='studio'||kind==='peers'||kind==='handoff')editing.current=true
     }}>
       <Suspense fallback={<p className="hm-loading" role="status">正在读取本岗资料…</p>}>
         {kind==='desktop'?desktop:kind==='watch'?<Watch {...props} minutes={item.minutes} jobId={record}/>:
+          kind==='calculation'&&record?<Calculation key={sessionRev+':'+record} sessionRev={sessionRev} id={record}/>:
+          kind==='receipt'&&record?<Receipt key={sessionRev+':'+record} sessionRev={sessionRev} id={record}/>:
           kind==='studio'?<Run {...props} runId={record}/>:
-          kind==='meeting'?<Meeting {...props} leaveRef={leaveRef}/>:
-          kind==='peers'?<Group actor={actor} sessionRev={sessionRev} peers/>:
+          kind==='meeting'?<Meeting {...props} invitation={record} leaveRef={leaveRef}/>:
+          kind==='peers'||kind==='handoff'?<Group actor={actor} sessionRev={sessionRev} peers={kind==='peers'} ticket={record}/>:
           kind==='brief'?<BriefingBody initial={period??'recent'} actor={actor} revision={sessionRev} onPeriod={setPeriod}
             startWatch={()=>open({kind:'watch',goal:''})}/>:
           <ProgressList overview={overview} open={open}/>}

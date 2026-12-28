@@ -47,6 +47,8 @@ async function serve(mode:string,appTarget=target){
   const room:RoomView={id,rev:1,state:'listening',started:new Date().toISOString(),
     expires:new Date(Date.now()+60000).toISOString(),auto:false,minutes:true,characters:0,batches:0,created:0,notes:[]}
   const lines:TranscriptLine[]=[]
+  const captured=Promise.withResolvers<void>(),decoding=Promise.withResolvers<void>()
+  const reached=(step:Promise<void>)=>Promise.race([step,wait(2400,undefined,{ref:false}).then(()=>assert.fail('未收到预期的合成音频'))])
   let launched=0,ended=0,allowed=true,listedTimes=0
   const stop=registerMacAudio(app,async(req,key)=>{
     if(!allowed||req.headers['x-session-revision']!=='1'||key!==id)throw Object.assign(Error('forbidden'),{statusCode:403})
@@ -62,11 +64,18 @@ async function serve(mode:string,appTarget=target){
       assert.equal(hints,mode==='tencent'||mode==='ax-denied')
       launched++
       const child=spawn(process.execPath,['test/meeting-mac-helper.mjs',mode],{stdio:'pipe'})
+      // Observe only the byte count. The server owns and erases the buffer.
+      let bytes=0
+      child.stdout.on('data',(part:Buffer)=>{
+        bytes+=part.length
+        if(bytes>=32000)captured.resolve()
+      })
       child.once('close',()=>ended++)
       return child
     },
     transcribe:async pcm=>{
       assert.ok(pcm.length>=8000)
+      decoding.resolve()
       if(mode==='restricted')return '密码：仅限测试的虚构内容'
       if(mode==='empty')return ''
       if(mode==='asr-revoked')allowed=false
@@ -82,7 +91,8 @@ async function serve(mode:string,appTarget=target){
   const tencent=appTarget.bundle==='com.tencent.meeting'
   assert.equal(listed.apps[0].name,tencent?'腾讯会议':'Zoom')
   const start={op:'start',lease,choice:listed.apps[0].choice,consent:true}
-  return {app,room,lines,post,start,id,lease,stop,option:listed.apps[0],revoke:()=>{allowed=false},stats:()=>({launched,ended})}
+  return {app,room,lines,post,start,id,lease,stop,
+    captured:()=>reached(captured.promise),decoding:()=>reached(decoding.promise),option:listed.apps[0],revoke:()=>{allowed=false},stats:()=>({launched,ended})}
 }
 
 test('腾讯会议 · 候选姓名只进入待核对纪要，已校对的原句不被重新标记',()=>{
@@ -141,7 +151,7 @@ for(const mode of ['asr-revoked','write-revoked','write-failed'])test('Mac 听�
 })
 
 test('Mac 听会 · 同源、当次授权、单次选择和会中不重复启动',async t=>{
-  const h=await serve('tail')
+  const h=await serve('slow-tail')
   t.after(async()=>{await h.stop(h.id);await h.app.close()})
   assert.equal((await h.post(h.start,'https://example.org')).status,403)
   assert.equal((await h.post({...h.start,consent:false})).status,422)
@@ -153,7 +163,7 @@ test('Mac 听会 · 同源、当次授权、单次选择和会中不重复启动
   assert.equal((await h.post({op:'pulse',lease:randomUUID()})).status,409)
   assert.equal((await h.post({op:'pulse',lease:h.lease})).status,200)
   assert.equal((await h.post({op:'list'})).status,409)
-  await wait(160)
+  await h.captured()
   assert.equal((await h.post({op:'finish',lease:h.lease})).status,200)
   const report=await stream.text()
   assert.match(report,/listening/)
@@ -175,8 +185,8 @@ for(const mode of ['delayed','restricted','empty'])test('Mac 听会 · '+mode+' 
   const h=await serve(mode)
   t.after(async()=>{await h.stop(h.id);await h.app.close()})
   const stream=await h.post(h.start)
-  if(mode==='delayed'){await wait(130);await h.stop(h.id);await wait(340)}
-  if(mode==='empty'){await wait(150);await h.post({op:'finish',lease:h.lease})}
+  if(mode==='delayed'){await h.decoding();await h.stop(h.id);await wait(340)}
+  if(mode==='empty'){await h.decoding();await h.post({op:'finish',lease:h.lease})}
   const report=await stream.text()
   assert.equal(h.lines.length,0)
   assert.doesNotMatch(report,/仅限测试|周五核对/)

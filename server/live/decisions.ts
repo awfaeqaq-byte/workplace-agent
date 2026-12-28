@@ -78,26 +78,50 @@ export function linkEvidence(report:LiveRun,run:Calc){
   if(paired||!report.research?.pricing)report.next.push(paired?'核对内外记录的日期和适用范围，再采用差额。':'尚未比对出同组、同字段且同单位的记录，暂不把外部消息归因到内部变化。')
 }
 
+type Reading=Calc['metrics'][number]
+type Observed={entry:Reading;fresh?:Reading;gap:number;signal?:string}
+// A snapshot may omit one line while others keep reporting. Use at most the
+// ten retained reports, stop at a changed tool or URL, and remember the first
+// actual observation per field. Never insert those values into the new sample.
+export function priorTableReadings(job:LiveJob,report:LiveRun,run:Calc){
+  const url=report.evidence[0]?.url
+  if(!(url||report.feedVersion)||report.tool?.kind!=='table')return
+  const key=(m:Reading)=>JSON.stringify([m.groupBy,m.field,m.label,m.unit])
+  const current=new Map(run.metrics.map(m=>[key(m),m]))
+  const last=new Map<string,Observed>(),digests=new Set<string>()
+  for(const [gap,prior] of job.runs.slice(0,10).entries()){
+    const doc=prior.evidence[0]
+    if(!prior.tool?.program||prior.tool.version!==report.tool.version||doc?.url!==url)break
+    if(digests.has(doc.digest))continue
+    digests.add(doc.digest)
+    for(const entry of runRules(doc.excerpt,prior.tool.program).metrics){
+      const id=key(entry)
+      if(!last.has(id))last.set(id,{entry,fresh:current.get(id),gap,signal:prior.signal})
+    }
+  }
+  return [...last.values()]
+}
+
 // Following a missed commitment is independent of watching a source digest.
 // Only a fresh, comparable reading can clear an earlier warning.
-export function decideFollowUp(job:LiveJob,report:LiveRun,run:Calc,same:boolean){
+export function decideFollowUp(job:LiveJob,report:LiveRun,run:Calc,same:boolean,web?:Observed[]){
   trackCycles(job,report,run)
   const previous=job.runs[0]
   const stable=!!(previous?.tool?.program&&previous.tool.version===report.tool?.version)
   const due=job.reviewAt&&job.reviewedAt!==job.reviewAt&&Date.parse(job.reviewAt)<=Date.parse(report.at)
   let attention=''
   if(stable&&!same){
-    const old=runRules(previous.evidence[0].excerpt,previous.tool!.program!)
+    const old=web??runRules(previous.evidence[0].excerpt,previous.tool!.program!).metrics.map(entry=>({
+      entry,fresh:run.metrics.find(m=>m.label===entry.label&&m.unit===entry.unit),signal:previous.signal,gap:0
+    }))
     const recovered:string[]=[],unknown:string[]=[]
-    for(const entry of old.metrics){
+    for(const {entry,fresh,signal,gap} of old){
       if(!entry.hit)continue
-      const fresh=run.metrics.find(m=>m.label===entry.label&&m.unit===entry.unit)
-      if(!fresh)unknown.push(entry.label)
-      else if(!fresh.hit)recovered.push(entry.label)
+      if(!fresh){if(!gap)unknown.push(entry.label)}
+      else if(!fresh.hit){recovered.push(entry.label);report.replaces??=signal}
     }
     if(recovered.length){
       const msg=recovered.slice(0,3).join('、')+' 已回到设定范围，撤回对应的优先排查建议。'
-      report.replaces=previous.signal
       report.changes.unshift(msg)
       report.summary=msg+report.summary
       attention=msg

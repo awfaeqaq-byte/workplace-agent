@@ -2,15 +2,17 @@ import {createHash} from 'node:crypto'
 import type {LiveJob, LiveEvidence, LiveRun, LiveProgram, LiveTool, LiveMetric} from '../../shared/live.ts'
 import {measure,compileRules,runRules} from '../../shared/monitor.mjs'
 import {planChecks,finalize} from './plan.ts'
-import {readFeed} from './feed.ts'
-import {decideFollowUp,linkEvidence} from './decisions.ts'
-import {collectSources,type Network} from './sources.ts'
+import {localInput} from './feed.ts'
+import {isTable} from './source-table.ts'
+import {decideFollowUp,linkEvidence,priorTableReadings} from './decisions.ts'
+import {collectSources,sourceScope,type Network} from './sources.ts'
 import {engineStatus,generate} from '../chat/engine.ts'
 import {sensitive} from '../chat/content.ts'
 import {investigatePolicy} from './policy.ts'
 import {investigateCrm} from './research-crm.ts'
 import {investigateBid} from './bid.ts'
 import {meetingReport} from '../meetings/followup.ts'
+import {localReplySource} from './review-recovery.ts'
 
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex')
 const always=['更正','暂停','调整','到期','撤销','延期','发布','更新','取消','停机','恢复','成交','价格','成本','风险','履约','招标','交付','预算','库存','税率','中标','销量','效率','良品率','会议','承诺','订单','回款','设备','产能','上市','融资','政策','原油','运费','汇率','工业','产量','采购','安全','漏洞','供应商','增长','需求','变更','客户','合同','降价','版本','扩建','故障','影响','release','update','deadline']
@@ -56,7 +58,7 @@ function makeTool(job:LiveJob,primary:LiveEvidence){
   const fields:LiveProgram["fields"]=compileRules([job.goal,job.book?.pinned].filter(Boolean).join('。'),data.fields)
     .sort((a:LiveProgram['fields'][number],b:LiveProgram['fields'][number])=>Number(!!b.formula)-Number(!!a.formula)).slice(0,12)
   const program:LiveProgram={fields,terms:termsFor(job),groupBy:data.groupBy}
-  const version=digest(JSON.stringify(['monitor-3',!!job.onSignal,primary.url||(job.feed?'feed':'local'),program,job.goal,job.urls,job.query,
+  const version=digest(JSON.stringify(['monitor-3',!!job.onSignal,primary.url||(job.feed?'feed':'local'),program,job.goal,sourceScope(job.urls),job.query,
     ...(job.research?[job.research]:[])])).slice(0,12)
   const last=job.runs[0]?.tool
   const reused=!!(last?.program&&last.version===version&&job.approved===version)
@@ -87,7 +89,7 @@ function compare(old:LiveRun|undefined,items:LiveEvidence[],metrics:LiveMetric[]
     if(x.digest===old.evidence[before].digest)continue
     const deltas=metrics.filter(m=>m.source===i).flatMap(m=>{
       const prev=old.metrics.find(a=>a.source===before&&a.label===m.label&&a.unit===m.unit)
-      if(!prev||prev.value===m.value)return []
+      if(!prev||m.previous==null||prev.value===m.value)return []
       return [m.label+' 从 '+prev.value+m.unit+' 变为 '+m.value+m.unit]
     })
     const lines=old.evidence[before].excerpt.split(/[\n。！？]+/).map(s=>s.trim())
@@ -151,9 +153,7 @@ async function focus(job:LiveJob,report:LiveRun,signal:AbortSignal){
 
 // A reply permits no additional network or model use. Mixed and specialised
 // jobs keep their own schedule and can be checked against saved evidence only.
-export function localReplySource(job:LiveJob){
-  return !!(job.notes||job.feed||job.workFile)&&!job.query&&!job.urls.length&&!job.research&&!job.policy&&!job.crm&&!job.bid
-}
+export {localReplySource}
 export async function recheckLocalSource(job:LiveJob,signal:AbortSignal){
   if(!localReplySource(job))throw Error('此职责只能使用既有依据核对答复。')
   return investigate(job,signal,true)
@@ -173,16 +173,28 @@ async function investigate(job:LiveJob,signal:AbortSignal,localOnly:boolean,tran
   if(job.policy)return investigatePolicy(job,signal,transport)
   signal.throwIfAborted()
   const at=new Date().toISOString(), prev=job.runs[0]
-  const local=job.feed?await readFeed(job.id):job.notes
+  const {text:local,feedVersion}=await localInput(job,signal)
   signal.throwIfAborted()
-  const {evidence,warnings,trace}=localOnly?{evidence:[],warnings:[],trace:[]}:
-    await collectSources({goal:job.goal,query:job.onSignal?'':job.query,urls:job.urls},signal,transport)
+  if(feedVersion&&(prev?.tool?.kind==='table'||/^[^\n]*[,\t，]/.test(local))){
+    const earlier=job.runs.slice(0,10).flatMap(r=>r.feedVersion&&r.evidence[0]?[r.evidence[0].excerpt]:[])
+    isTable(local,'text/csv',earlier)
+  }
+  const {evidence,warnings,trace,missing}=localOnly?{evidence:[],warnings:[],trace:[],missing:undefined}:
+    await collectSources({goal:job.goal,query:job.onSignal?'':job.query,urls:job.urls,
+      previous:job.runs.slice(0,10)},signal,transport)
   signal.throwIfAborted()
+  const firstFailure=missing?.get(1)
+  const monitored=prev?.tool?.kind==='table'&&!!(prev.evidence[0]?.url||feedVersion&&prev.feedVersion)
+  // A later URL is supporting evidence. Letting it take the first table's
+  // place would silently change the rule, clear approval and bury an alert.
+  if(!local.trim()&&firstFailure&&(monitored||evidence[0]&&measure(evidence[0].excerpt).fields.length))
+    throw Error('主表未能核对。'+firstFailure+'未用其他来源替代。')
   if(local.trim()){
     evidence.unshift({title:job.feed?'持续读取的本机文件':job.workFile?'工作区文件 · '+job.workFile.name:'本机资料',url:'',excerpt:local,digest:digest(local),at})
     trace.unshift(job.feed?'重新读取本机专属 CSV，未发送到站外。':'读取当前身份的本机资料，未作为公开检索词。')
   }
   const report:LiveRun={goal:job.goal,at,summary:'',findings:[],next:[],changes:[],evidence,metrics:[],warnings,trace,reused:false}
+  if(feedVersion)report.feedVersion=feedVersion
   if(!evidence.length&&job.research){
     // Topic-only patrols must not fabricate a local observation, use a
     // search excerpt as the primary table, or drop failed request traces.
@@ -201,16 +213,36 @@ async function investigate(job:LiveJob,signal:AbortSignal,localOnly:boolean,tran
   }
   if(!evidence.length)throw Error('没有取得可核对的资料。'+(warnings[0]??'请检查来源后重试。'))
   const {tool,reused,run,data}=makeTool(job,evidence[0])
+  const label=feedVersion?'本机 CSV':'指定来源 1'
+  if((evidence[0].url||feedVersion)&&!run.metrics.length&&(monitored||data.fields.length)){
+    const reason=data.warnings[0]??run.warnings[0]??'请核对返回内容、表头和末行数据。'
+    throw Error(label+' 未取得可复算的最新指标。'+reason)
+  }
+  const required=monitored&&prev.goal===job.goal&&prev.evidence[0].url===evidence[0].url?
+    prev.tool?.program?.fields.filter(f=>f.limit!=null&&!f.warning)??[]:[]
+  const missingFields=required.filter(f=>!data.fields.some((v:{name:string})=>v.name===f.name))
+  const missed=missingFields.length?'主表缺少上次核对的阈值字段 '+missingFields.slice(0,3).map(f=>f.name).join('、')+'。':''
+  if(missed&&missingFields.length===required.length&&!run.metrics.some(m=>m.status))
+    throw Error(label+' '+missed+'未用其他指标替代。')
   const changed=prev?.tool&&prev.tool.version!==tool.version
   report.tool=tool; report.reused=reused
   trace.push((reused?'调用已批准的工具':'生成规则并试跑')+' · '+tool.name+' · '+tool.version)
   if(changed)warnings.push('计算口径或资料范围已变，本轮重新试跑，请复核新版工具。')
+  if(monitored&&evidence[0].url&&prev.evidence[0].url!==evidence[0].url)
+    warnings.push('主表的最终地址已变化，本轮不与旧地址的数值直接比较。')
   if(data.fields.length>12)warnings.push('本轮只处理前 12 个数值字段。')
   warnings.push(...new Set([...data.warnings,...run.warnings]))
   const metrics=[...run.metrics].sort((a,b)=>Number(b.hit)-Number(a.hit))
+  const earlier=priorTableReadings(job,report,run)
+  const absent=earlier?.filter(p=>!p.fresh).map(p=>p.entry.label)
+  const gap=missed||(absent?.length?absent.slice(0,3).join('、')+' 缺少最新数据，未代入上次读数。':
+    earlier&&run.warnings.find((w:string)=>w.includes('最后一行缺值'))||'')
+  if(gap&&!warnings.includes(gap))warnings.push(gap)
   for(const m of metrics.slice(0,12)){
-    const old=prev?.metrics.find(v=>v.label===m.label&&v.unit===m.unit&&prev.evidence[v.source]?.url===evidence[0].url)
+    const sample=earlier?.find(p=>p.fresh===m)
+    const old=earlier?sample?.entry:prev?.metrics.find(v=>v.label===m.label&&v.unit===m.unit&&prev.evidence[v.source]?.url===evidence[0].url)
     report.metrics.push({label:m.label,value:m.value,unit:m.unit,source:0,previous:old?.value})
+    if(sample?.gap)report.changes.push(m.label+' 中断 '+sample.gap+' 轮后重新上报。上次有效值 '+sample.entry.value+m.unit+'，本次 '+m.value+m.unit+'，不作连续趋势判断。')
     if(report.findings.length<6)report.findings.push(m.notice+' [1]')
   }
   if(metrics.length>12)warnings.push('本页展示优先级最高的 12 项指标。导出工具可查看完整结果。')
@@ -229,7 +261,7 @@ async function investigate(job:LiveJob,signal:AbortSignal,localOnly:boolean,tran
     report.next.push('优先复查触发项的原记录、采样条件和对应时间段，排除缺报或口径变化。')
   }else if(metrics.length){
     const checked=metrics.filter(m=>m.status).length
-    report.summary='已核对 '+run.rows+' 行数据、'+metrics.length+' 项指标。'+(checked?checked+' 项设有阈值，本次均未触发。':metrics[0].notice+'。')
+    report.summary='已核对 '+run.rows+' 行数据、'+metrics.length+' 项指标。'+(checked&&!gap?checked+' 项设有阈值，本次均未触发。':metrics[0].notice+'。')
     if(!report.discovery||report.discovery.priority==='quiet')report.next.push(checked?'继续按当前周期观察，下一批数据会按相同阈值检查。':'请核对末行是否为最新记录。可在职责中写明“字段名低于数值”或“字段名超过数值”。')
   }else{
     const lead=report.findings.find(v=>/\d(?:\.\d+)?(?:%|％|万元|元|亿元|台|件|吨)/.test(v))
@@ -242,7 +274,7 @@ async function investigate(job:LiveJob,signal:AbortSignal,localOnly:boolean,tran
   const same=prev&&!changed&&!report.changes.length&&prev.goal===job.goal&&
     report.research?.status===prev.research?.status&&report.research?.key===prev.research?.key
   if(same){
-    report.summary=(localOnly?'已复查本岗资料':'已按时复查')+'，可见资料与上轮一致。'+(run.hits.length?'仍有 '+run.hits.length+' 项达到关注条件。':'')
+    if(!missing&&!gap)report.summary=(localOnly?'已复查本岗资料':'已按时复查')+'，可见资料与上轮一致。'+(run.hits.length?'仍有 '+run.hits.length+' 项达到关注条件。':'')
     report.trace.push('没有新的证据变化，跳过重复推理。')
     if(prev.model){
       report.model=prev.model.split(' · ')[0]+' · 沿用上轮问题'
@@ -255,8 +287,10 @@ async function investigate(job:LiveJob,signal:AbortSignal,localOnly:boolean,tran
       warnings.push('本机模型未能生成有效复核问题。已保留可验证的计算和原文。')
     }
   }
-  decideFollowUp(job,report,run,!!same)
+  decideFollowUp(job,report,run,!!same,earlier)
   finalize(job,report,!!same)
+  if(gap)report.summary=gap+report.summary
+  if(missing)report.summary='本轮资料不全。'+[...missing.values()][0]+report.summary
   report.trace.push('保留本轮原始依据、工具版本与对比结果，等待下一次真实时钟复查。')
   signal.throwIfAborted()
   return report

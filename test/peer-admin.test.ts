@@ -15,12 +15,13 @@ const send=async(url:string)=>Response.json(url.endsWith('/join')?{name:'alice'}
 
 test('空工作区只在主动加入时联系中继，地址和设备在丢回执或重启时保持一致',async()=>{
   await using tmp=await mkdtempDisposable(join(tmpdir(),'nexus-join-'))
-  const tokens:string[]=[]
+  const tokens:string[]=[],codes:string[]=[]
   const transport=async(url:string,init:RequestInit)=>{
     assert(url.startsWith(origin+'/v1/peers/'))
     if(url.endsWith('/join')){
       assert(!new Headers(init.headers).has('authorization'))
       const {code,token}=JSON.parse(String(init.body))
+      codes.push(code)
       assert.equal(code,joinGroup.code)
       tokens.push(token)
       if(tokens.length===1)throw Error('lost response')
@@ -36,11 +37,22 @@ test('空工作区只在主动加入时联系中继，地址和设备在丢回�
   await assert.rejects(first.invoke(session,joinGroup),/暂时无法/)
   await first.close()
   const client=open()
-  assert.deepEqual(await client.invoke(session),{enabled:true,pending:true,origin,tickets:[],peers:[]})
+  const pending=await client.invoke(session)
+  assert('peerBinding' in pending)
+  assert.match(pending.peerBinding,/^[a-f0-9]{64}$/)
+  assert.deepEqual(pending,{enabled:true,pending:true,origin,tickets:[],peers:[],peerBinding:pending.peerBinding})
   await assert.rejects(client.invoke(session,{...joinGroup,origin:'https://another.example.org'}),/地址不同/)
   await assert.rejects(client.invoke({...session,tenant:'other'},joinGroup),/原个人工作区/)
+  // An older tab can omit the relay for a pending enrollment. It must never
+  // send its different invitation to the relay selected by a newer tab.
+  await assert.rejects(client.invoke(session,{op:'join',code:'b'.repeat(32)}),/刷新/)
+  assert.deepEqual(codes,[joinGroup.code])
+  assert.equal(tokens.length,1)
+  assert.deepEqual(await client.invoke(session),pending)
   const joined=await client.invoke(session,{op:'join',code:joinGroup.code})
   assert('name' in joined&&joined.name==='alice'&&'canInvite' in joined&&!joined.canInvite)
+  assert.notEqual(joined.peerBinding,pending.peerBinding)
+  await assert.rejects(client.invoke(session,{op:'leave'},pending.peerBinding),/小组绑定/)
   assert.equal(tokens.length,2)
   assert.equal(tokens[0],tokens[1])
   assert(!(await readFile(join(tmp.path,'peer-device.json'),'utf8')).includes(joinGroup.code))
@@ -51,6 +63,29 @@ test('空工作区只在主动加入时联系中继，地址和设备在丢回�
   const locked=peerClient(tmp.path,'https://different.example.org',async()=>true,undefined,{transport})
   await assert.rejects(locked.invoke(session,joinGroup),/地址不同/)
   await locked.close()
+})
+
+test('核对待加入的设备后可更换邀请码，同时到达的旧页面确认不会再送出',async()=>{
+  await using tmp=await mkdtempDisposable(join(tmpdir(),'nexus-join-retry-'))
+  const sent:string[]=[]
+  const client=peerClient(tmp.path,undefined,async()=>true,undefined,{transport:async(url,init)=>{
+    assert.equal(url,origin+'/v1/peers/join')
+    sent.push(JSON.parse(String(init.body)).code)
+    throw Error('no reply')
+  }})
+  try{
+    await assert.rejects(client.invoke(session,joinGroup),/暂时无法/)
+    const before=await client.invoke(session)
+    assert('peerBinding' in before)
+    const change={op:'join',code:'c'.repeat(32)} as const
+    await Promise.all([
+      assert.rejects(client.invoke(session,change,before.peerBinding),/暂时无法/),
+      assert.rejects(client.invoke(session,joinGroup,before.peerBinding),/小组绑定/),
+    ])
+    const after=await client.invoke(session)
+    assert('peerBinding' in after&&before.peerBinding!==after.peerBinding)
+    assert.deepEqual(sent,[joinGroup.code,change.code])
+  }finally{await client.close()}
 })
 
 test('邀请只允许原设备和已核对的本人，浏览器无法替换命令、目标或冒领管理员权限',async()=>{
@@ -83,6 +118,9 @@ test('邀请只允许原设备和已核对的本人，浏览器无法替换命�
   await chmod(path,0o600)
   const view=await client.invoke(session)
   assert('canInvite' in view&&view.canInvite)
+  assert.notEqual(view.peerBinding,deviceHash(b))
+  await assert.rejects(client.invite(session,invite,'0'.repeat(64)),/小组绑定/)
+  assert.equal(calls.length,0)
   for(const extra of [{as:'bob'},{member:'alice'},{member:'carol'},{member:'x\n'},{member:'bob -x'},
     {member:'a;rm'},{host:'other'},{confirmed:false},{origin},{as:undefined}])await assert.rejects(issue(extra))
   await assert.rejects(client.invite({...session,tenant:'other'},invite),/原个人工作区/)

@@ -93,14 +93,16 @@ server {
 备份工具处理**此数据库目录中的全部团队**，不按单个浏览器或岗位分包。仅授权给有权接触整库资料的本机运维人员。备份文件放在服务目录之外的受控介质，并把口令与文件分开保管。
 
 ```sh
-node scripts/local.mjs --stop
-mkdir -p "$HOME/NexusVault"
-node scripts/team-backup.mjs backup --data "$NEXUS_DATA_DIR" --out "$HOME/NexusVault/pre-upgrade.nxs"
-node scripts/team-backup.mjs verify --in "$HOME/NexusVault/pre-upgrade.nxs"
+node scripts/local.mjs --stop &&
+mkdir -p "$HOME/NexusVault" &&
+node scripts/team-backup.mjs backup --data "$NEXUS_DATA_DIR" --out "$HOME/NexusVault/pre-upgrade.nxs" &&
+node scripts/team-backup.mjs verify --in "$HOME/NexusVault/pre-upgrade.nxs" &&
 node scripts/local.mjs --no-open
 ```
 
 备份前等待已提交的动作取得回执，记录状态不明的业务单号。停机后工具只启动该目录的嵌入式数据库，读取一致快照并停止。旧文件不会被覆盖。交互输入口令时终端不显示字符，备份需要输入两次。建议使用密码管理器生成长随机口令。工具接受 14 至 1024 个 UTF-8 字节。自动备份和校验可以用 `--password-stdin` 接受来自密码管理器的单行管道。不要把口令写进命令参数、环境文件、脚本或历史记录。
+
+工具先在目标文件所在目录写入密封的临时文件，写完并同步后通过硬链接创建正式文件。另一个进程抢先创建同名文件也不会被覆盖。若移动介质不支持硬链接，请先备份到受控的本机目录，校验后复制，在目标介质上再校验一次。写入中断时可能留下 `.nexus-backup-*.part`，不能将它当成成功备份。
 
 当前嵌入组件不提供 `pg_dump` 和 `pg_restore`。本工具使用 PostgreSQL 的 `REPEATABLE READ READ ONLY` 事务与固定列清单，以 JSON 表示原生数据和二进制工作文件。压缩前上限 128 MiB，整包在内存中处理。用 Node 内置 scrypt 派生密钥，每包使用独立随机盐和随机数，采用 AES-256-GCM 认证加密。校验时先验证完整性，再解压并核对版本和字段。`verify` 不代替定期的实际恢复演练。
 
@@ -108,8 +110,9 @@ node scripts/local.mjs --no-open
 | --- | --- |
 | 团队、岗位、对话与收件箱 | 保留岗位归属和资料。停止自动整理及跨对话引用，需本人重新开启。旧引用失效的对话可能不可见 |
 | 职责、调查历史、待办和岗位协作 | 保留业务状态。职责统一暂停，已撤销的维持撤销。清除工具批准及提前唤醒，核实来源后再恢复 |
+| 职责创建记录 | 按团队和岗位保留请求号、对应职责编号和参数摘要。重复提交只返回原职责，不重新排队或授权文件。已删除的职责保留已用编号并拒绝重放。旧包中缺失的记录、未带请求号的操作及备份后发生的操作均无法补回，重试前请核对原职责和业务结果 |
 | 工作文件与事件 | 恢复数据库内工作目录、事件序列及表单去重记录。已确认和回执不明的相同表单都会继续拦截，避免重复提交。主机上的 `.local/feeds` 原文件由文件所有人另行备份、核验和接回 |
-| 自建技能 | 恢复为停用。短期运行、执行凭证、队列不进入备份 |
+| 自建技能和执行中心 | 技能恢复为停用。保留岗位、操作类型和已使用的委托及复算编号，用于拦截重放。运行正文、执行凭证、队列不进入备份。旧版存档缺少的编号无法补回，升级前新做一次备份可保留当时仍在库的编号 |
 | 桥接事件、动作和审计 | 保留动作中已选择的报告附件，旧版本没有附件时保持为空。接收事件标为已处理，待确认预览取消，发送中和待核实动作标为未知。停止自动对账，不重放外部请求，人工按原编号核实 |
 | 会议 | 会议、临时选段、字幕许可、岗位邀请均不进备份。已由本人确认创建的独立职责按职责规则恢复 |
 | 登录和配置 | 不备份设备令牌、邀请码、原恢复码、回调令牌、模型、启动控制文件、服务日志、宿主机 `.env` 或浏览器登录环境。业务记录和用户主动上传的工作文件仍可能含敏感内容 |
@@ -119,17 +122,20 @@ node scripts/local.mjs --no-open
 使用备份对应的代码版本和锁文件。选择不存在的目录，并保留原服务数据。恢复前停止原实例或在隔离机器上演练，确保同一业务只由一套服务处理。不要录屏或记录恢复终端。
 
 ```sh
-node scripts/local.mjs --stop
-node scripts/team-backup.mjs restore --in "$HOME/NexusVault/pre-upgrade.nxs" --data "$HOME/NexusData/recovered"
-export NEXUS_DATA_DIR="$HOME/NexusData/recovered"
-unset NEXUS_PUBLIC_ORIGIN NEXUS_BRIDGE_CONFIG NEXUS_INTEGRATIONS
+node scripts/local.mjs --stop &&
+mkdir -p "$HOME/NexusData" &&
+node scripts/team-backup.mjs restore --in "$HOME/NexusVault/pre-upgrade.nxs" --data "$HOME/NexusData/recovered" &&
+export NEXUS_DATA_DIR="$HOME/NexusData/recovered" &&
+unset NEXUS_PUBLIC_ORIGIN NEXUS_BRIDGE_CONFIG NEXUS_INTEGRATIONS &&
 node scripts/local.mjs --no-open
 ```
 
-1. 恢复命令先核对口令、认证标签和文件结构，再初始化新的数据库目录。现有目录即使为空也会拒绝写入。恢复事务失败时保留原始资料，在另一个新目录重试，勿启动失败目录。
-2. 交互式终端逐个显示管理员一次性恢复码。每个团队将新码单独离线交给对应管理员。若中途关掉终端并丢失凭证，应使用原备份在另一个新目录重新恢复。
+1. 恢复命令核对口令、认证标签和数据结构后，在目标旁的私有临时目录初始化新库。现有目标目录即使为空也会拒绝写入。原服务目录和密封包均应保留。
+2. 数据库完成写入并停止后，交互终端逐个显示管理员一次性恢复码。按团队分别离线保存。全部确认后，工具再核对临时目录的文件清单、大小和变更时间，最后将整个目录移到目标位置。等命令成功后，才向各团队对应管理员离线交付这次的新码。
 3. 打开本机「成员与设备」，选「使用凭证加入」。管理员用新码登录，立即生成后续离线恢复码。原有设备和旧凭证全部失效。按实名交接记录重新邀请原成员，避免把旧岗位资料交给新人。
 4. 检查工作文件、职责和跟进数量。逐项核实外部动作、当前授权、回调源、技能版本、HTTPS 入口及桥接设置。重新签发回调令牌后再按需启用。原始库和新库切勿同时对同一业务开放执行。
+
+**中断时请勿直接启动。** 如果正式目录尚未出现，用原包和同一目标名重新恢复。若已出现目录，先保留它，在另一个全新路径恢复并核对数据，勿覆盖、合并或同时运行两套库。只使用最终成功那次的恢复码。断电、进程被强制终止或数据库未正常停止时，可能留下 `.nexus-restore-*` 临时目录。它含有未密封的业务数据库，应按正式数据目录保护。确认没有使用该路径的数据库进程并完成新库验收后，再由管理员处理残留目录。
 
 ## 日常维护
 
@@ -142,7 +148,7 @@ node scripts/local.mjs --no-open
 ## 复现验收
 
 ```sh
-node --test --test-concurrency=1 test/team.test.ts test/team-backup.test.ts
+node --test --test-concurrency=1 test/team.test.ts test/team-backup.test.ts test/team-backup-recovery.test.ts
 npm run build
 node test/codex-deployment-audit.mjs
 node test/team-browser.mjs
@@ -150,3 +156,5 @@ node test/team-handoff-browser.mjs
 ```
 
 测试使用临时 PostgreSQL、合成组织和新浏览器上下文。覆盖一次性并发领取、设备和岗位隔离、撤销、过期、模拟可信代理请求头、移动尺寸、密封包篡改、恢复和重新登录。真实反向代理、组织身份核验、业务连续性、硬件容量与灾备时间需按部署环境另行验收。
+
+[迁机和中断演练](../test/team-backup-recovery.test.ts)使用两个合成团队，模拟写入密封包时进程退出、文件缺失、恢复事务回滚、确认期间目录被占用及旧设备重试。处理顺序参考 [Orca 的文件暂存](https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/filesystem/rolling-file-backup.ts#L18-L71)、[迁移确认](https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/orca-profiles/project-transfer/profile-project-move-intent.ts#L25-L97)、[nanoMuse 的独立数据库快照](https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/nanomuse/server/data_export.py#L215-L262)和李博杰《深入理解 AI Agent》中文版 §4.6、§6.2.1、§6.2.10。恢复时先核对已完成的动作和仍有效的授权。

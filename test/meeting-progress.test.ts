@@ -6,6 +6,7 @@ import {identify,meetingDraft} from '../shared/meeting-desk.ts'
 import {decideCase,rememberFailure,rememberRun} from '../server/live/notebook.ts'
 import {confirmFollowup,markAutomaticMeeting,markConfirmedMeeting,meetingReport} from '../server/meetings/followup.ts'
 import {meetingProgressItem} from '../server/meetings/progress.ts'
+import {recoveryLabel} from '../shared/recovery-label.ts'
 
 const due=Date.parse('2030-01-03T07:00:00.000Z')
 const iso=(n:number)=>new Date(n).toISOString()
@@ -76,4 +77,44 @@ test('手工核实的职责可在原会议清除后继续跟进，只有当前�
   const updated=meetingProgressItem({...j,reviewAt:iso(due+5000)},due+3500)!
   assert.equal(updated.state,'scheduled')
   assert.equal(updated.checkedAt,undefined)
+})
+
+test('会议补查只显示当前约定的时间和次数，失败提醒、缺证、已补查与办结分别核对',()=>{
+  const j=job()
+  markAutomaticMeeting(j)
+  check(j,due-2000)
+  j.status='failed'
+  rememberFailure(j,due)
+  const current=()=>meetingProgressItem(j,due+20)!
+  const pending=current()
+  assert.equal(pending.state,'failed')
+  assert.equal(pending.checkedAt,undefined)
+  assert.ok(pending.recovery)
+  assert.match(recoveryLabel(pending.recovery)!,/第 1 次本机补查/)
+  assert.equal(pending.recovery.reviewRecovery?.retryAt,iso(due+60_000))
+  Object.assign(j.reviewRecovery!,{privateNotes:'此字段只在原职责保留'})
+  assert.doesNotMatch(JSON.stringify(current()),/内部合同|原话|privateNotes|只在原职责|meetingProof|notes|book|evidence/)
+  rememberFailure(j,due+5000)
+  assert.match(recoveryLabel(current().recovery!)!,/第 2 次本机补查/)
+  rememberFailure(j,due+6000)
+  assert.equal(current().recovery?.reviewRecovery?.state,'exhausted')
+  assert.equal(current().recovery?.reviewRecovery?.retryAt,undefined)
+  for(const status of ['paused','queued','running'] as const)
+    assert.equal(meetingProgressItem({...j,status},due+6500)?.recovery,undefined)
+  assert.equal(meetingProgressItem({...j,reviewAt:iso(due+9999)},due+6500)?.recovery,undefined)
+  j.status='active'
+  check(j,due+7000)
+  const recovered=meetingProgressItem(j,due+8000)!
+  assert.equal(recovered.state,'reviewed')
+  assert.equal(recovered.closedAt,undefined)
+  assert.equal(recovered.recovery?.reviewRecovery?.recoveredAt,recovered.checkedAt)
+  assert.ok(recovered.recovery)
+  assert.match(recoveryLabel(recovered.recovery)!,/仍需核实/)
+  assert.equal(meetingProgressItem({...j,runs:[]},due+8000)?.recovery,undefined)
+  assert.equal(meetingProgressItem({...j,sourceEpoch:randomUUID()},due+8000)?.recovery,undefined)
+  decideCase(j,{op:'case',id:j.id,rev:j.rev,key:j.book!.cases[0].key,action:'close',receipt:'档案内部签收记录'},due+9000)
+  const closed=meetingProgressItem(j,due+10_000)!
+  assert.equal(closed.state,'closed')
+  assert.equal(closed.recovery,undefined)
+  assert.doesNotMatch(JSON.stringify(closed),/档案内部签收记录|内部合同/)
 })

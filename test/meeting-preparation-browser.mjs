@@ -7,14 +7,15 @@ await withTestWorkbench(async({p,root,api,btn,clip,out})=>{
   const command='node scripts/meeting-speech.mjs install --accurate'
   let speech={ready:false,model:'',detail:'尚未安装本机语音组件。请在项目目录运行 '+command}
   let checks=0
-  const posts=[],unexpected=[]
+  const posts=[],unexpected=[],meetingOps=[]
   await p.addInitScript(()=>{
-    const state=window.testAudio={tracks:[],mic:0,tab:0,browser:false}
+    const state=window.testAudio={tracks:[],mic:0,camera:0,tab:0,browser:false}
     Object.defineProperty(navigator.mediaDevices,'getDisplayMedia',{configurable:true,value:async()=>{
       state.tab++
       throw Error('不允许打开真实屏幕共享')
     }})
-    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>{
+    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async constraints=>{
+      if(constraints?.video)state.camera++
       state.mic++
       const context=new AudioContext()
       await context.resume()
@@ -34,8 +35,18 @@ await withTestWorkbench(async({p,root,api,btn,clip,out})=>{
   })
   await p.route('**/v1/local/meetings/livekit',route=>{unexpected.push('/livekit');return route.abort()})
   await p.route('**/v1/chat/meeting-mac-audio',route=>{unexpected.push('/mac');return route.abort()})
-  p.on('request',request=>{
-    if(request.method()==='POST')posts.push(new URL(request.url()).pathname)
+  await p.route('**/v1/**',route=>{
+    const request=route.request()
+    if(request.method()==='POST'){
+      const path=new URL(request.url()).pathname
+      posts.push(path)
+      if(path==='/v1/meetings')meetingOps.push(request.postDataJSON().op)
+      else if(path!=='/v1/chat/start'||p.url()!==root+'/#/home'||request.postData()!=='{}'){
+        unexpected.push(path)
+        return route.abort()
+      }
+    }
+    return route.fallback()
   })
   const caption=p.getByLabel('追加定稿字幕')
   const mic=p.getByRole('button',{name:/现场听会/})
@@ -49,10 +60,10 @@ await withTestWorkbench(async({p,root,api,btn,clip,out})=>{
   const audioChoice=p.getByLabel(/已取得参会人同意/)
   const inactive=async(expected=0)=>{
     const state=await p.evaluate(()=>({
-      mic:window.testAudio.mic,tab:window.testAudio.tab,browser:window.testAudio.browser,
+      mic:window.testAudio.mic,camera:window.testAudio.camera,tab:window.testAudio.tab,browser:window.testAudio.browser,
       live:window.testAudio.tracks.filter(t=>t.readyState!=='ended').length
     }))
-    assert.deepEqual(state,{mic:expected,tab:0,browser:false,live:0})
+    assert.deepEqual(state,{mic:expected,camera:0,tab:0,browser:false,live:0})
     assert.deepEqual(unexpected,[])
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   }
@@ -63,9 +74,21 @@ await withTestWorkbench(async({p,root,api,btn,clip,out})=>{
     assert.ok(bounds&&bounds.y>=52&&bounds.y+bounds.height<=p.viewportSize().height+1,JSON.stringify(bounds))
   }
   const desk=root+'/#/meeting-desk'
-  const away=async()=>{
+  // Let each home visit finish mounting. The chat checks an unavailable
+  // engine with an empty request. It must never send a message or transcript.
+  const home=async(stop=false)=>{
+    const starting=p.waitForResponse(r=>r.url()===root+'/v1/chat/start'&&r.request().method()==='POST')
     await p.getByRole('link',{name:'管家主页',exact:true}).click()
+    if(stop)await btn('停止并离开').click()
     await room.waitFor({state:'detached'})
+    await p.getByLabel('给管家发消息',{exact:true}).waitFor()
+    const response=await starting
+    assert.equal(response.status(),200)
+    assert.deepEqual(response.request().postDataJSON(),{})
+    assert.equal((await response.json()).state,'missing')
+  }
+  const away=async()=>{
+    await home()
     await p.getByRole('link',{name:'会议管家',exact:true}).click()
     await caption.waitFor()
   }
@@ -141,9 +164,7 @@ await withTestWorkbench(async({p,root,api,btn,clip,out})=>{
   await btn('停止采集').waitFor()
   assert.doesNotMatch(await status.innerText(),/未接入/)
   assert.match(await p.locator('.mc-running').innerText(),/麦克风/)
-  await p.getByRole('link',{name:'管家主页',exact:true}).click()
-  await btn('停止并离开').click()
-  await room.waitFor({state:'detached'})
+  await home(true)
   await inactive(1)
   await p.getByRole('link',{name:'会议管家',exact:true}).click()
   await status.filter({hasText:'本页未接入声音'}).waitFor()
@@ -167,7 +188,8 @@ await withTestWorkbench(async({p,root,api,btn,clip,out})=>{
   await btn('确认撤销并暂停提醒').click()
   await p.getByText(/会议授权已撤回/).waitFor()
   assert.equal((await api('meetings')).room.state,'revoked')
-  assert.deepEqual(posts,['/v1/meetings','/v1/meetings','/v1/meetings'])
+  assert.deepEqual(meetingOps,['invite','caption','revoke'])
+  assert.deepEqual(posts,['/v1/meetings','/v1/meetings','/v1/chat/start','/v1/chat/start','/v1/meetings'])
   await inactive(1)
   console.log('✓ 本机重新检查、区分远端和现场、离页关闭音轨、返回不恢复授权、独立停止浏览器听写和明确撤销')
 })

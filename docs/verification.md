@@ -13,6 +13,11 @@
 | 会后履约核查 | [确认和办结](../test/meeting-followup-browser.mjs) | 本人确认后只登记一次，原话可追溯，改期和处理状态同步回纪要。实钟专项可设置 `NEXUS_TEST_MEETING_DUE=1` 运行 |
 | 执行中心草稿 | [表格和文件导入](../test/studio-start.mjs) | 使用示例不覆盖未提交的草稿，导入与输入并发时保留新文字，缺少模型时可改用本地核算 |
 | 入口和复查记录 | [意图分流](../test/workbench-routing.mjs)、[历史定位](../test/review-feed-browser.mjs) | 先展示操作范围，跳转保持草稿，只在原岗位定位到当轮结果 |
+| 多设备参会 | [原话范围](../test/meeting-guests-browser.mjs)、[双端对话](../test/runtime-invitation-browser.mjs) | 同岗两端同收邀请，选段只给接受的一端。撤回后旧响应、结束会议和主持设备退出都不能再显示原话 |
+| 直接处理提醒 | [工单回执](../test/runtime-receipt-browser.mjs)、[复算](../test/runtime-calculation-browser.mjs)、[双窗口分页](../test/notices-volume-browser.mjs) | 打开一条记录保留对话草稿，文件换版即隐藏旧金额，旧停止确认作废，丢失操作响应只读回查 |
+| 数据库突然停机 | [临时数据库恢复](../test/runtime-database-recovery.mjs)、[工作区所有权](../test/service-ownership.test.ts) | 保留已提交的任务，回滚未提交变更。旧端口被占时读回原始文件，两个调度实例只交付一次，暂停项保持暂停 |
+| 设备复算与跨岗位交接 | [完整联测](../test/runtime-shift.test.ts)、[逐步判据](runtime-tasks.md#跨岗位交接中途退出重启后还会重复提交吗) | 同版复算、最小披露、旧版依据留存。进程在提交后中断，重启只按原号读回执 |
+| 站内提醒 | [双窗口和分页](../test/notices-volume-browser.mjs)、[已读记录](../test/notices-volume.test.ts) | 201 条仍能找到最老的未答事项。跨窗口同步已读、撤回，重开时迟到响应不能覆盖首页 |
 | 文件持续跟进 | [工作文件](../test/live-work-files.test.ts)、[完整操作](../test/live-work-source-browser.mjs) | 同一份文件更新才延续基线。授权或文件失效时暂停。复查中途换版会丢弃旧结果 |
 | 建议登记与回执 | [收件箱](../test/companion-duty-browser.mjs) | 双标签并发创建一次，重访直接定位原职责。同名建议不能互相代替 |
 | 本机网页 | [同批对照](../test/local-web-comparison.test.ts)、[真实界面](../test/local-web-review.mjs) | 只并排展示两段已读正文或视频简介，禁止把推荐栏当作简介 |

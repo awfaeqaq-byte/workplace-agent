@@ -22,6 +22,7 @@ export class BrowserDisplay{
   private latest?:BrowserFrame
   private stopped=false
   private streaming=false
+  private retained=false
   private idle?:NodeJS.Timeout
   private ack?:NodeJS.Timeout
   private refreshed=0
@@ -40,14 +41,32 @@ export class BrowserDisplay{
   matches(page:Page){
     return !this.stopped&&this.page===page&&!page.isClosed()
   }
+  hasFrame(view:string){
+    return this.matches(this.page)&&this.latest?.view===view
+  }
+  // An accepted link choice can outlive the viewing tab. Keep the document
+  // listeners, never the pixels. Navigation, crash and close still invalidate it.
+  retain(view:string){
+    if(this.stopped||this.retained||this.view!==view)return
+    this.retained=true
+    return ()=>{
+      this.retained=false
+      if(!this.session)this.stop()
+    }
+  }
   stop=()=>{
     if(this.stopped)return
     this.stopped=true
     this.page.off('framenavigated',this.navigation)
     this.page.off('close',this.stop)
     this.page.off('crash',this.stop)
+    this.stopFrames()
+  }
+  private stopFrames(){
     clearTimeout(this.idle)
     clearTimeout(this.ack)
+    this.ack=undefined
+    this.refreshed=0
     this.latest=undefined
     const session=this.session
     this.session=undefined
@@ -55,6 +74,7 @@ export class BrowserDisplay{
       if(this.streaming)void session.send('Page.stopScreencast').catch(()=>{})
       void session.detach().catch(()=>{})
     }
+    this.streaming=false
   }
   private receive(data:string){
     if(this.stopped||!data||data.length>3*1024*1024)return
@@ -68,9 +88,9 @@ export class BrowserDisplay{
     const session=await this.page.context().newCDPSession(this.page)
     if(this.stopped)return session.detach().catch(()=>{})
     this.session=session
-    session.on('Page.screencastVisibilityChanged',({visible})=>{if(!visible)this.stop()})
+    session.on('Page.screencastVisibilityChanged',({visible})=>{if(session===this.session&&!visible)this.stop()})
     session.on('Page.screencastFrame',({data,sessionId})=>{
-      if(this.stopped)return
+      if(this.stopped||this.session!==session)return
       this.receive(data)
       // Limit encodes even when a site paints at 120 Hz. Keep only the
       // newest frame, never queue video when the viewer falls behind.
@@ -104,7 +124,7 @@ export class BrowserDisplay{
   async frame(){
     if(this.stopped)return
     clearTimeout(this.idle)
-    this.idle=setTimeout(this.stop,3000).unref()
+    this.idle=setTimeout(()=>this.retained?this.stopFrames():this.stop(),3000).unref()
     if(!this.needsCapture())return this.latest
     let timer:NodeJS.Timeout|undefined
     const deadline=new Promise<undefined>(resolve=>{
@@ -112,9 +132,9 @@ export class BrowserDisplay{
     })
     try{return await Promise.race([this.pull(),deadline])}finally{clearTimeout(timer)}
   }
-  async input(view:string,input:DesktopInput){
+  async input(view:string,input:DesktopInput,signal?:AbortSignal){
     const page=this.page
-    const valid=()=>this.matches(page)&&this.latest?.view===view
+    const valid=()=>!signal?.aborted&&this.matches(page)&&this.latest?.view===view
     if(!valid())throw Error()
     switch(input.kind){
       case 'move':case 'click':case 'wheel':{
@@ -122,7 +142,10 @@ export class BrowserDisplay{
         if(input.kind==='click')return page.mouse.click(x,y)
         if(input.kind==='wheel'&&![input.deltaX,input.deltaY].every(v=>Number.isFinite(v)&&Math.abs(v)<=2000))throw Error()
         await page.mouse.move(x,y)
-        if(input.kind==='wheel'&&valid())await page.mouse.wheel(input.deltaX,input.deltaY)
+        if(input.kind==='wheel'){
+          if(!valid())throw Error()
+          await page.mouse.wheel(input.deltaX,input.deltaY)
+        }
         return
       }
       case 'key':

@@ -26,7 +26,7 @@ async function end(c:Client,s:Pick<Context,'tenant'>,id:string){
   if(!rows[0])fail(409,'设备状态已变更。')
   await c.query('DELETE FROM team_invites WHERE tenant=$1 AND issuer=$2',[s.tenant,id])
   await revokeStudioDevice(c,rows[0])
-  await notify(c,s.tenant,'identity')
+  await notify(c,s.tenant,'identity-'+rows[0].rev)
   return rows[0]
 }
 

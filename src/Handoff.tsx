@@ -11,7 +11,7 @@ import {workspaceFetch} from './workspace-intent.ts'
 import './live.css'
 import './handoff.css'
 
-type Props={actor:Actor;sessionRev:number;onDraft?:(goal:string,notes:string)=>void}
+type Props={ticket?:string;actor:Actor;sessionRev:number;onDraft?:(goal:string,notes:string)=>void}
 const linked=(field:'job'|'ticket')=>new URLSearchParams(location.hash.split('?')[1]).get(field)||''
 const edition=(t:Ticket)=>t.id+'-'+t.rev
 
@@ -19,7 +19,7 @@ export function Handoff(props:Props&{peers?:boolean}){
   if(props.peers)return <div className="live-page ho-page peer-page">
     <div className="page-header"><h1 className="live-with-icon"><Network size={22}/>小组管家</h1></div>
     {props.actor==='lin'||props.actor==='director'?
-      <PeerPanel actor={props.actor} sessionRev={props.sessionRev} dedicated/>:
+      <PeerPanel actor={props.actor} sessionRev={props.sessionRev} ticket={props.ticket} dedicated/>:
       <section className="panel"><p>切换回个人管家身份后，可在这里加入小组和收发委托。</p></section>}
   </div>
   if(!correspondents.some(a=>a===props.actor))return <section className="panel ho-unavailable">
@@ -28,7 +28,7 @@ export function Handoff(props:Props&{peers?:boolean}){
   return <Board key={props.actor+'-'+props.sessionRev} {...props}/>
 }
 
-function Board({actor,sessionRev,onDraft}:Props){
+function Board({actor,sessionRev,onDraft,ticket}:Props){
   const [state,setState]=useState<HandoffState>()
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
@@ -38,7 +38,7 @@ function Board({actor,sessionRev,onDraft}:Props){
   // Neither the disclosure preview nor a private source selection is restored.
   const [replies,setReplies]=useState<Record<string,string>>({})
   const [folder,setFolder]=useState<'in'|'out'>()
-  const [target,setTarget]=useState(()=>linked('ticket'))
+  const [target,setTarget]=useState(()=>ticket||linked('ticket'))
   const [highlight,setHighlight]=useState('')
   const [writeFirst,setWriteFirst]=useState<boolean>()
   const active=useRef(false)
@@ -71,7 +71,7 @@ function Board({actor,sessionRev,onDraft}:Props){
         Object.fromEntries(Object.entries(prev).filter(([key])=>valid.has(key))))
       setState({jobs:result.jobs,tickets:result.tickets,recipients:result.recipients,team:result.team,
         offers:result.offers,progressJobs:result.progressJobs})
-      setWriteFirst(old=>old??(!linked('ticket')&&(!!linked('job')||!result.tickets.length)))
+      setWriteFirst(old=>old??(!ticket&&!linked('ticket')&&(!!linked('job')||!result.tickets.length)))
       // Choose once, so an automatic refresh cannot switch folders while typing.
       setFolder(old=>old??(result.tickets.length&&!result.tickets.some(t=>t.recipient===actor)?'out':'in'))
       if(cmd&&cmd.op!=='preview'&&cmd.op!=='draft'&&cmd.op!=='offer'&&cmd.op!=='unlist'){
@@ -96,6 +96,7 @@ function Board({actor,sessionRev,onDraft}:Props){
   useEffect(()=>{
     const refresh=()=>{if(!document.hidden&&!reading.current)void load()}
     const changing=()=>{
+      if(ticket)return
       setTarget(linked('ticket'))
       setJob(linked('job'))
       setHighlight('')

@@ -1,3 +1,4 @@
+import {onTaskChange} from './runtime-changes.ts'
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {CheckCircle2,ChevronDown,FileUp,LoaderCircle,Play,RefreshCw,ShieldCheck} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
@@ -67,8 +68,9 @@ function InlineExecution({actor,sessionRev,goal,runId='',onUpdate,onAsk,onClose}
   const active=run&&ongoing(run.status)
   useEffect(()=>{
     if(!id)return
+    const unsubscribe=onTaskChange('work',load,()=>!!(reading.current||writing.current))
     const timer=setInterval(()=>{if(!document.hidden)void load()},active?1400:15_000)
-    return ()=>clearInterval(timer)
+    return ()=>{unsubscribe();clearInterval(timer)}
   },[id,active,load])
   const notify=useRef(onUpdate)
   useEffect(()=>{notify.current=onUpdate},[onUpdate])
@@ -211,6 +213,10 @@ function RunInput({d,set,state,rev,busy,warn,start,reload}:EditorProps){
 type OutputProps=Pick<Props,'onAsk'|'onClose'>&{run:Run;busy:boolean;sampleUsed:boolean;execute:(action:Action)=>Promise<void>;revise:()=>void}
 function RunOutput({run:r,busy,execute,sampleUsed,revise,onClose,onAsk}:OutputProps){
   const [key,choose]=useState('')
+  const href='#/studio?run='+encodeURIComponent(r.id)
+  const expiresAt=Date.parse(r.approval?.expires??'')
+  if(r.status==='approval'&&!(expiresAt>Date.now()))
+    return <p role="status">确认已过期，未授权执行。<a className="text-button" href={href}>去执行中心核对记录</a></p>
   const refs=reportReferences(r)
   const reference=refs.find(ref=>ref.key===key)
   const waiting=ongoing(r.status)
@@ -228,8 +234,8 @@ function RunOutput({run:r,busy,execute,sampleUsed,revise,onClose,onAsk}:OutputPr
       <b>{r.approval.target} · {r.approval.tool}</b>
       <pre>{r.approval.args}</pre>
       <p>此工具可能修改业务数据。请在 {timeLabel(r.approval.expires)} 前核对所有参数。</p>
-      <button className="btn primary" type="button" disabled={busy||Date.parse(r.approval.expires)<=Date.now()}
-        onClick={()=>void execute({op:'approve',...stamp})}><ShieldCheck size={15}/>确认并调用一次</button>
+      <button className="btn primary" type="button" disabled={busy}
+        onClick={()=>{if(expiresAt>Date.now())void execute({op:'approve',...stamp})}}><ShieldCheck size={15}/>确认并调用一次</button>
     </>}
     {waiting?<div className="hr-line">
       <span>{r.status==='approval'?'等待确认调用':r.trace.at(-1)?.title??'等待工作进程接手'}</span>
@@ -246,7 +252,9 @@ function RunOutput({run:r,busy,execute,sampleUsed,revise,onClose,onAsk}:OutputPr
       </Overlay>}
       {r.computed&&<Result text={r.computed}/>}
       {r.hint&&<small>{r.hint}</small>}
-      {r.status==='unknown'&&<p>请先到原服务核实，再在执行中心登记回执，避免重复调用。</p>}
+      {r.status==='unknown'&&<p>请先到原服务核实，避免重复调用。
+        <a className="text-button" href={href}>去执行中心登记回执</a>
+      </p>}
       {r.verification&&<p>{r.verification.outcome==='recorded'?'已确认办理':'确认无办理记录'} · {r.verification.evidence}</p>}
     </>}
     {!!r.trace.length&&<details>

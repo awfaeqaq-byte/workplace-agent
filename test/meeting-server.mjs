@@ -9,7 +9,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
 import assert from 'node:assert/strict'
 
-export async function withTestWorkbench(check,{codex=false,desktopFixture=false}={}){
+export async function withTestWorkbench(check,{codex=false,desktopFixture=false,studioPeer,ticketPeer}={}){
   const out='.local/research-check'
   await mkdir(out,{recursive:true})
   const build=process.env.NEXUS_UI_DIR ?? 'dist'
@@ -26,6 +26,22 @@ export async function withTestWorkbench(check,{codex=false,desktopFixture=false}
   assert.notEqual(port,4321)
   const root='http://127.0.0.1:'+port
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('NEXUS_')))
+  if(ticketPeer){
+    assert.match(ticketPeer.base,/^http:\/\/127\.0\.0\.1:\d+$/)
+    assert.match(ticketPeer.secret,/^[a-f0-9]{64}$/)
+    env.NEXUS_BRIDGE_TOKEN=ticketPeer.secret
+    env.NEXUS_BRIDGE_CONFIG=resolve(dir,'test-bridge.json')
+    await writeFile(env.NEXUS_BRIDGE_CONFIG,JSON.stringify({base:ticketPeer.base,name:'本机工单服务',
+      tokenEnv:'NEXUS_BRIDGE_TOKEN',kinds:['ticket_note'],actors:['director']}),{flag:'wx',mode:0o600})
+  }
+  if(studioPeer){
+    // Allow only the explicitly supplied, ephemeral model peer. Keep real integrations out.
+    assert.match(studioPeer.origin,/^http:\/\/127\.0\.0\.1:\d+$/)
+    const {models}=studioPeer.services
+    assert.deepEqual(models.map(m=>m.endpoint),[studioPeer.origin+'/chat/completions'])
+    env.NEXUS_INTEGRATIONS=resolve(dir,'test-integrations.json')
+    await writeFile(env.NEXUS_INTEGRATIONS,JSON.stringify({models}),{mode:0o600,flag:'wx'})
+  }
   if(codex){
     const stub=resolve(dir,'fixture.cjs')
     const fixture=new URL('./fixtures/desktop-pages.mjs',import.meta.url)
@@ -94,7 +110,7 @@ console.log(JSON.stringify({type:'turn.completed'}))
       await p.goto(root+'/codex-pair/'+id+'?to=home')
       await p.waitForURL(root+'/#/home')
     }
-    await check({root,out,browser,ctx,p,api,btn,settled,clip,session,pairHome})
+    await check({root,out,browser,ctx,p,api,btn,settled,clip,session,pairHome,testDataDir:resolve(dir)})
     assert.deepEqual(errors,[])
   }finally{
     await browser?.close()

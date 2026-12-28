@@ -130,7 +130,12 @@ test('独立团队 · 代理登录、设备并发消费、授权边界、组织�
     assert.equal((await owner.session()).team,null)
     await owner.team({op:'join',code:proof.code,label:'重放测试'},401)
     await owner.team({op:'clear'})
-    assert.deepEqual(await owner.session(),demo)
+    // Polling services can become ready while invitations are being exercised.
+    // The original local identity must still be restored byte for byte.
+    const restored=await owner.session()
+    assert.ok(['starting','ready'].includes(demo.runtime))
+    assert.ok(['starting','ready'].includes(restored.runtime))
+    assert.deepEqual(restored,{...demo,runtime:restored.runtime})
     await sales.team({op:'logout'})
     assert.equal((await sales.session()).team,null)
     await spare.team({op:'invite',actor:'lin'},409)

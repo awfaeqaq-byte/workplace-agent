@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto'
 import type {Pool} from 'pg'
 import {z} from 'zod'
 import {teamRoles} from '../../shared/team.ts'
-import {initSchema,tx} from '../store.ts'
+import {initSchema,tx,type Client} from '../store.ts'
 import {initLiveStore} from '../live/store.ts'
 import {initHandoffs} from '../live/handoff.ts'
 import {initBridge} from '../bridge/store.ts'
@@ -17,6 +17,7 @@ const columns={
   team_devices:'tenant,actor',
   flows:'tenant,scope,rev,body,updated_at',
   live_jobs:'tenant,scope,id,body',
+  live_creates:'tenant,scope,request_id,job,fingerprint',
   live_handoffs:'id,tenant,job,source_rev,sender,recipient,question,excerpt,reply,rev,status,expires,updated',
   bridge_events:'tenant,scope,job,target,event,version,state,claimed_rev,at,processed',
   bridge_out:'id,tenant,scope,job,case_id,source_rev,kind,target,message,digest,endpoint,status,rev,receipt,note,expires,updated,next_at,report',
@@ -25,10 +26,11 @@ const columns={
   work_events:'tenant,scope,seq,at,title,revision',
   work_form_receipts:'tenant,scope,id,digest,receipt,at',
   studio_skills:'id,tenant,scope,body',
+  studio_request_keys:'tenant,scope,kind,request',
 } as const
 type Table=keyof typeof columns
 const tables=Object.keys(columns) as Table[]
-const optional=new Set<Table>(['work_files','work_events','work_form_receipts','studio_skills'])
+const optional=new Set<Table>(['work_files','work_events','work_form_receipts','studio_skills','live_creates'])
 type Row=Record<string,unknown>&{tenant:string}
 export type Snapshot={version:1;createdAt:string;data:Record<Table,Row[]>}
 export type Recovery={name:string;actor:string;code:string}
@@ -39,11 +41,16 @@ export function validateSnapshot(raw:unknown):Snapshot{
   const envelope=z.strictObject({version:z.literal(1),createdAt:z.iso.datetime(),data:z.record(z.string(),z.unknown())}).safeParse(raw)
   if(!envelope.success)invalid()
   const snapshot=raw as Snapshot
-  // Version 1 originally lacked form receipts and attached bridge reports.
+  // Older version 1 archives lack some receipts, request keys and bridge reports.
   // Fill only these legacy fields and keep rejecting unknown keys.
   if(!Object.hasOwn(snapshot.data,'work_form_receipts'))snapshot.data.work_form_receipts=[]
+  if(!Object.hasOwn(snapshot.data,'studio_request_keys'))snapshot.data.studio_request_keys=[]
+  if(!Object.hasOwn(snapshot.data,'live_creates'))snapshot.data.live_creates=[]
   if(Object.keys(snapshot.data).length!==tables.length)invalid()
   const teams=new Set<string>()
+  const requests=new Set<string>()
+  const requestId=z.uuid()
+  const jobs=new Map<string,string>()
   for(const table of tables){
     const expected=columns[table].split(',').sort().join(',')
     if(!Array.isArray(snapshot.data[table]))invalid()
@@ -60,11 +67,47 @@ export function validateSnapshot(raw:unknown):Snapshot{
       if(table==='team_devices'&&!team.safeParse(row.actor).success)invalid()
       if('scope' in row&&typeof row.scope!=='string')invalid()
       if('body' in row&&(!row.body||typeof row.body!=='object'||Array.isArray(row.body)))invalid()
-      if(table==='live_jobs'&&(row.body as {id?:string}).id!==row.id)invalid()
+      if(table==='live_jobs'){
+        if((row.body as {id?:string}).id!==row.id||!requestId.safeParse(row.id).success)invalid()
+        jobs.set(String(row.id).toLowerCase(),JSON.stringify([row.tenant,row.scope]))
+      }
+      if(table==='live_creates'){
+        // A spent key has no body or device grant. A live receipt must still
+        // resolve to a job in the exact same team and role.
+        if(!teamRoles.some(role=>row.scope==='live-'+role)||!requestId.safeParse(row.request_id).success||
+          !requestId.safeParse(row.job).success)invalid()
+        const scope=jobs.get(String(row.job).toLowerCase())
+        if(row.fingerprint===null?scope!==undefined:scope!==JSON.stringify([row.tenant,row.scope])||
+          typeof row.fingerprint!=='string'||!/^\\x[a-f0-9]{64}$/.test(row.fingerprint))invalid()
+        const ref=JSON.stringify([row.tenant,row.scope,String(row.request_id).toLowerCase()])
+        if(requests.has(ref))invalid()
+        requests.add(ref)
+      }
+      if(table==='studio_request_keys'){
+        if(!teamRoles.some(role=>row.scope==='studio-'+role)||!['create','track'].includes(String(row.kind))||
+          typeof row.kind!=='string'||!requestId.safeParse(row.request).success)invalid()
+        const ref=JSON.stringify([row.tenant,row.scope,row.kind,String(row.request).toLowerCase()])
+        if(requests.has(ref))invalid()
+        requests.add(ref)
+      }
     }
   }
   if(!teams.size)invalid()
   return snapshot
+}
+
+// A stopped workspace can predate the request ledger. Back up only operation
+// IDs left in its tables, without initializing a runtime or modifying the DB.
+async function requestKeys(c:Client){
+  const source:string[]=[]
+  const exists=async (name:string)=>(await c.query('SELECT to_regclass($1) AS rel',[name])).rows[0].rel
+  if(await exists('studio_request_keys'))
+    source.push('SELECT tenant,scope,kind,request FROM studio_request_keys')
+  if(await exists('studio_runs'))
+    source.push("SELECT tenant,scope,'create'::text AS kind,key AS request FROM studio_runs")
+  if(await exists('studio_watches'))
+    source.push("SELECT tenant,scope,'track'::text AS kind,request::uuid FROM studio_watches WHERE pg_input_is_valid(request,'uuid')")
+  return source.length?'('+source.join(' UNION ')+') AS saved_keys':undefined
 }
 
 export async function snapshotTeams(pool:Pool):Promise<Snapshot>{
@@ -75,12 +118,14 @@ export async function snapshotTeams(pool:Pool):Promise<Snapshot>{
     for(const table of tables){
       data[table]=[]
       if(optional.has(table)&&!(await c.query('SELECT to_regclass($1) AS rel',[table])).rows[0].rel)continue
+      const source=table==='studio_request_keys'?await requestKeys(c):table
+      if(!source)continue
       let projection=(table==='team_devices'?'DISTINCT ':'')+columns[table]
       if(table==='bridge_out'&&!(await c.query("SELECT 1 FROM pg_attribute WHERE attrelid='bridge_out'::regclass AND attname='report' AND NOT attisdropped")).rowCount)
         projection=projection.replace(/,report$/,',NULL::jsonb AS report')
       const condition=table==='flows'?" AND (scope LIKE 'companion-%' OR scope LIKE 'conversation-%')":''
       await c.query(`DECLARE nexus_snapshot NO SCROLL CURSOR FOR SELECT to_jsonb(t) AS row FROM
-        (SELECT `+projection+' FROM '+table+' WHERE tenant IN (SELECT tenant FROM team_spaces)'+condition+') t')
+        (SELECT `+projection+' FROM '+source+' WHERE tenant IN (SELECT tenant FROM team_spaces)'+condition+') t')
       try{
         for(;;){
           const part=await c.query<{row:Row}>('FETCH FORWARD 24 FROM nexus_snapshot')

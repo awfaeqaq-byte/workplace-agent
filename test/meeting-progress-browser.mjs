@@ -85,6 +85,28 @@ await withTestWorkbench(async({p,ctx,api,browser,btn,root,clip})=>{
   }
   await action.getByRole('button',{name:'核对接单进度'}).click()
   await panel.getByText('未发起正式协作').waitFor()
+  // UI fixtures only. The scheduler/lease path is exercised against
+  // PostgreSQL in live-review-recovery.test.ts, not in a real team.
+  const reviewAt=new Date(Date.now()-2000).toISOString(),retryAt=new Date(Date.now()+60_000).toISOString()
+  const scheduled={status:'failed',reviewAt,reviewRecovery:{state:'scheduled',reviewAt,attempts:0,retryAt}}
+  await p.route('**/v1/live',route=>route.fulfill({json:{jobs:[{...job,...scheduled,reviewedAt:reviewAt,nextAt:retryAt}]}}),{times:1})
+  await button(panel,'关闭').click()
+  await action.getByText(/第 1 次本机补查/).waitFor()
+  const fixture=row=>p.route('**/v1/meetings/progress',route=>route.fulfill({
+    json:{...view,rows:[{...view.rows[0],reviewAt,...row}]}
+  }),{times:1})
+  await fixture({state:'failed',recovery:scheduled})
+  await open()
+  await panel.getByText(/第 1 次本机补查/).waitFor()
+  assert.equal(await link(panel,'查看到点复查记录').count(),0)
+  const checkedAt=new Date().toISOString()
+  await fixture({state:'reviewed',checkedAt,recovery:{status:'active',reviewAt,
+    reviewRecovery:{state:'recovered',reviewAt,attempts:1,recoveredAt:checkedAt}}})
+  await refresh(/仍需核实结果/)
+  await panel.getByText('已到点复查，待凭证').waitFor()
+  await link(panel,'查看到点复查记录').waitFor()
+  hide(await panel.innerText(),'已登记凭证并办结',hidden,phrase)
+  console.log('PASS appointment retry and recovery labels, retained evidence and separate closure')
   await p.reload()
   await open()
   await panel.getByText('未发起正式协作').waitFor()

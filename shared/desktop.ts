@@ -1,3 +1,4 @@
+import type {TurnStatus} from './runtime-turn.ts'
 export type DesktopPlan={action:'run'|'open'|'answer';summary:string;value:string}
 // Scoped to one request and the current displayed document. Link refs are
 // transient handles, never URLs or selectors provided by the model.
@@ -20,8 +21,15 @@ export type DesktopState={
   files:{path:string;size:number}[];job:DesktopJob|null
   feedSupported?:boolean;feed?:FeedResult;screenSupported?:boolean
   observationSupported?:boolean;observation?:DesktopObservation;reply?:string
+  taskSupported?:boolean;operationsSupported?:boolean;terminalTaskSupported?:boolean;task?:DesktopTask
 }
 export type DesktopPage={title:string;url:string;text:string}
+// Safe on reconnect. No page content, account identity, view handle or prompt.
+export type DesktopTask=TurnStatus<'read'|'open'|'analyze'|'choose'|'visit'|'feed'|'terminal',
+  'executing'|'exited'|'command_failed'|'timeout'|'output_limit'|
+  'navigating'|'navigated'|'checking_feed'|'switching_feed'|FeedResult['state']|
+  'reading'|'thinking'|'opening'|DesktopObservation['state']|
+  'no_match'|'selection_failed'|'summary_unavailable'|'opened_no_summary'>
 export const desktopKeys=['Enter','Backspace','Tab','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Escape','Delete','Home','End','PageUp','PageDown','Space'] as const
 export type DesktopInput=
   | {kind:'click'|'move';x:number;y:number}

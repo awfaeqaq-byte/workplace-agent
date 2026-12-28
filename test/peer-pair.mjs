@@ -118,13 +118,17 @@ async function makeDevice(name){
     const state=await res.json()
     assert.equal(state.enabled,true)
     assert.equal(state.origin,origin)
+    if(state.peerBinding)headers['x-peer-binding']=state.peerBinding
+    else delete headers['x-peer-binding']
     return state
   }
   async function contacts(){
     const res=await ctx.get(endpoint+'/contacts',{headers})
     assert.equal(res.status(),200)
     assert.match(res.headers()['cache-control'],/no-store/)
-    return res.json()
+    const {peerBinding,...directory}=await res.json()
+    assert.equal(peerBinding,headers['x-peer-binding'])
+    return directory
   }
   return {start,stop,pair,call,contacts,checkIsolation,close:async()=>{await stop();await ctx.dispose()}}
 }

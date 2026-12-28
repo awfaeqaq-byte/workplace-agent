@@ -2,15 +2,18 @@ import {workspaceStamp} from '../shared/workspace-stamp.ts'
 import {readTeamIdentity,registerTeam} from './team/index.ts'
 import type {TeamIdentity} from '../shared/team.ts'
 import {registerBridge} from './bridge/index.ts'
-import Fastify, {type FastifyRequest} from 'fastify'
+import Fastify, {type FastifyReply,type FastifyRequest} from 'fastify'
 import cookie from '@fastify/cookie'
 import files from '@fastify/static'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { randomBytes,createHash } from 'node:crypto'
-import type { ServerResponse } from 'node:http'
-import type { Pool,PoolClient } from 'pg'
+import {RuntimeStreams} from './runtime/streams.ts'
+import {initTaskChanges} from './runtime/changes.ts'
+import {RuntimeHealth} from './runtime/health.ts'
+import {listenForChanges} from './runtime/events.ts'
+import type { Pool } from 'pg'
 import { z } from 'zod'
 import {isCalendarZone} from '../shared/live-calendar.ts'
 import { people, type Actor } from '../shared/flows.ts'
@@ -18,6 +21,8 @@ import { execute, fresh, getDraft, insertTask, load, project } from './sales.ts'
 import { changeFlow,flowView,oaRoute } from './flows.ts'
 import { answerProgress } from './progress.ts'
 import {registerCompanion} from './companion/index.ts'
+import {registerNotices} from './notices/index.ts'
+import {registerRuntimeOverview} from './runtime/overview.ts'
 import {today} from './today.ts'
 import {reviewBriefing,reviewFeed} from './review-feed.ts'
 import {registerStudio} from './kernel/http.ts'
@@ -28,7 +33,7 @@ import {registerDesktop} from './desktop/http.ts'
 import {registerPeers} from './peers/http.ts'
 import {codexEnabled} from './chat/codex.ts'
 import { registerAssistant } from './chat/http.ts'
-import { fail, notify, scoped, setScope, tx, type Context } from './store.ts'
+import { checkSession, fail, notify, scoped, setScope, tx, type Context } from './store.ts'
 
 const idOf=(secret:string)=>createHash('sha256').update(secret).digest('hex')
 const readOnly='GET'
@@ -58,50 +63,18 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
   // on disk. Only a matching, identified Codex launcher injects it in the UI.
   const revision=process.env.NEXUS_BUILD_ID
   const uiBuild=instance&&owner&&codexEnabled()&&revision&&/^[a-f0-9]{64}$/.test(revision)?revision:undefined
-  const stream=new Map<ServerResponse,Context>()
-  let watcher:PoolClient|undefined, closing=false
-  const announce=(target:string,scope:string)=>{
-    for(const [channel,s] of stream) {
-      if(s.tenant!==target || channel.destroyed)continue
-      if(scope==='identity'){
-        channel.write('event: identity\ndata: {}\n\n')
-        channel.end()
-        stream.delete(channel)
-      }else if(scope.startsWith('conversation-')?scope==='conversation-'+s.actor:
-        (['sales','memory','meeting','oa','pricing','supply','policy','bid','discovery','market'].includes(scope) && s.actor==='lin') || s.actor==='director'){
-        // No task id, name, business field, count or hidden role-specific update in SSE.
-        channel.write('event: refresh\ndata: {}\n\n')
-      }
-    }
-  }
-  const listen=async()=>{
-    if(closing)return
-    watcher=await pool.connect()
-    watcher.on('notification',e=>{
-      const m=JSON.parse(e.payload??'{}')
-      announce(m.tenant,m.scope)
-    })
-    watcher.on('error',()=>{
-      watcher?.release(true)
-      watcher=undefined
-      if(!closing)setTimeout(()=>void listen().catch(()=>{}),1500).unref()
-    })
-    await watcher.query('LISTEN nexus_changes')
-  }
-  await listen()
-  const heartbeat=setInterval(()=>{
-    for(const [c] of stream)if(!c.destroyed)c.write(': connected\n\n')
-  },15_000)
-  heartbeat.unref()
+  const streams=new RuntimeStreams()
+  const health=new RuntimeHealth()
+  let unlisten:(()=>Promise<void>)|undefined
+  let heartbeat:NodeJS.Timeout|undefined
+  app.addHook('onReady',async()=>{
+    unlisten=await listenForChanges(pool,health,streams.announce,streams.resync)
+    heartbeat=setInterval(streams.heartbeat,15_000).unref()
+  })
   app.addHook('preClose',async()=>{
-    closing=true
     clearInterval(heartbeat)
-    for(const [channel] of stream)channel.end()
-    stream.clear()
-    if(watcher){
-      await watcher.query('UNLISTEN nexus_changes').catch(()=>{})
-      watcher.release(true);watcher=undefined
-    }
+    streams.close()
+    await unlisten?.()
   })
 
   app.addHook('onRequest',async(req,reply)=>{
@@ -162,17 +135,23 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
   const desktop=registerDesktop(app,pool,auth,paired,instance)
   registerPeers(app,pool,auth,paired)
   const workspaces=registerAssistant(app,pool,auth,paired,!!desktop)
-  await registerTeam(app,pool,auth,{key:cookieId,secure:!!proxy,expire:s=>workspaces.expire(s)})
-  await registerLive(app,pool,auth)
-  const meetings=await registerMeetings(app,pool,auth,paired)
-  await registerBridge(app,pool,auth)
-  await registerCompanion(app,pool,auth)
-  await registerStudio(app,pool,auth,paired)
+  await registerTeam(app,pool,auth,{key:cookieId,secure:!!proxy,expire:s=>{
+    meetings.expire(s)
+    return workspaces.expire(s)
+  }})
+  await registerLive(app,pool,auth,health)
+  const meetings=await registerMeetings(app,pool,auth,paired,undefined,streams.meetingChanged)
+  const receiptProgress=await registerBridge(app,pool,auth,health)
+  await registerCompanion(app,pool,auth,health)
+  await registerStudio(app,pool,auth,paired,health)
+  registerNotices(app,pool,auth,paired,meetings.pending,ok=>health.record('notices',ok),receiptProgress)
+  await initTaskChanges(pool)
+  registerRuntimeOverview(app,pool,auth,health,receiptProgress)
   app.get('/v1/today',async req=>{
     const user=await auth(req)
     if(req.headers['x-session-revision']!==String(user.rev))fail(409,'请刷新后查看当前岗位。')
     const pending=await meetings.count(user)
-    const state=await today(pool,user)
+    const state=await today(pool,user,undefined,receiptProgress)
     if(pending)state.focus.unshift({id:'meeting',title:pending+' 份会议邀请待答复',href:'#/meeting-desk',
       reason:'先审阅邀请范围，同意后才能查看选段',level:'reply',area:'meeting',at:state.at})
     return state
@@ -195,14 +174,14 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
   })
   app.get('/v1/health',async()=>{
     await pool.query('SELECT 1')
-    return {application:'nexus-workbench',version:'0.15.0-rc.2',profile:process.env.NEXUS_PUBLIC_ORIGIN?'team':'local',workers:workers(),database:'PostgreSQL',mode:'local-demo',instance,
+    return {application:'nexus-workbench',version:'0.15.0-rc.2',profile:process.env.NEXUS_PUBLIC_ORIGIN?'team':'local',workers:workers(),runtime:health.snapshot().state,database:'PostgreSQL',mode:'local-demo',instance,
       codexPairing:instance&&codexEnabled()?'instance':undefined}
   })
   app.get('/favicon.ico',async(_req,reply)=>reply.redirect('/nexus.svg'))
   app.get('/v1/session',async(req,reply)=>{
     let s=await identity(req)
     if(s===null)return {actor:'guest',rev:0,workers:0,team:null}
-    if(s?.team)return {actor:s.actor,rev:s.rev,workers:workers(),team:s.team}
+    if(s?.team)return {actor:s.actor,rev:s.rev,workers:workers(),runtime:health.snapshot().state,team:s.team}
     if(s && !req.cookies[cookieId] && req.cookies[oldCookie]){
       // Migrate a previously authenticated same-port demo without losing its progress.
       reply.setCookie(cookieId,req.cookies[oldCookie]!,{httpOnly:true,sameSite:'strict',path:'/v1',maxAge:30*86400})
@@ -221,7 +200,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     // A fresh local cookie can have the same role and revision as the previous
     // one. Distinguish their in-memory forms without exposing a tenant or token.
     const localScope=localSessionLabel(s.tenant)
-    return {actor:s.actor,rev:s.rev,workers:workers(),localScope,uiBuild,localDesktop:desktop?true:undefined,peerContacts:codexEnabled()||undefined}
+    return {actor:s.actor,rev:s.rev,workers:workers(),runtime:health.snapshot().state,localScope,uiBuild,localDesktop:desktop?true:undefined,peerContacts:codexEnabled()||undefined}
   })
   // This is the one explicit simulator control, not an enterprise sign-in endpoint.
   app.post('/v1/demo/actor',async(req)=>{
@@ -237,15 +216,22 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     await Promise.all([workspaces.expire(s),desktop?.expire(s)])
     return result
   })
-  app.get('/v1/stream',async(req,reply)=>{
+  async function subscribe(req:FastifyRequest,reply:FastifyReply){
     const s=await auth(req)
-    reply.hijack()
-    const r=reply.raw
-    r.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','Connection':'keep-alive','X-Accel-Buffering':'no'})
-    r.write('retry: 1800\nevent: ready\ndata: {}\n\n')
-    stream.set(r,s)
-    r.once('close',()=>stream.delete(r))
-  })
+    // Register while holding the identity lock so a revocation between the
+    // cookie lookup and subscription cannot leave a stale listener behind.
+    await tx(pool,async c=>{
+      await checkSession(c,s)
+      reply.hijack()
+      const r=reply.raw
+      r.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','Connection':'keep-alive','X-Accel-Buffering':'no'})
+      streams.attach(r,s,!!desktop&&req.routeOptions.url==='/v1/chat/stream'&&paired(req),
+        s.team?Date.parse(s.team.expiresAt):Infinity)
+    })
+  }
+  // Keep the existing pairing cookie scoped to /v1/chat.
+  app.get('/v1/stream',{exposeHeadRoute:false},subscribe)
+  app.get('/v1/chat/stream',{exposeHeadRoute:false},subscribe)
   app.get('/v1/sales',async req=>{
     const s=await auth(req)
     return scoped(pool,s,'sales',async c=>project(c,s))

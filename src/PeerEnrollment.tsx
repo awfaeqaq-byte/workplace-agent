@@ -73,7 +73,7 @@ export function Join({send,busy,origin,pending}:Actions&{origin:string;pending?:
 }
 
 type Invitation={origin:string;member:string;code:string;expires:number}
-type Identity={origin:string;as:string;peers:string[];sessionRev:number}
+type Identity={origin:string;as:string;peers:string[];sessionRev:number;peerBinding?:string}
 export function Invite(props:Identity&{busy:boolean}){
   const [open,setOpen]=useState(false)
   return <>
@@ -82,7 +82,7 @@ export function Invite(props:Identity&{busy:boolean}){
   </>
 }
 
-function InviteForm({origin,as,peers,sessionRev,close}:Identity&{close:()=>void}){
+function InviteForm({origin,as,peers,sessionRev,peerBinding,close}:Identity&{close:()=>void}){
   const [member,setMember]=useState('')
   const [review,setReview]=useState(false)
   const [invite,setInvite]=useState<Invitation>()
@@ -113,7 +113,8 @@ function InviteForm({origin,as,peers,sessionRev,close}:Identity&{close:()=>void}
     setBusy(true);setError('');setCopied(false)
     try{
       const res=await workspaceFetch('/v1/chat/peers',{method:'POST',cache:'no-store',
-        headers:{'x-session-revision':String(sessionRev),'content-type':'application/json'},
+        headers:{'x-session-revision':String(sessionRev),'content-type':'application/json',
+          ...(peerBinding?{'x-peer-binding':peerBinding}:{})},
         body:JSON.stringify({op:'invite',as,member,confirmed:true}),
         signal:AbortSignal.any([task.signal,AbortSignal.timeout(18000)])})
       const value=await res.json()

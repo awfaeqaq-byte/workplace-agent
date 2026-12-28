@@ -97,7 +97,7 @@ export async function readDesktopFile(directory:string,path:string):Promise<Buff
   }catch{throw Error('文件不可读或已发生变化，请刷新后重试。')}
 }
 
-export async function writeDesktopFile(directory:string,path:string,bytes:Buffer):Promise<void>{
+export async function writeDesktopFile(directory:string,path:string,bytes:Buffer,signal?:AbortSignal):Promise<void>{
   if(typeof path!=='string'||!validName(path))throw Error('请使用单个有效文件名导入。')
   if(!Buffer.isBuffer(bytes))throw Error('文件内容无效。')
   if(bytes.length>maxBytes)throw Error(tooBig)
@@ -105,9 +105,13 @@ export async function writeDesktopFile(directory:string,path:string,bytes:Buffer
   const full=join(root,path)
   let created=false
   try{
+    signal?.throwIfAborted()
     await using file=await open(full,'wx',0o600)
     created=true
-    await file.writeFile(bytes)
+    // Opening a file can outlast the owning desktop. Only remove a file
+    // created by this request, never a pre-existing file with the same name.
+    signal?.throwIfAborted()
+    await file.writeFile(bytes,{signal})
   }catch(error){
     if(created)await unlink(full).catch(()=>{})
     if((error as NodeJS.ErrnoException).code==='EEXIST')throw Error('同名文件已存在，请换个文件名。')

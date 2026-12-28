@@ -7,7 +7,15 @@ import {parseRecord} from '../eval/json.ts'
 import type {LocalDesktopBrowser} from './browser.ts'
 
 type Browser=Pick<LocalDesktopBrowser,'observe'|'follow'>
-type Result={observation:DesktopObservation;reply:string}
+export type DesktopTools={
+  readView:()=>Promise<DesktopObservation>
+  openVisible?:(ref:string)=>Promise<DesktopObservation>
+}
+type Result={
+  observation:DesktopObservation
+  reply:string
+  outcome?:'no_match'|'selection_failed'|'summary_unavailable'
+}
 const unavailable={
   blocked:'无法安全读取这个页面。请在云电脑里核对是否有登录、验证或访问限制。',
   stale:'云电脑画面已变化，无法确认这次操作的结果。请核对当前页面后再试。',
@@ -46,7 +54,16 @@ const select='只选择满足 goal 的单个普通站内链接，ref 必须来�
 const describe='仅根据 page 的可见证据用简洁中文纯文本回答。若链接已打开，只描述新页内容。没有证据时明确说缺少什么。不要声称进行了任何操作，不输出链接、编号或敏感信息。'
 const answer=z.strictObject({reply:z.string()})
 
-export async function desktopAssist(goal:string,browser:Browser,view:string,signal:AbortSignal,generate=codexGenerate):Promise<Result>{
+// Compatibility boundary. Bind the current view here because observe(view,
+// target) can navigate even when a caller only meant to inspect the page.
+export function desktopAssist(goal:string,browser:Browser,view:string,signal:AbortSignal,generate=codexGenerate):Promise<Result>{
+  return investigateDesktop(goal,{
+    readView:()=>browser.observe(view,undefined,signal),
+    openVisible:allowsPageNavigation(goal)?ref=>browser.follow(view,ref,signal):undefined
+  },signal,generate)
+}
+
+export async function investigateDesktop(goal:string,tools:DesktopTools,signal:AbortSignal,generate=codexGenerate):Promise<Result>{
   signal.throwIfAborted()
   if(!goal.trim()||goal.length>2000||!safe(goal))throw Error('请缩短问题，移除凭证、网址或受限内容后重试。')
 
@@ -75,26 +92,26 @@ export async function desktopAssist(goal:string,browser:Browser,view:string,sign
     finally{signal.throwIfAborted()}
   }
 
-  // Never pass the user's words as the optional exact target: observe with
-  // a target can itself navigate. A model may only nominate one live ref.
-  const initial=await read(()=>browser.observe(view,undefined,signal))
+  const initial=await read(()=>tools.readView())
   if('reply' in initial)return initial
   let {observation}=initial
   if(observation.state!=='seen')return failure('stale')
   let receipt=''
   if(allowsPageNavigation(goal)){
+    const openVisible=tools.openVisible
+    if(!openVisible)return {observation,outcome:'no_match',reply:'本轮只能查看当前页面，未打开新链接。'}
     const links=candidates(observation.links)
-    if(!links.length)return {observation,reply:'画面中没有可唯一识别的站内链接，未打开新页面。'}
+    if(!links.length)return {observation,outcome:'no_match',reply:'画面中没有可唯一识别的站内链接，未打开新页面。'}
     const selection=z.strictObject({ref:z.enum(['',...links.map(link=>link.ref)])})
     const choice=await infer(select,{...observation,links},selection)
-    if(!choice)return {observation,reply:'未收到有效的链接选择，未打开新页面。请检查 Codex 连接后重试。'}
+    if(!choice)return {observation,outcome:'selection_failed',reply:'未收到有效的链接选择，未打开新页面。请检查 Codex 连接后重试。'}
     const link=links.find(candidate=>candidate.ref===choice.ref)
-    if(!link)return {observation,reply:'目前没有足够依据选择链接，未打开新页面。请指明链接名称。'}
-    const next=await read(()=>browser.follow(view,link.ref,signal))
+    if(!link)return {observation,outcome:'no_match',reply:'目前没有足够依据选择链接，未打开新页面。请指明链接名称。'}
+    const next=await read(()=>openVisible(link.ref))
     if('reply' in next)return next
     observation=next.observation
     if(observation.state!=='opened'||initial.observation.host!==observation.host||
-      observation.target!==undefined&&observation.target!==link.label)return failure('stale')
+      observation.target!==link.label)return failure('stale')
     receipt='已在云电脑打开「'+link.label+'」。'
   }
 
@@ -103,7 +120,7 @@ export async function desktopAssist(goal:string,browser:Browser,view:string,sign
   const page={...observation,links:observation.links.map(link=>link.label)}
   const reply=(await infer(describe,page,answer))?.reply.trim()
   if(!reply||reply.length>1600||!safe(reply)||/@e\d+|已(?:经)?(?:替你|帮你|为你)?(?:打开|点击|提交|执行|发送|支付)/u.test(reply)){
-    return {observation,reply:receipt+'暂时没有可用的页面摘要，请在云电脑查看当前画面。'}
+    return {observation,outcome:'summary_unavailable',reply:receipt+'暂时没有可用的页面摘要，请在云电脑查看当前画面。'}
   }
   return {observation,reply:receipt+reply}
 }

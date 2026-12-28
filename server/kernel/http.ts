@@ -1,3 +1,4 @@
+import type {RuntimeHealth} from '../runtime/health.ts'
 import type {FastifyInstance,FastifyRequest} from 'fastify'
 import type {Pool} from 'pg'
 import {z} from 'zod'
@@ -9,16 +10,26 @@ import {catalog,codexEntry,requireService} from './catalog.ts'
 import {listRemote} from './mcp.ts'
 import {change,enqueue,enterprise,initStudio,owned,readJobMaterial,readStudio,scope} from './store.ts'
 import {reviewExcerpt,type ReportPreview} from '../../shared/kernel.ts'
-import {manageWatch,startWatches} from './watches.ts'
+import {manageWatch,startWatches,watchDetail} from './watches.ts'
 import {startStudio} from './runtime.ts'
 
-export async function registerStudio(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean){
+export async function registerStudio(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean,health?:RuntimeHealth){
   await initStudio(pool)
   registerStudioFiles(app,pool,auth)
   let worker:ReturnType<typeof startStudio>|undefined
   let watches:ReturnType<typeof startWatches>|undefined
-  app.addHook('onReady',async()=>{worker=startStudio(pool);watches=startWatches(pool)})
+  app.addHook('onReady',async()=>{worker=startStudio(pool,health);watches=startWatches(pool,health)})
   app.addHook('preClose',async()=>{await Promise.all([worker?.close(),watches?.close()])})
+  const watchSelection=z.strictObject({id:z.uuid()})
+  app.get('/v1/studio/watch',async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store')
+    const s=await auth(req)
+    if(!req.headers['x-workspace-scope']||req.headers['x-session-revision']!==String(s.rev))
+      fail(409,'请先确认设备和登录身份。')
+    const result=watchSelection.safeParse(req.query)
+    if(!result.success)fail(422,'请选择一项持续复算。')
+    return watchDetail(pool,s,result.data.id)
+  })
   app.post('/v1/studio/watch',async req=>{
     const s=await auth(req)
     if(req.headers['x-session-revision']!==String(s.rev))fail(409,'请先确认设备和登录身份。')

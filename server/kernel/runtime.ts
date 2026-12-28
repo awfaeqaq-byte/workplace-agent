@@ -1,7 +1,10 @@
+import {pickDue} from '../runtime/dispatch.ts'
 import {randomUUID} from 'node:crypto'
 import type {Pool} from 'pg'
 import type {Intent,Run} from '../../shared/kernel.ts'
 import {fail,setScope,tx,type Client} from '../store.ts'
+import type {RuntimeHealth} from '../runtime/health.ts'
+import {startPolling} from '../runtime/polling.ts'
 import {catalog,requireService} from './catalog.ts'
 import {selectModel} from './models.ts'
 import {invokeRemote} from './mcp.ts'
@@ -12,32 +15,36 @@ const leaseMs=30000
 const extend=()=>new Date(Date.now()+leaseMs).toISOString()
 export type Claim=Row&{lease:string;input:Intent}
 const unknown='请求可能已送达，未取得可靠回执。请到原服务核对，系统不会自动重发。'
+const interruptedRead='外部读取中断。为避免重复外发，请核对后重新授权。'
+function resetProgress(r:Run){
+  delete r.computed;delete r.code;delete r.answer;delete r.checks;delete r.hint;delete r.columns;delete r.skill
+}
 function end(row:Row,status:Run['status'],issue?:string){
   row.lease=null
   row.body.status=status
   row.body.issue=issue
   if(issue)event(row.body,{title:status==='unknown'?'结果待核实':'任务已停止',detail:issue,tool:'stop',status:'error'})
 }
-export async function claimOne(pool:Pool):Promise<Claim|undefined>{
+async function claimDue(pool:Pool):Promise<Claim|'settled'|undefined>{
   return tx(pool,async c=>{
-    const {rows:[row]}=await c.query<Row>('SELECT * FROM studio_runs WHERE due<=clock_timestamp() ORDER BY due,id LIMIT 1 FOR UPDATE SKIP LOCKED')
+    const row=await pickDue<Row>(c,'studio')
     if(!row)return
     await setScope(c,row.identity.tenant,scope(row.identity))
     const r=row.body
     const expired=r.approval&&Date.parse(r.approval.expires)<=Date.now()
     const resuming=r.status==='running'
     if(row.attempted||r.status==='approval'||expired||!row.input||resuming&&(!!row.input.external||!!row.input.public)){
-      end(row,row.attempted?'unknown':'failed',row.attempted?unknown:resuming?'外部读取中断。为避免重复外发，请核对后重新授权。':'确认已过期，未执行。')
+      end(row,row.attempted?'unknown':'failed',row.attempted?unknown:resuming?interruptedRead:'确认已过期，未执行。')
       await writeRow(c,row)
-      return
+      return 'settled' as const
     }
     if(resuming){
       if(r.trace.some(e=>e.tool==='recover')){
         end(row,'failed','第二次执行仍被中断，请检查服务状态。')
         await writeRow(c,row)
-        return
+        return 'settled' as const
       }
-      delete r.computed;delete r.code;delete r.answer;delete r.checks;delete r.hint
+      resetProgress(r)
       event(r,{tool:'recover',title:'恢复处理',detail:'上一轮中断，重新读取同一版资料。',status:'wait'})
     }
     r.status='running'
@@ -46,38 +53,59 @@ export async function claimOne(pool:Pool):Promise<Claim|undefined>{
     return row as Claim
   })
 }
+export async function claimOne(pool:Pool):Promise<Claim|undefined>{
+  // A settled approval is not an empty queue. Drain a bounded backlog per
+  // pass without holding locks or a tenant's RLS scope across different runs.
+  for(let n=0;n<16;n++){
+    const result=await claimDue(pool)
+    if(result!=='settled')return result
+  }
+}
+const leaseLost='任务已停止、租约已过期或已被其他进程接管。'
 async function locked(c:Client,job:Claim){
-  const {rows:[row]}=await c.query<Row>('SELECT * FROM studio_runs WHERE id=$1 AND lease=$2 AND due>clock_timestamp() FOR UPDATE',[job.id,job.lease])
-  if(!row?.input||row.body.status!=='running')fail(409,'任务已停止或已被其他进程接管。')
+  // A locking scan may evaluate its predicate before another session releases
+  // the row. Check the deadline after the lock is actually held.
+  const {rows:[row]}=await c.query<Row>(`WITH held AS MATERIALIZED (
+    SELECT * FROM studio_runs WHERE id=$1 AND lease=$2 AND body->>'status'='running' FOR UPDATE
+  ) SELECT * FROM held WHERE due>clock_timestamp()`,[job.id,job.lease])
   return row
 }
 export async function checkpoint(pool:Pool,job:Claim,change?:(row:Row)=>void,finish=false){
   const s=job.identity
   return owned(pool,s,async c=>{
     const row=await locked(c,job)
+    if(!row?.input)fail(409,leaseLost)
     await checkSource(c,s,job.ref)
     const skill=await checkSkill(c,job.input)
     if(!change){
-      await c.query('UPDATE studio_runs SET due=$1 WHERE id=$2',[extend(),job.id])
+      const saved=await c.query(`UPDATE studio_runs SET due=clock_timestamp()+$1::int*interval '1 millisecond'
+        WHERE id=$2 AND lease=$3 AND due>clock_timestamp()`,[leaseMs,job.id,job.lease])
+      if(!saved.rowCount)fail(409,leaseLost)
     }else{
       change(row)
-      await writeRow(c,row,finish?null:extend())
+      if(!await writeRow(c,row,finish?null:extend(),job.lease))fail(409,leaseLost)
     }
     return skill
   })
 }
-// Only a failure marker may be stored after a device has been revoked. Never
-// copy model text or a remote receipt into a revoked session in this path.
+// Never copy model text or a remote receipt into a revoked session here.
+// The next owner must revalidate the device, source and any approval.
 async function abandon(pool:Pool,job:Claim,reason:string,interrupted:boolean){
   await tx(pool,async c=>{
     await setScope(c,job.identity.tenant,scope(job.identity))
-    const {rows:[row]}=await c.query<Row>('SELECT * FROM studio_runs WHERE id=$1 AND lease=$2 FOR UPDATE',[job.id,job.lease])
+    const row=await locked(c,job)
     if(!row)return
     if(interrupted&&!row.attempted&&!row.input?.external&&!row.input?.public){
-      await writeRow(c,row,now())
+      // Voluntary shutdown is not a crash. Hand the lease back without
+      // consuming the single crash recovery or retaining partial results.
+      row.lease=null
+      row.body.status='queued'
+      resetProgress(row.body)
+      event(row.body,{tool:'queue',title:'已交回队列',detail:'本机服务关闭，恢复后将重新核对资料与授权。',status:'wait'})
+      await writeRow(c,row,now(),job.lease)
     }else{
-      end(row,row.attempted?'unknown':'failed',row.attempted?unknown:reason)
-      await writeRow(c,row)
+      end(row,row.attempted?'unknown':'failed',row.attempted?unknown:interrupted?interruptedRead:reason)
+      await writeRow(c,row,null,job.lease)
     }
   })
 }
@@ -86,11 +114,10 @@ export async function executeClaim(pool:Pool,job:Claim,stop:AbortSignal,closing:
   const invalid=new AbortController()
   const signal=AbortSignal.any([stop,invalid.signal,timeout])
   const {input,identity:s}=job
-  let checking=false
+  let checking:Promise<void>|undefined
   const keepAlive=setInterval(()=>{
     if(checking||signal.aborted)return
-    checking=true
-    void checkpoint(pool,job).catch(()=>invalid.abort()).finally(()=>{checking=false})
+    checking=checkpoint(pool,job).then(()=>{},()=>invalid.abort()).finally(()=>{checking=undefined})
   },5000)
   keepAlive.unref()
   const step:Step=async(e,patch)=>{
@@ -129,34 +156,40 @@ export async function executeClaim(pool:Pool,job:Claim,stop:AbortSignal,closing:
     }
   }catch(e){
     const message=timeout.aborted?'已达到 7 分钟运行上限，任务已停止。':invalid.signal.aborted?'设备、来源或程序已失效。':safeReason(e)
-    await abandon(pool,job,message,closing())
-  }finally{clearInterval(keepAlive)}
+    await abandon(pool,job,message,closing()&&stop.aborted&&!timeout.aborted&&!invalid.signal.aborted)
+  }finally{
+    clearInterval(keepAlive)
+    await checking
+  }
 }
 
-export function startStudio(pool:Pool){
-  const active=new Map<string,{controller:AbortController;done:Promise<void>}>()
-  let polling:Promise<void>|undefined,closed=false
+export function startStudio(pool:Pool,health?:RuntimeHealth){
+  // Two leases for the same run can briefly coexist while an old worker
+  // unwinds. Keep both accounted for until each individual promise settles.
+  const active=new Map<string,{id:string;controller:AbortController;done:Promise<void>}>()
+  const cancel=(id:string)=>{
+    for(const v of active.values())if(v.id===id)v.controller.abort()
+  }
+  let closed=false
   const report=()=>console.warn('[studio] 工作进程暂时无法连接，稍后复查。')
-  const kick=()=>{
-    if(closed||polling)return
-    polling=(async()=>{
+  const worker=startPolling({id:'studio',interval:1200,health,warn:report,
+    scan:async()=>{
       while(!closed&&active.size<2){
         const job=await claimOne(pool)
         if(!job)break
+        cancel(job.id)
         const controller=new AbortController()
         if(closed)controller.abort()
         const done=executeClaim(pool,job,controller.signal,()=>closed).catch(report).finally(()=>{
-          active.delete(job.id);kick()
+          active.delete(job.lease);worker.kick()
         })
-        active.set(job.id,{controller,done})
+        active.set(job.lease,{id:job.id,controller,done})
       }
-    })().catch(report).finally(()=>{polling=undefined})
-  }
-  const poll=setInterval(kick,1200)
-  poll.unref();kick()
-  return {kick,cancel:(id:string)=>active.get(id)?.controller.abort(),close:async()=>{
-    closed=true;clearInterval(poll);await polling
+    }})
+  return {kick:worker.kick,cancel,close:async()=>{
+    closed=true
     for(const v of active.values())v.controller.abort()
+    await worker.close()
     await Promise.all([...active.values()].map(v=>v.done))
   }}
 }

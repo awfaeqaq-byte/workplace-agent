@@ -246,6 +246,24 @@ test('工作区策略 · 旧帧到达时拒绝旧代次，新接管窗口不复�
   assert.equal(count,2)
 })
 
+test('工作区策略 · 后台标签自行关闭后，排队的关闭请求不能误关挪到原位置的其他标签',async()=>{
+  const ready=Promise.withResolvers<void>()
+  const active=Symbol(),target=Symbol(),other=Symbol()
+  const tabDocuments=[active,target,other]
+  const closed:symbol[]=[]
+  const d=localDesk({machineQueue:ready.promise,browser:{documentKey:active,tabDocuments,
+    input:async({index}:{index:number})=>{closed.push(tabDocuments[index])}}})
+  const client=randomUUID()
+  await d.control(client,stamp(d),'take')
+  const pending=d.input(client,stamp(d),{type:'closeTab',index:1})
+  tabDocuments.splice(1,1)
+  ready.resolve()
+  await assert.rejects(pending,{statusCode:409})
+  assert.deepEqual(closed,[])
+  await d.input(client,stamp(d),{type:'closeTab',index:1})
+  assert.deepEqual(closed,[other])
+})
+
 test('工作区策略 · 并发预览共用一次截图，切换标签时旧帧和新帧交错也只交付新屏幕',async()=>{
   const first=Promise.withResolvers<Buffer>(),second=Promise.withResolvers<Buffer>()
   let shots=0

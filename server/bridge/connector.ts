@@ -1,5 +1,7 @@
 import {readFile} from 'node:fs/promises'
-import {createHash} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
+import {request as httpRequest,type IncomingMessage} from 'node:http'
+import {request as httpsRequest} from 'node:https'
 import {z} from 'zod'
 import {actionLabels,objectName,type BusinessAction,type Kind} from '../../shared/bridge.ts'
 import {people,type Actor} from '../../shared/flows.ts'
@@ -35,7 +37,7 @@ export async function readConfig(){
     const secret=process.env[v.tokenEnv]
     if(!secret||!/^[!-~]{16,2048}$/.test(secret))throw Error()
     const root=base.href.replace(/\/+$/,'')
-    return {...v,root,secret,endpoint:hash(root+'|'+v.tokenEnv)}
+    return {...v,root,secret,endpoint:hash(root+'|'+v.tokenEnv),worker:randomUUID()}
   }catch{console.warn('[bridge] 企业端配置无效，仅启用回调接收。')}
 }
 const uncertain=(note:string):Ack=>({status:'unknown',receipt:'',note})
@@ -43,18 +45,25 @@ export async function request(service:Connector,action:BusinessAction,method:'PO
   const {id,kind,target,digest:fingerprint,message}=action
   const path=method==='GET'?'/actions/'+id:kind==='ticket_note'?'/tickets/'+target+'/notes':'/customers/'+target+'/follow-ups'
   try{
-    const res=await fetch(service.root+path,{
-      method,signal:AbortSignal.timeout(service.timeoutMs),credentials:'omit',redirect:'error',
-      headers:{authorization:'Bearer '+service.secret,accept:'application/json',
-        ...(method==='POST'?{'content-type':'application/json','idempotency-key':id}:{})},
-      ...(method==='POST'?{body:JSON.stringify({id,kind,target,message,digest:fingerprint})}:{})
+    // Fetch may replay a request on HTTP 421 even with redirect:'error'.
+    // The HTTP client here issues exactly one request and follows no redirects.
+    const bytesToSend=method==='POST'?Buffer.from(JSON.stringify({id,kind,target,message,digest:fingerprint})):undefined
+    const send=service.root.startsWith('https:')?httpsRequest:httpRequest
+    const res=await new Promise<IncomingMessage>((resolve,reject)=>{
+      const req=send(service.root+path,{
+        method,signal:AbortSignal.timeout(service.timeoutMs),
+        headers:{authorization:'Bearer '+service.secret,accept:'application/json',
+          ...(bytesToSend?{'content-type':'application/json','content-length':bytesToSend.length,'idempotency-key':id}:{})}
+      },resolve)
+      req.once('error',reject)
+      req.end(bytesToSend)
     })
-    if(!res.ok||!res.body||!/^application\/json\b/i.test(res.headers.get('content-type')||'')){
-      await res.body?.cancel()
+    if(!res.statusCode||res.statusCode<200||res.statusCode>=300||!/^application\/json\s*(?:;|$)/i.test(res.headers['content-type']||'')){
+      res.destroy()
       return uncertain('未找到可核对的回执，不重发。')
     }
     let bytes=Buffer.alloc(0)
-    for await(const chunk of res.body){
+    for await(const chunk of res){
       if(bytes.length+chunk.byteLength>8192)return uncertain('回执超出允许长度。')
       bytes=Buffer.concat([bytes,chunk])
     }

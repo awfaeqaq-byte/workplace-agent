@@ -34,7 +34,7 @@ const fixture='<!doctype html><meta charset="utf-8"><title>客户资料</title>'
   '<button onclick="alert(1)">提示窗口</button>'+
   '<div style="height:850px"></div><button>下方操作</button><p>尾部材料</p>'
 
-async function setup(t:TestContext,acceptDownloads=true){
+async function setup(t:TestContext,acceptDownloads=true,validating?:(url:string)=>Promise<void>){
   // Ephemeral context, synthetic fulfilments only. No real profile, user
   // browser, listening server, external resource or operating-system files.
   const context=await browser.newContext({viewport:{width:1060,height:610},acceptDownloads,serviceWorkers:'block',offline:true})
@@ -49,7 +49,7 @@ async function setup(t:TestContext,acceptDownloads=true){
   })
   const files:{name:string;bytes:Buffer}[]=[],log:string[]=[]
   const desk=new DeskBrowser(context,{
-    validateUrl:async s=>{if(new URL(s).origin!=='https://desk.test')throw Error('禁止跨站');return s},
+    validateUrl:async s=>{if(new URL(s).origin!=='https://desk.test')throw Error('禁止跨站');await validating?.(s);return s},
     download:async(name,bytes)=>{files.push({name,bytes})},status:x=>{log.push(x)}
   })
   const act=(tool:WebAction['tool'],target='',value='',signal=new AbortController().signal)=>desk.act({tool,target,value},signal)
@@ -164,6 +164,77 @@ test('隔离浏览器 · 下载只交付缓冲区，超过 8 MB 不保存',async
   assert.equal(files.length,1)
 })
 
+test('隔离浏览器 · 截图完成前同址重载，拒绝将旧画面交给新页面',async t=>{
+  const {desk,page}=await setup(t)
+  const screenshot=page.screenshot.bind(page)
+  t.mock.method(page,'screenshot',async(...args:Parameters<typeof screenshot>)=>{
+    const old=await screenshot(...args)
+    await page.reload()
+    await page.evaluate(()=>{document.body.textContent='已切换到新的记录'})
+    return old
+  },{times:1})
+  await assert.rejects(desk.frame(),/重新读取/)
+  assert.ok((await desk.frame()).length>0)
+  assert.match(await desk.observe(),/已切换到新的记录/)
+})
+
+test('隔离浏览器 · 读取标题期间后台标签同址重载，不混用过期标题与现有标签',async t=>{
+  const {desk,page,context}=await setup(t)
+  const active=await context.newPage()
+  await active.goto(initial+'next')
+  const title=page.title.bind(page)
+  t.mock.method(page,'title',async()=>{
+    const old=await title()
+    await page.reload()
+    await page.evaluate(()=>{document.title='新记录'})
+    return old
+  },{times:1})
+  await assert.rejects(desk.viewport(),/重新读取/)
+  const vp=await desk.viewport()
+  assert.equal(vp.tabs[0].title,'新记录')
+  assert.equal(vp.title,'单据明细')
+})
+
+test('隔离浏览器 · 接管画面绑定外部标签和拖放终点，编辑值与旁边的时钟更新不打断操作',async t=>{
+  const {desk,page}=await setup(t)
+  await page.setContent(`<article><label for="field">甲仓</label><input id="field"></article>
+    <ul><li data-id="r2"><time>10</time><button aria-labelledby="caption">查看</button></li></ul><span id="caption">甲单</span>`)
+  const center=async(selector:string)=>{
+    const box=await page.locator(selector).boundingBox()
+    assert.ok(box)
+    return {x:box.x+box.width/2,y:box.y+box.height/2}
+  }
+  const start=await center('input'),end=await center('button')
+  const code=desk.viewedFrames.code(await desk.frame(true))
+  assert.ok(code)
+  await page.locator('input').fill('接管时自己填入的值')
+  await page.locator('time').evaluate(el=>{el.textContent='11'})
+  const hit=(p:typeof start)=>desk.acceptsFrame(code,{type:'click',...p})
+  assert.equal(await hit(start),true)
+  assert.equal(await hit(end),true)
+  await page.locator('#caption').evaluate(el=>{el.textContent='乙单'})
+  assert.equal(await hit(end),false)
+  assert.equal(await desk.acceptsFrame(code,{type:'drag',...start,toX:end.x,toY:end.y}),false)
+  await page.locator('label').evaluate(el=>{el.textContent='乙仓'})
+  assert.equal(await hit(start),false)
+})
+
+test('隔离浏览器 · 长文字编辑跨过旧截图回收仍可发送，重载和交还均撤销原画面',async t=>{
+  const {desk,page}=await setup(t)
+  const capture=async()=>desk.viewedFrames.code(await desk.frame(true))!
+  const old=await capture()
+  const typing={type:'text' as const,text:'仍在编辑'}
+  for(let i=0;i<25;i++)await capture()
+  assert.equal(await desk.acceptsFrame(old,typing),true)
+  assert.equal(await desk.acceptsFrame(old,{type:'click',x:5,y:5}),false)
+  await page.reload()
+  assert.equal(await desk.acceptsFrame(old,typing),false)
+  const current=await capture()
+  assert.equal(await desk.acceptsFrame(current,typing),true)
+  desk.viewedFrames.clear()
+  assert.equal(await desk.acceptsFrame(current,typing),false)
+})
+
 test('隔离浏览器 · 拦截未完成点击时中止，不排队补点或执行其他按键',async t=>{
   const {desk,act,page}=await setup(t)
   const target=id(await desk.observe(),'确认付款')
@@ -182,6 +253,264 @@ test('隔离浏览器 · 拦截未完成点击时中止，不排队补点或执�
   await page.locator('#cover').evaluate(el=>el.remove())
   await wait(400)
   assert.equal(page.url(),initial)
+})
+
+test('隔离浏览器 · 等待遮挡完整超时，移除遮挡后不补点，必须重读后操作',async t=>{
+  const {desk,act,page}=await setup(t)
+  await page.setContent('<button onclick="document.title+=1">查看详情</button>')
+  const target=id(await desk.observe(),'查看详情')
+  await page.evaluate(()=>{
+    const cover=document.createElement('div')
+    cover.id='cover'
+    cover.style.cssText='position:fixed;inset:0;z-index:1000'
+    document.body.append(cover)
+  })
+  await assert.rejects(act('click',target),/重新读取/)
+  await page.locator('#cover').evaluate(el=>el.remove())
+  await wait(550)
+  assert.equal(await page.title(),'')
+  await assert.rejects(desk.describe(target),/重新读取/)
+  await act('click',id(await desk.observe(),'查看详情'))
+  assert.equal(await page.title(),'1')
+})
+
+test('隔离浏览器 · 同一个按钮等待遮挡解除时改变用途，不按旧名称点击新目标',async t=>{
+  const {desk,act,page}=await setup(t)
+  await page.setContent('<button id="go" onclick="document.title=this.textContent">查看记录甲</button>')
+  const target=id(await desk.observe(),'查看记录甲')
+  await desk.describe(target)
+  await page.evaluate(()=>{
+    const cover=document.createElement('div')
+    cover.id='loading'
+    cover.style.cssText='position:fixed;inset:0;z-index:1000'
+    document.body.append(cover)
+  })
+  const pending=assert.rejects(act('click',target),/重新读取/)
+  await wait(180)
+  await page.evaluate(()=>{
+    document.querySelector('#go')!.textContent='查看记录乙'
+    document.querySelector('#loading')!.remove()
+  })
+  await pending
+  assert.equal(await page.title(),'')
+  await page.locator('#go').evaluate(e=>{e.textContent='查看记录甲'})
+  await assert.rejects(desk.describe(target),/重新读取/)
+  const fresh=id(await desk.observe(),'查看记录甲')
+  await act('click',fresh)
+  assert.equal(await page.title(),'查看记录甲')
+})
+
+test('隔离浏览器 · 按下指针时才换目标，也不能让最后的点击交给新记录',async t=>{
+  const {desk,act,page}=await setup(t)
+  await page.setContent(`<button onpointerdown="this.textContent='查看乙仓'" onclick="document.title=this.textContent">查看甲仓</button>`)
+  const target=id(await desk.observe(),'查看甲仓')
+  await desk.describe(target)
+  const result=await act('click',target).then(()=>'',e=>String(e.message))
+  assert.equal(await page.title(),'')
+  assert.match(result,/重新读取/)
+  await act('click',id(await desk.observe(),'查看乙仓'))
+  assert.equal(await page.title(),'查看乙仓')
+})
+
+test('隔离浏览器 · 按下指针后目标被替换，不把未送达的点击报告为成功',async t=>{
+  const {desk,act,page}=await setup(t)
+  await page.setContent(`<main onclick="document.title=this.textContent">
+    <button onpointerdown="this.outerHTML='<button>查看乙仓</button>'">查看甲仓</button></main>`)
+  const target=id(await desk.observe(),'查看甲仓')
+  await desk.describe(target)
+  await assert.rejects(act('click',target),/重新读取/)
+  assert.equal(await page.title(),'')
+})
+
+for(const [scenario,hook] of [
+  ['聚焦改名',`onfocus="this.setAttribute('aria-label','乙仓')"`],
+  ['聚焦跳到他人字段',`onfocus="document.getElementById('other').focus()"`],
+  ['写入前改名',`onbeforeinput="this.setAttribute('aria-label','乙仓')"`]
+])test('隔离浏览器 · '+scenario+'，旧表单不得把文字写错位置',async t=>{
+  const {desk,act,page}=await setup(t)
+  await page.setContent(`<label>甲仓<input ${hook}></label><label>乙仓<input id="other"></label>`)
+  const target=id(await desk.observe(),'甲仓')
+  await desk.describe(target)
+  const values=()=>page.evaluate(()=>Array.from(document.querySelectorAll('input'),el=>el.value))
+  const result=await act('fill',target,'甲仓单号').then(()=>'',e=>String(e.message))
+  assert.deepEqual(await values(),['',''])
+  assert.match(result,/重新读取/)
+  await act('fill',id(await desk.observe(),'乙仓'),'已核对')
+  assert.equal((await values()).join(''),'已核对')
+})
+
+test('隔离浏览器 · 网页明确拒绝输入，不得报告已填写',async t=>{
+  const {desk,act,page}=await setup(t)
+  await page.setContent('<input aria-label="编号" onbeforeinput="event.preventDefault()">')
+  const target=id(await desk.observe(),'编号')
+  await desk.describe(target)
+  await assert.rejects(act('fill',target,'123'),/重新读取|未接受/)
+  assert.equal(await page.locator('input').inputValue(),'')
+  await assert.rejects(desk.describe(target),/重新读取/)
+})
+
+test('隔离浏览器 · 缺失的下拉选项不能等到控件换人后补选',async t=>{
+  const {desk,act,page}=await setup(t)
+  await page.setContent('<select aria-label="甲仓"><option value="a">已核对</option></select>')
+  const target=id(await desk.observe(),'甲仓')
+  const attempted=act('fill',target,'b').then(()=>'',e=>String(e.message))
+  await wait(160)
+  await page.evaluate(()=>{
+    const select=document.querySelector('select')!
+    select.setAttribute('aria-label','乙仓')
+    select.add(new Option('待核对','b'))
+  })
+  const result=await attempted
+  assert.equal(await page.locator('select').inputValue(),'a')
+  assert.match(result,/选项|重新读取/)
+  await act('fill',id(await desk.observe(),'乙仓'),'b')
+  assert.equal(await page.locator('select').inputValue(),'b')
+})
+
+test('隔离浏览器 · 虚拟表格换行和输入标签换人使之前的同名控件作废',async t=>{
+  const {desk,page}=await setup(t)
+  await page.setContent('<table><tr><td id="r">甲仓</td><td><button>查看</button></td></tr></table>'+
+    '<label for="x">甲仓数量</label><input id="x" placeholder="库存">')
+  const view=await desk.observe()
+  const row=id(view,'查看'),field=id(view,'甲仓数量')
+  await page.evaluate(()=>{
+    document.querySelector('#r')!.textContent='乙仓'
+    document.querySelector('label')!.textContent='乙仓数量'
+  })
+  await assert.rejects(desk.describe(row),/重新读取/)
+  await assert.rejects(desk.describe(field),/重新读取/)
+})
+
+for(const change of ['弹出标签','同址重载'])test('隔离浏览器 · 核验地址时'+change+'，不把导航交给变化后的标签页',async t=>{
+  const checking=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>()
+  const {desk,page,context,act}=await setup(t,true,async url=>{
+    if(url.endsWith('/next')){checking.resolve();await resume.promise}
+  })
+  const pending=assert.rejects(act('open',initial+'next'),/重新读取/)
+  await checking.promise
+  const tab=change==='弹出标签'?await context.newPage():page
+  if(tab===page)await page.reload()
+  const current=tab.url()
+  resume.resolve()
+  await pending
+  assert.equal(tab.url(),current)
+  assert.equal(page.url(),initial)
+  await act('open',initial+'next')
+  assert.equal((await desk.viewport()).url,initial+'next')
+})
+
+test('隔离浏览器 · 渲染进程崩溃后，原文档和旧编号均失效',async t=>{
+  const {desk,page,context}=await setup(t)
+  const target=id(await desk.observe(),'站内跳转')
+  const key=desk.documentKey!,version=desk.pageVersion
+  assert.equal(desk.hasDocument(key,initial),true)
+  const session=await context.newCDPSession(page)
+  const crashed=page.waitForEvent('crash',{timeout:5000})
+  void session.send('Page.crash').catch(()=>{})
+  await crashed
+  assert.equal(desk.hasDocument(key,initial),false)
+  assert.notEqual(desk.pageVersion,version)
+  assert.equal(desk.pageExcerpt,'')
+  await assert.rejects(desk.describe(target),/重新读取/)
+  await desk.input({type:'reload'})
+  assert.equal(context.pages().length,1)
+  assert.notEqual(context.pages()[0],page)
+  assert.notEqual(desk.documentKey,key)
+  assert.match(await desk.observe(),/今日路线/)
+})
+
+test('隔离浏览器 · 最后一个页面关闭后旧操作失败，但不把后续新请求永久锁住',async t=>{
+  const {desk,act,page}=await setup(t)
+  const target=id(await desk.observe(),'站内跳转')
+  await page.close()
+  await assert.rejects(act('click',target),/关闭|重新读取/)
+  await act('open',initial+'next')
+  assert.match(await desk.observe(),/单据明细/)
+  await assert.rejects(act('click',target),/重新读取/)
+})
+
+test('隔离浏览器 · 只读字段等待期间即使复用为别人的输入框也不能补写',async t=>{
+  const {desk,act,page}=await setup(t)
+  await page.setContent('<label for="x">甲仓</label><input id="x" readonly>')
+  const target=id(await desk.observe(),'甲仓')
+  await desk.describe(target)
+  const pending=act('fill',target,'甲仓内容').then(()=>'',e=>String(e.message))
+  await wait(180)
+  await page.evaluate(()=>{
+    document.querySelector('label')!.textContent='乙仓'
+    document.querySelector('input')!.readOnly=false
+  })
+  const result=await pending
+  assert.match(result,/只读|重新读取|可编辑/)
+  assert.equal(await page.locator('input').inputValue(),'')
+  await act('fill',id(await desk.observe(),'乙仓'),'乙仓内容')
+  assert.equal(await page.locator('input').inputValue(),'乙仓内容')
+})
+
+test('隔离浏览器 · 一轮读取中内容和无障碍名称改变，不能把甲的描述指向乙的控件',async t=>{
+  const {desk,act,page}=await setup(t)
+  await page.setContent('<p>甲仓记录</p><button aria-label="查看甲仓" onclick="document.title=this.ariaLabel">查看</button>')
+  // Pause only delivery of Chromium's real accessibility snapshot. Both
+  // the DOM and the returned handle are from the actual offline page.
+  const capture=page.ariaSnapshotJSON.bind(page)
+  let first=true
+  page.ariaSnapshotJSON=async options=>{
+    const result=await capture(options)
+    if(first){
+      first=false
+      await page.evaluate(()=>{
+        document.querySelector('p')!.textContent='乙仓记录'
+        document.querySelector('button')!.ariaLabel='查看乙仓'
+      })
+    }
+    return result
+  }
+  const snapshot=await desk.observe()
+  assert.doesNotMatch(snapshot,/甲仓/)
+  assert.match(snapshot,/乙仓记录/)
+  const target=id(snapshot,'查看乙仓')
+  await act('click',target)
+  assert.equal(await page.title(),'查看乙仓')
+})
+
+test('隔离浏览器 · 内嵌网页在读取中换人，不把旧名称绑定给新按钮',async t=>{
+  const {desk,act,page}=await setup(t)
+  await page.setContent('<iframe></iframe>')
+  const frame=page.frames()[1]
+  await frame.setContent('<button aria-label="甲仓" onclick="parent.document.title=this.ariaLabel">查看</button>')
+  const capture=page.ariaSnapshotJSON.bind(page)
+  t.mock.method(page,'ariaSnapshotJSON',async(...args:Parameters<typeof capture>)=>{
+    const result=await capture(...args)
+    await frame.locator('button').evaluate(button=>{button.ariaLabel='乙仓'})
+    return result
+  },{times:1})
+  const snapshot=await desk.observe()
+  assert.doesNotMatch(snapshot,/甲仓/)
+  const target=id(snapshot,'乙仓')
+  await desk.describe(target)
+  await act('click',target)
+  assert.equal(await page.title(),'乙仓')
+})
+
+test('隔离浏览器 · 同名内嵌表单刷新后旧的回车确认失效',async t=>{
+  const {desk,act,page}=await setup(t)
+  const frame='<form onsubmit="parent.document.title=\'已提交\';return false"><input name="code"><button>查询</button></form>'
+  await page.setContent('<iframe></iframe>')
+  const replace=async()=>{
+    const ready=page.waitForEvent('framenavigated',f=>f!==page.mainFrame())
+    await page.locator('iframe').evaluate((el,html)=>{(el as HTMLIFrameElement).srcdoc=html},frame)
+    await ready
+    await page.frameLocator('iframe').locator('input').focus()
+  }
+  await replace()
+  await desk.describe('Enter')
+  await replace()
+  const result=await act('press','Enter').then(()=>'',e=>String(e.message))
+  assert.equal(await page.title(),'')
+  assert.match(result,/重新读取/)
+  await desk.describe('Enter')
+  await act('press','Enter')
+  assert.equal(await page.title(),'已提交')
 })
 
 test('隔离浏览器 · 打开附件地址捕获下载，iframe 表单检视，刷新后的旧按键必须重新审查',async t=>{

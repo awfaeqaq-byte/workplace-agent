@@ -260,7 +260,18 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,btn,pairHome,out
   await desktop.waitFor({state:'hidden'})
   await p.goto(root+'/#/home?desktop=1')
   await desktopReady()
-  await collapse()
+  // The next action can win focus before a deferred "back to composer"
+  // callback runs. Reproduce that order in the same browser event loop.
+  assert.ok(await app('收起云电脑').evaluate(async button=>{
+    button.focus()
+    button.click()
+    await Promise.resolve()
+    const next=document.querySelector('button[aria-label="管家提醒"]')
+    next.focus()
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))
+    return document.activeElement===next
+  }),'the earlier desktop close must respect the next focused action')
+  await desktop.waitFor({state:'hidden'})
   await send('在你的云电脑上用 Python 计算价格.csv 的合计，生成汇总.txt')
   await desktop.getByText('计算价格合计，保存到汇总.txt。',{exact:true}).waitFor()
   assert.match(await command.inputValue(),/价格\.csv/)

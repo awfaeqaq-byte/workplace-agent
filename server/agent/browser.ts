@@ -1,11 +1,12 @@
 import {setTimeout as wait} from 'node:timers/promises'
-import type {BrowserContext,Download,ElementHandle,Page} from 'playwright'
+import type {BrowserContext,Download,ElementHandle,JSHandle,Page} from 'playwright'
 import type {WebAction,HumanInput,Viewport} from '../../shared/workspace.ts'
 import {clipAtWord,isSafeSuggestedSelector,sameCapturedTab} from '../upstream/orca/browser.ts'
 import {domQuietProbe,probeClickableItems} from '../upstream/orca/browser-probe.mjs'
 import {sensitive} from '../chat/content.ts'
 import {nativeSearchSite,privateWebInput} from '../../shared/web-intent.ts'
 import {linkCarriesCredential} from '../upstream/orca/support.ts'
+import {inspectFrameTargets,ViewedFrames} from './browser-frames.ts'
 
 type Hooks={
   validateUrl:(url:string)=>Promise<string>
@@ -113,7 +114,7 @@ async function* downloadBytes(d:Download){
 
 // Static browser-side readers only. Never return a form control's value,
 // passwords, session state, HTML or script to the planner.
-function elementDetail(node:Element){
+function elementDetail(node:Element,guard:'click'|'fill'|null=null){
   const el=node as HTMLElement
   const attr=(name:string)=>(el.getAttribute(name)||'').slice(0,200)
   const tag=el.localName
@@ -141,6 +142,14 @@ function elementDetail(node:Element){
   }
   const href=el.closest('a[href]') as HTMLAnchorElement|null
   const role=attr('role')
+  // A virtualized list may reuse the very same node for another record.
+  // Keep the visible row and associated labels in the internal binding,
+  // without ever reading a control's value or sending it to the planner.
+  const row=el.closest('tr,[role="row"],li,[role="listitem"],article')
+  const labels=(el as HTMLInputElement).labels
+  const identity=[attr('id'),attr('name'),attr('for'),text(row),
+    ...Array.from({length:Math.min(labels?.length??0,4)},(_,i)=>text(labels![i])),
+    ...attr('aria-labelledby').split(/\s+/).filter(Boolean).slice(0,4).map(id=>text(document.getElementById(id)))]
   const name=attr('aria-label')||attr('title')||attr('placeholder')||
     (!field?text(el):'')||attr('name')
   const formControls=form?Array.from({length:Math.min(28,form.elements.length)},(_,i)=>form.elements[i]).map(x=>
@@ -151,15 +160,52 @@ function elementDetail(node:Element){
   const style=getComputedStyle(el)
   const enabled=el.isConnected&&!fileOrHidden&&!el.matches(':disabled,[aria-disabled="true"]')&&
     el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&style.pointerEvents!=='none'
-  return {
-    tag,type,role,sensitive,file,enabled,field,name:name.slice(0,200),
+  const detail={
+    tag,type,role,sensitive,file,enabled,field,identity,name:name.slice(0,200),
+    readOnly:el.matches('input[readonly],textarea[readonly],[aria-readonly="true"]'),
     href:href?.href?.slice(0,500)||'',download:!!href?.hasAttribute('download'),
     action:attr('formaction')||(form?.action||'').slice(0,500),method:form?.method||'',
     text:text(context||el.parentElement),formControls,
     box:{x:rect.x,y:rect.y,width:rect.width,height:rect.height},
     choices:tag==='select'?Array.from({length:Math.min(12,(el as HTMLSelectElement).length)},(_,i)=>
-      (el as HTMLSelectElement).options[i].label.slice(0,40)):[]
+      (el as HTMLSelectElement).options[i].label.slice(0,40)):[],
+    release:null as (()=>boolean)|null
   }
+  if(!guard)return detail
+  // A page can recycle its control in pointerdown, focus or beforeinput,
+  // even after the browser's actionability checks. Guard one gesture only.
+  if(guard==='fill'&&!el.matches(':focus'))throw Error('Focus moved')
+  const key=(current:typeof detail)=>JSON.stringify({...current,box:null,release:null})
+  const original=key(detail)
+  let blocked=false,pressed=false,clicked=false,editing=false,entered=false
+  const events=guard==='fill'?['keydown','beforeinput','input']:['pointerdown','mousedown','pointerup','mouseup','click']
+  const check=(event:Event):void=>{
+    if(!event.isTrusted)return
+    const same=event.composedPath().includes(node)
+    if(guard==='click'){
+      if(!same&&!pressed)return
+      if(event.type==='pointerdown')pressed=true
+      if(event.type==='click')clicked=same
+    }else if(event.type==='beforeinput')editing=true
+    else if(event.type==='input'){entered=same;return}
+    try{
+      if(!blocked&&same&&(guard==='click'||el.matches(':focus'))&&key(elementDetail(node))===original)return
+    }catch{}
+    blocked=true
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }
+  for(const event of events)window.addEventListener(event,check,true)
+  // Check again after an input's own handler, before the browser inserts text.
+  if(guard==='fill')window.addEventListener('beforeinput',check)
+  const timeout=setTimeout(()=>detail.release?.(),8000)
+  detail.release=()=>{
+    clearTimeout(timeout)
+    for(const event of events)window.removeEventListener(event,check,true)
+    if(guard==='fill')window.removeEventListener('beforeinput',check)
+    return blocked||pressed&&!clicked||editing&&!entered
+  }
+  return detail
 }
 
 function visibleText(){
@@ -269,8 +315,25 @@ function visibleText(){
   return {body:parts.join('\n'),searchStatus,headings:searchStatus?[]:headings,
     excerpt:primary.join('\n'),reading:firstText<0?'':primary.slice(firstText).join('\n')}
 }
+// Accessibility extraction, visible text and handle binding take separate
+// round-trips. Detect in-place changes even when URL and tab stay the same.
+function observeChanges(){
+  let changed=false
+  const stop=()=>{changed=true;observer.disconnect()}
+  const observer=new MutationObserver(stop)
+  observer.observe(document,{subtree:true,childList:true,characterData:true,attributes:true,
+    attributeFilter:['aria-label','aria-labelledby','aria-hidden','aria-disabled','hidden','disabled','readonly',
+      'id','name','role','type','href','for','title','placeholder','action','formaction','download']})
+  const timeout=setTimeout(stop,12_000)
+  return ()=>{
+    clearTimeout(timeout)
+    const stable=!changed&&!observer.takeRecords().length
+    observer.disconnect()
+    return stable
+  }
+}
 function signature(d:Detail){
-  return JSON.stringify([d.tag,d.type,d.role,d.name,d.href,d.action,d.method,d.file,d.sensitive,d.download])
+  return JSON.stringify([d.tag,d.type,d.role,d.name,d.href,d.action,d.method,d.file,d.sensitive,d.download,d.identity,d.readOnly,d.choices])
 }
 function details(d:Detail){
   return [d.tag,d.type,d.role,d.name,d.sensitive?'敏感字段 password':'',d.file?'文件上传 file':'',
@@ -294,6 +357,12 @@ function collect(tree:AX[],width:number,height:number):Candidate[]{
   }
   return found.sort((a,b)=>Number(fields.has(b.role))-Number(fields.has(a.role)))
 }
+// A main-document mutation observer cannot see a child frame. Compare only
+// the actionable accessibility data we actually use, never form values.
+function childControls(candidates:Candidate[]){
+  return candidates.flatMap(({ax})=>ax?.ref?.startsWith('f')?
+    [[ax.ref,ax.role,ax.name,ax.placeholder,ax.checked,ax.selected]]:[])
+}
 
 /** One isolated Playwright context per workbench. The owning service installs
  * network routing, decides who may drive it, and closes it on teardown. */
@@ -305,7 +374,9 @@ export class DeskBrowser{
   // subsequent turn. Unlike a tab index, this handle dies on every reload,
   // including reloads of a background tab at exactly the same URL.
   private documents=new WeakMap<Page,symbol>()
+  private crashed=new WeakSet<Page>()
   get documentKey(){return this.page&&this.documents.get(this.page)}
+  get tabDocuments(){return this.context.pages().map(tab=>this.documents.get(tab))}
   // Check live tab identity without activating a tab or querying its DOM.
   // A sanitized or truncated address alone cannot certify a stored excerpt.
   hasDocument(key:symbol,url:string){
@@ -326,7 +397,11 @@ export class DeskBrowser{
   get searchResults(){return this.results.map(r=>({...r}))}
   private sequence=0
   private refs=new Map<string,Target>()
-  private inspected?:{target:string;detail:string;epoch:number;box?:Box}
+  private inspected?:{target:string;detail:string;epoch:number;box?:Box;focus?:Handle}
+  private clearInspection(){
+    void this.inspected?.focus?.dispose().catch(()=>{})
+    this.inspected=undefined
+  }
   get focusBox(){
     const prior=this.inspected
     return prior?.epoch===this.epoch?prior.box:undefined
@@ -386,6 +461,16 @@ export class DeskBrowser{
       this.documents.set(page,Symbol())
       if(page===this.page)this.invalidate()
     })
+    page.on('crash',()=>{
+      // Chromium can keep a crashed tab at its previous URL. A reload may
+      // recover that tab, but cannot restore its old evidence or controls.
+      this.documents.delete(page)
+      this.crashed.add(page)
+      if(page===this.page){
+        this.invalidate()
+        this.report('页面进程已停止，请刷新或打开新页面后重新读取。')
+      }
+    })
     page.on('filechooser',()=>{
       // Interception suppresses the native picker. No local file path is supplied.
       this.report('已阻止文件选择，不能上传本机文件。')
@@ -439,6 +524,29 @@ export class DeskBrowser{
     const p=this.current()
     return {tabId:p,targetId:this.epoch,url:p.url()}
   }
+  private async guardedInput(entry:Target,detail:string,before:ReturnType<DeskBrowser['stamp']>,
+    tool:'click'|'fill',signal:AbortSignal,send:()=>Promise<void>){
+    const pending=entry.node.evaluateHandle(elementDetail,tool)
+    const armed=await readWithin(pending,1600,signal).catch(error=>{
+      void pending.then(h=>h.evaluate(d=>d.release?.()).finally(()=>h.dispose())).catch(()=>{})
+      throw error
+    })
+    let blocked=false
+    try{
+      const current=await readWithin(armed.evaluate(d=>({...d,release:null})),1600,signal)
+      signal.throwIfAborted()
+      if(!sameCapturedTab(before,this.stamp())||!safeBinding(current)||signature(current)!==entry.signature||
+        entry.label+' | '+details(current)!==detail)return expired()
+      await send()
+    }finally{
+      // A navigation disposes the old execution context. For the same
+      // document, never infer success from an unresponsive target.
+      blocked=await readWithin(armed.evaluate(d=>d.release?.()??true),1200).catch(()=>before.targetId===this.epoch)
+      void armed.dispose().catch(()=>{})
+    }
+    if(blocked&&tool==='fill')throw Error('网页没有确认这次输入，请重新读取或由本人接管。')
+    if(blocked)return expired()
+  }
   private async capture(d:Download){
     const timer=setTimeout(()=>{void d.cancel().catch(()=>{})},30_000)
     try{
@@ -476,14 +584,26 @@ export class DeskBrowser{
     if(url&&url!=='about:blank')await this.navigate(url)
   }
   private async navigate(url:string,signal?:AbortSignal,expected?:Page){
+    let page=this.current()
+    const before=this.stamp()
+    if(expected&&expected!==page)return expired()
     const dest=checkWebAddress(await this.hooks.validateUrl(checkWebAddress(url)))
     signal?.throwIfAborted()
-    if(expected&&expected!==this.current())return expired()
+    if(!sameCapturedTab(before,this.stamp()))return expired()
+    if(this.crashed.has(page)){
+      // A crashed Playwright page cannot reload. Replace it only for an
+      // explicit navigation, after validating the destination as usual.
+      await page.close()
+      signal?.throwIfAborted()
+      page=await this.context.newPage()
+      signal?.throwIfAborted()
+      if(page!==this.current()||page.url()!=='about:blank')return expired()
+    }
     this.invalidate()
     const n=this.received
     let status=0
     try{
-      const response=await this.current().goto(dest,{waitUntil:'domcontentloaded',timeout:18_000,signal})
+      const response=await page.goto(dest,{waitUntil:'domcontentloaded',timeout:18_000,signal})
       status=response?.status()??0
     }
     catch{
@@ -495,22 +615,45 @@ export class DeskBrowser{
     if(status>=400)throw Error('页面未能正常加载（HTTP '+status+'），请检查网站是否可用。')
   }
   async viewport():Promise<Viewport>{
-    const p=this.current()
+    const p=this.current(),scene=this.scene
     const pages=this.context.pages().filter(t=>!t.isClosed())
+    // A tab can reload at exactly the same URL while we read its title.
+    // Background navigation does not invalidate the active document.
+    const documents=pages.map(t=>this.documents.get(t))
     const tabs=await Promise.all(pages.map(async t=>({
-      title:label(await t.title().catch(()=>''),150),url:publicUrl(t.url())
+      title:label(this.crashed.has(t)?'':await readWithin(t.title(),1800).catch(()=>''),150),url:publicUrl(t.url())
     })))
     const activeTab=pages.indexOf(p)
     if(activeTab<0)return expired()
     const size=p.viewportSize()??await p.evaluate(()=>({width:innerWidth,height:innerHeight}))
+    if(scene!==this.scene||p!==this.current()||pages.some((t,i)=>t.isClosed()||this.documents.get(t)!==documents[i]))return expired()
     return {...tabs[activeTab],...size,activeTab,tabs}
   }
-  async frame():Promise<Buffer>{
-    const p=this.current()
-    const bytes=await p.screenshot({type:'jpeg',quality:72,scale:'css',timeout:4500})
-    if(p!==this.current())return expired()
-    if(bytes.length>MAX_BYTES)throw Error('画面超过 8 MB，请调整窗口。')
-    return bytes
+  readonly viewedFrames=new ViewedFrames()
+  async acceptsFrame(code:string,input:HumanInput){
+    return readWithin(this.viewedFrames.accepts(code,input,this.documentKey,this.tabDocuments),1200).catch(()=>false)
+  }
+  async frame(controlled=false):Promise<Buffer>{
+    const p=this.current(),document=this.documentKey
+    const tabs=this.tabDocuments
+    let hit:JSHandle<ReturnType<typeof inspectFrameTargets>>|undefined
+    try{
+      if(controlled){
+        const pending=p.evaluateHandle(inspectFrameTargets)
+        hit=await readWithin(pending,1200).catch(error=>{
+          void pending.then(handle=>handle.dispose()).catch(()=>{})
+          throw error
+        })
+      }
+      const bytes=await p.screenshot({type:'jpeg',quality:72,scale:'css',timeout:4500})
+      if(!document||document!==this.documentKey||p!==this.current())return expired()
+      if(bytes.length>MAX_BYTES)throw Error('画面超过 8 MB，请调整窗口。')
+      if(hit){
+        this.viewedFrames.remember(bytes,document,tabs,hit)
+        hit=undefined
+      }
+      return bytes
+    }finally{if(hit)void hit.dispose().catch(()=>{})}
   }
 
   private async bind(p:Page,c:Candidate,width:number,height:number){
@@ -519,7 +662,7 @@ export class DeskBrowser{
       const locator=c.result?p.locator('a[href]').nth(c.result.anchor):
         c.ax?p.getByRef(c.ax.ref!):p.locator('css='+c.selector!)
       node=await locator.elementHandle({timeout:800}) as Handle
-      const d=await readWithin(node.evaluate(elementDetail),1600)
+      const d=await readWithin(node.evaluate(elementDetail,null),1600)
       if(!safeBinding(d)||!fits(d.box,width,height))return
       if(c.result&&(!d.href||d.href!==c.result.href||d.download||d.tag!=='a'))return
       const name=label(c.result?.title||c.ax?.name||d.name||c.ax?.placeholder||c.fallback||'未命名',76)
@@ -532,21 +675,24 @@ export class DeskBrowser{
     finally{if(node)await node.dispose().catch(()=>{})}
   }
   async observe():Promise<string>{
-    this.inspected=undefined
+    this.clearInspection()
     this.invalidate(false)
     // Orca brackets extraction with a tab identity check. Include navigation
     // generation to catch same-URL reloads and human switches between tabs.
     for(let attempt=0;attempt<2;attempt++){
       const p=this.current(),before=this.stamp()
       const targets:Target[]=[]
+      let changes:JSHandle<()=>boolean>|undefined
       let accepted=false
       try{
+        changes=await readWithin(p.evaluateHandle(observeChanges),1600)
         const [vp,tree,extra,{body,headings,excerpt,reading,searchStatus}]=await readWithin(Promise.all([
           this.viewport(),p.ariaSnapshotJSON({mode:'ai',boxes:true,timeout:4500}),
           p.evaluate(probeClickableItems).catch(()=>({items:[]})),
           p.evaluate(visibleText)
         ]),5200)
         const candidates=collect(tree as AX[],vp.width,vp.height)
+        const children=childControls(candidates)
         // Navigation menus can consume the entire candidate budget. Bind the
         // actual visible result anchors first, even on densely linked pages.
         // A public note title can be visible next to an authenticated link.
@@ -573,7 +719,12 @@ export class DeskBrowser{
             length+=line.length+1
           }
         }
-        if(!sameCapturedTab(before,this.stamp()))continue
+        if(children.length){
+          const latest=await p.ariaSnapshotJSON({mode:'ai',boxes:true,timeout:4500})
+          if(JSON.stringify(children)!==JSON.stringify(childControls(collect(latest as AX[],vp.width,vp.height))))continue
+        }
+        const stable=await readWithin(changes.evaluate(finish=>finish()),1200)
+        if(!stable||!sameCapturedTab(before,this.stamp()))continue
         this.excerpt=excerpt.length>=20?label(excerpt,1900):''
         // Use an exact prefix. clipAtWord adds an ellipsis at its own limit,
         // which would no longer be a verbatim substring on longer pages.
@@ -593,18 +744,19 @@ export class DeskBrowser{
       }catch{
         if(attempt===1)throw Error('暂时无法读取页面，请等待网页载入。')
       }finally{
+        if(changes)void changes.dispose().catch(()=>{})
         if(!accepted)for(const r of targets)void r.node.dispose().catch(()=>{})
       }
     }
     return expired()
   }
 
-  private async inspect(target:string){
+  private async inspect(target:string,bindFocus=false){
     const key=/^(?:@?e)?([1-9]\d{0,8})$|^\[([1-9]\d{0,8})\]$/i.exec(target.trim())
     if(key){
       const entry=this.refs.get(key[1]||key[2])
       if(!entry)return expired()
-      const d=await entry.node.evaluate(elementDetail).catch(()=>undefined)
+      const d=await entry.node.evaluate(elementDetail,null).catch(()=>undefined)
       if(!d||!safeBinding(d)||signature(d)!==entry.signature)return expired()
       if(entry.result){
         const current=(await this.current().evaluate(visibleText)).headings[entry.result.rank-1]
@@ -622,17 +774,26 @@ export class DeskBrowser{
     for(const f of p.frames().reverse()){
       const focus=f.locator(':focus').last()
       if(!await focus.count())continue
-      const d=await focus.evaluate(elementDetail,undefined,{timeout:800})
-      if(d.tag==='iframe')continue
-      return {entry:undefined,d,detail:'当前焦点 '+details(d)}
+      const node=await focus.elementHandle({timeout:800}) as Handle
+      let keep=false
+      try{
+        const d=await node.evaluate(elementDetail,null)
+        if(d.tag==='iframe')continue
+        keep=bindFocus
+        return {entry:undefined,d,detail:'当前焦点 '+details(d),focus:keep?node:undefined}
+      }finally{if(!keep)void node.dispose().catch(()=>{})}
     }
     return {entry:undefined,d:undefined,detail:'当前页面 '+label(await p.title(),150)}
   }
   async describe(target:string):Promise<string>{
     const epoch=this.epoch
-    const {detail,d,entry}=await readWithin(this.inspect(target),3500)
-    if(epoch!==this.epoch)return expired()
-    this.inspected={target,detail,epoch,box:entry?d?.box:undefined}
+    this.clearInspection()
+    const {detail,d,entry,focus}=await readWithin(this.inspect(target,true),3500)
+    if(epoch!==this.epoch){
+      void focus?.dispose().catch(()=>{})
+      return expired()
+    }
+    this.inspected={target,detail,epoch,box:entry?d?.box:undefined,focus}
     return detail
   }
   async act(a:WebAction&{resultSource?:symbol},signal:AbortSignal):Promise<string>{
@@ -640,10 +801,16 @@ export class DeskBrowser{
     if(this.inAction)throw Error('上一条网页操作尚未结束。')
     this.inAction=true
     this.lastEffect=''
-    const n=this.received
-    const before=this.stamp()
+    const n=this.received,epoch=this.epoch
     try{
+      if(a.tool==='open'&&(!this.page||this.page.isClosed())){
+        const page=await this.context.newPage()
+        signal.throwIfAborted()
+        if(page!==this.current()||page.url()!=='about:blank')return expired()
+      }
+      const before=this.stamp()
       const p=this.current()
+      if(this.crashed.has(p)&&a.tool!=='open')return expired()
       let result=''
       if(a.tool==='read')return '已读取当前标签页。'
       if(a.tool==='open'){
@@ -680,33 +847,55 @@ export class DeskBrowser{
         const options={timeout:3800,signal}
         if(a.tool==='press'){
           if(entry||!actionKeys.includes(a.target))throw Error('此按键不受支持。')
+          // A child document can reload without replacing the main frame.
+          // Equal field names are insufficient for a prior key approval.
+          if(prior?.focus){
+            const focused=await readWithin(prior.focus.evaluate(el=>el.isConnected&&el.matches(':focus')).catch(()=>false),1600,signal)
+            signal.throwIfAborted()
+            if(!focused||!sameCapturedTab(before,this.stamp()))return expired()
+          }
           await p.keyboard.press(a.target)
           result='已按 '+a.target+'。'
         }else{
           if(!entry||!d)return expired()
           if(a.tool==='click'){
+            // Actionability can wait on a loading overlay or animation.
+            // Re-read the original handle after that wait, before dispatch.
+            await entry.node.click({...options,trial:true})
+            const checked=await readWithin(this.inspect(a.target),3500,signal)
+            signal.throwIfAborted()
+            if(!sameCapturedTab(before,this.stamp())||checked.entry!==entry||checked.detail!==detail)return expired()
             if(a.resultSource){
               if(!entry.result||a.resultSource!==this.documentKey||d.download)return expired()
               if(this.context.pages().length>=8)throw Error('请先接管并关闭不用的标签页，已达到 8 个标签页上限。')
-              // Check normal click actionability without dispatching an
-              // event. Follow only this exact public anchor in a managed
-              // tab through the usual navigation and network policies.
-              await entry.node.click({...options,trial:true})
-              const checked=await this.inspect(a.target)
-              signal.throwIfAborted()
-              if(!sameCapturedTab(before,this.stamp())||checked.entry!==entry||
-                !d.href||d.href!==entry.result.href||checked.d?.href!==d.href)return expired()
+              // Follow only this exact public anchor in a managed tab.
+              if(!d.href||d.href!==entry.result.href||checked.d?.href!==d.href)return expired()
               const tab=await this.context.newPage()
               signal.throwIfAborted()
               if(p.isClosed()||this.documents.get(p)!==a.resultSource||tab!==this.current())return expired()
               await this.navigate(d.href,signal,tab)
-            }else await entry.node.click(options)
+            }else{
+              await this.guardedInput(entry,detail,before,'click',signal,()=>entry.node.click(options))
+            }
             result='已点击 '+entry.label+'。'
           }else{
-            if(!d.field||typeof a.value!=='string'||a.value.length>4000||!a.value.isWellFormed()||a.value.includes('\0'))
+            if(!d.field||d.readOnly||typeof a.value!=='string'||a.value.length>4000||!a.value.isWellFormed()||a.value.includes('\0'))
               throw Error('请用可编辑的控件，输入不超过 4000 字。')
-            if(d.tag==='select')await entry.node.selectOption(a.value,options)
-            else await entry.node.fill(a.value,options)
+            if(d.tag==='select'){
+              const available=await readWithin(entry.node.evaluate((node,value)=>
+                node instanceof HTMLSelectElement&&Array.from(node.options).some(o=>
+                  !o.matches(':disabled')&&(o.value===value||o.label===value)),a.value),1600,signal)
+              signal.throwIfAborted()
+              if(!available||!sameCapturedTab(before,this.stamp()))return expired()
+              await entry.node.selectOption(a.value,options)
+            }
+            else{
+              // Playwright fills text by focusing the field, then sending
+              // keystrokes to the page. Resolve any focus handoff first.
+              await entry.node.selectText(options)
+              signal.throwIfAborted()
+              await this.guardedInput(entry,detail,before,'fill',signal,()=>entry.node.fill(a.value,options))
+            }
             result='已填写 '+entry.label+'，没有追加按键。'
           }
         }
@@ -731,10 +920,13 @@ export class DeskBrowser{
       if(p!==this.page)result+=' 已切换标签页。'
       return this.lastEffect||result
     }catch(e){
+      // A failed or interrupted operation may already have changed the
+      // page. Do not leave its handles available for a blind retry.
+      if(epoch===this.epoch)this.invalidate()
       signal.throwIfAborted()
-      if(e instanceof Error&&/^(页面或控件|页面未能|当前输入|请用可编辑|此按键|请使用当前|滚动方向|不支持的|请输入完整|该地址)/.test(e.message))throw e
+      if(e instanceof Error&&/^(页面或控件|页面未能|网页没有确认|当前输入|请用可编辑|此按键|请使用当前|滚动方向|不支持的|请输入完整|该地址)/.test(e.message))throw e
       throw Error('网页操作未完成，可能未响应或控件已变化，请重新读取。')
-    }finally{this.inAction=false;this.inspected=undefined}
+    }finally{this.inAction=false;this.clearInspection()}
   }
   async input(e:HumanInput):Promise<void>{
     if(e.type==='navigate'){
@@ -743,6 +935,14 @@ export class DeskBrowser{
       return
     }
     const p=this.current()
+    if(this.crashed.has(p)){
+      if(e.type==='reload'){
+        const address=publicUrl(p.url())
+        if(!address||address==='about:blank'||address!==p.url().split('#')[0])return expired()
+        return this.navigate(address)
+      }
+      if(e.type!=='tab'&&e.type!=='closeTab')return expired()
+    }
     const size=p.viewportSize()||await p.evaluate(()=>({width:innerWidth,height:innerHeight}))
     const point=(x:number,y:number)=>{
       if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||x>=size.width||y<0||y>=size.height)throw Error('点击坐标超出浏览器画面。')

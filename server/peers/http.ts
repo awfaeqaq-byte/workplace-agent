@@ -9,19 +9,25 @@ import {investigator} from './investigate.ts'
 export function registerPeers(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean){
   const path='/v1/chat/peers'
   const endpoint=process.env.NEXUS_PEER_ORIGIN
-  if(!codexEnabled()){
+  const client=codexEnabled()?peerClient(localRoot,endpoint,async(tenant,actor,rev)=>{
+    const match=await pool.query('SELECT 1 FROM sessions WHERE id=$1 AND actor=$2 AND rev=$3',[tenant,actor,rev])
+    return match.rowCount===1
+  },investigator(pool)):undefined
+  app.get(path+'/tasks',async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store')
+    const s=await owner(req)
+    if(!req.headers['x-workspace-scope'])fail(409,'请从当前工作区查看小组任务。')
+    return client?client.tasks(s):{items:[]}
+  })
+  if(!client){
     app.get(path,async()=>({enabled:false}))
     app.get(path+'/contacts',async()=>({enabled:false,contacts:[]}))
     return
   }
-  const client=peerClient(localRoot,endpoint,async(tenant,actor,rev)=>{
-    const match=await pool.query('SELECT 1 FROM sessions WHERE id=$1 AND actor=$2 AND rev=$3',[tenant,actor,rev])
-    return match.rowCount===1
-  },investigator(pool))
   let timer:NodeJS.Timeout|undefined
   let closing=false
   let delay=4000
-  async function check(){
+  const check=async()=>{
     try{await client.tick();delay=4000}
     catch{delay=Math.min(60_000,delay*2)}
     if(!closing)timer=setTimeout(()=>void check(),delay).unref()
@@ -35,7 +41,14 @@ export function registerPeers(app:FastifyInstance,pool:Pool,auth:(req:FastifyReq
     if(req.headers['x-session-revision']!==String(s.rev))fail(409,'请刷新当前身份。')
     return s
   }
-  app.get(path,async req=>client.invoke(await owner(req)))
+  function binding(req:FastifyRequest,required=false){
+    const value=req.headers['x-peer-binding']
+    if(value===undefined&&!required)return
+    // Only an unpinned read or a first join may omit this check. Pass an
+    // impossible label for invalid input so owned() checks the workspace first.
+    return typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)?value:''
+  }
+  app.get(path,async req=>client.invoke(await owner(req),undefined,binding(req)))
   app.get(path+'/contacts',async req=>client.contacts(await owner(req)))
   app.post(path,{bodyLimit:8192},async req=>{
     const s=await owner(req)
@@ -43,11 +56,11 @@ export function registerPeers(app:FastifyInstance,pool:Pool,auth:(req:FastifyReq
     if(body?.op==='invite'||body?.op==='join'&&body.origin!==undefined){
       if(!req.headers['x-workspace-scope']||req.headers.origin!=='http://'+req.headers.host||
         req.headers['sec-fetch-site']!=='same-origin')fail(403,'请在本机小组页面操作。')
-      if(body.op==='invite')return client.invite(s,body)
+      if(body.op==='invite')return client.invite(s,body,binding(req,true))
     }
     const cmd=peerAction.parse(req.body)
-    const out=await client.invoke(s,cmd)
-    if(cmd.op==='investigate'||cmd.op==='delegate')void client.tick().catch(()=>{})
+    const out=await client.invoke(s,cmd,binding(req,cmd.op!=='join'))
+    if((cmd.op==='investigate'||cmd.op==='delegate')&&!('replayed' in out))void client.tick().catch(()=>{})
     return out
   })
 }

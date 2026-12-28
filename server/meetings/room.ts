@@ -6,7 +6,7 @@ import {sameMeetingObject} from '../../shared/meeting-desk.ts'
 import type {Sharing} from './guests.ts'
 import type {FeishuLine} from './feishu.ts'
 import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
-import {markAutomaticMeeting,untouchedReminder} from './followup.ts'
+import {markAutomaticMeeting,meetingDutyExists,promiseText,untouchedReminder} from './followup.ts'
 import {roomLimits,statements,wall,type RoomInvite,type RoomView,type RoomNote,type Statement} from '../../shared/meeting-room.ts'
 
 type RecordRef={id:string;owner:string;subject:string;quote:string;due:string;stamp:string;rev:number;active:boolean}
@@ -19,6 +19,9 @@ export type Room={
   sharing?:Sharing
 }
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
+// Caption, speech and verification use the same UUID namespace even when
+// one transport serializes an identifier with upper-case hex digits.
+const remember=(r:Room,id:string,value:unknown)=>r.events.set(id.toLowerCase(),hash(value))
 const stamp=(j:LiveJob)=>hash([j.goal,j.notes,j.reviewAt,j.everyMinutes,j.feed,j.urls,j.query,j.research,j.crm,j.policy,j.bid,j.onFileChange,
   j.onSignal,j.approved,j.book?.pinned||'',j.book?.cases.some(c=>c.state!=='suggested'&&c.state!=='expired'&&!untouchedReminder(j,c))??false,
   ...j.workFile?[['workFile',j.workFile]]:[],...j.calendar?[['calendar',j.calendar]]:[]])
@@ -88,6 +91,8 @@ async function create(c:Client,s:Context,r:Room,item:Statement,at:string){
     notes:noteText(r.view.id,id,owner,quote,due),reviewAt:due,everyMinutes:1440,
     status:'queued',createdAt:at,nextAt:at,runs:[],rev:1
   }
+  if(await meetingDutyExists(c,s,job))
+    return push(r,at,{owner,subject,quote,due,state:'conflict',detail:'这条原话已有跟进。请到会后进度核对原职责。'})
   markAutomaticMeeting(job)
   await c.query('INSERT INTO live_jobs(id,tenant,scope,ready_at,body) VALUES($1,$2,$3,$4,$5)',[id,s.tenant,scope(s),at,job])
   r.jobs.push({id,owner,subject,quote,due,rev:job.rev,stamp:stamp(job),active:true})
@@ -139,9 +144,13 @@ async function handle(c:Client,s:Context,r:Room,item:Statement,at:string){
     return adjust(c,r,previous,item,at)
   }
   if(same.length){
-    if(own.length===1&&own[0].quote===quote&&own[0].due===due)return
+    if(own.length===1&&promiseText(own[0].quote)===promiseText(quote)&&own[0].due===due)return
     return push(r,at,{...note,state:'conflict',detail:'同一事项已有安排，新时间或责任人未明确更正，保留原安排。'})
   }
+  // A second caption source can assign a fresh event ID to an old promise.
+  // Its original words remain the anchor even after a reschedule and stop.
+  if(r.jobs.some(j=>!j.active&&j.owner===owner&&j.subject===subject&&promiseText(j.quote)===promiseText(quote)))
+    return push(r,at,{...note,state:'conflict',detail:'这条原话对应的核查已停止。请核对新安排，未重新建立提醒。'})
   if(!r.view.auto)return push(r,at,{...note,state:'suggested',detail:'本场仅提出建议，未保存到职责。'})
   if(r.view.created>=roomLimits.jobs)return push(r,at,{...note,state:'blocked',detail:'已到本场自动核查上限，请人工接续。'})
   return create(c,s,r,item,at)
@@ -159,7 +168,7 @@ export async function ingest(c:Client,s:Context,r:Room,eventId:string,text:strin
   if(v.characters+text.length>roomLimits.characters||v.batches>=roomLimits.events)
     fail(422,'已达本场处理上限，请结束后另开一场。')
   await evaluateCaption(c,s,r,text,now)
-  r.events.set(eventId,hash(text))
+  remember(r,eventId,text)
   r.transcript?.push({source:'caption',text,at:Math.max(0,now-Date.parse(v.started))})
   v.characters+=text.length
   v.batches++
@@ -174,13 +183,13 @@ export async function verifySpeech(c:Client,s:Context,r:Room,cmd:{index:number;t
   // A later confirmation must not silently advance or roll back work based
   // on an older statement. Earlier segments can only correct the minutes.
   if(cmd.process)await evaluateCaption(c,s,r,cmd.text,now)
-  r.events.set(cmd.eventId,hash(['verify',cmd.index,cmd.text,cmd.process]))
+  remember(r,cmd.eventId,['verify',cmd.index,cmd.text,cmd.process])
   r.transcript[cmd.index]={source:'caption',text:cmd.text,at:row.at,reviewed:true}
   r.view.edits=(r.view.edits??0)+1
   r.view.characters=size
 }
 export function duplicate(r:Room,eventId:string,text:unknown){
-  const prior=r.events.get(eventId)
+  const prior=r.events.get(eventId.toLowerCase())
   if(prior&&prior!==hash(text))fail(409,'不能用同一字幕编号覆盖另一段内容。')
   return !!prior
 }
@@ -213,7 +222,7 @@ export function recordSpeech(r:Room,eventId:string,line:TranscriptLine){
   if(v.characters+line.text.length>roomLimits.characters||v.batches>=roomLimits.events)
     fail(422,'已达本场处理上限，请先结束本场。')
   r.transcript.push(line)
-  r.events.set(eventId,hash(content))
+  remember(r,eventId,content)
   v.characters+=line.text.length
   v.batches++
   return true

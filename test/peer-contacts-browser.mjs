@@ -68,7 +68,9 @@ try{
   const send=async data=>{
     const res=await ctx.request.post(base+endpoint,{headers,data})
     assert.equal(res.status(),200)
-    return res.json()
+    const state=await res.json()
+    headers['x-peer-binding']=state.peerBinding
+    return state
   }
   await send({op:'join',code:hub.invite('runtime')})
   const harness=await joinPeer('harness')

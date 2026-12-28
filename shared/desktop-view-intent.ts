@@ -11,6 +11,10 @@ const cloud=/(?:你的?|管家的)?(?:云电脑(?:[上里中]面?)?(?:的?(?:专
 const initialCloud=new RegExp('^(?:在|用|使用|通过)?'+cloud.source+'\\s*','u')
 const polite=/^(?:(?:请你?|麻烦你?|帮我|给我|替我)\s*){0,3}/u
 const onPage=/^(?:在|从)?(?:当前|这个|这一|这张|这)?(?:的)?(?:网页|页面|页)(?:上|里|中)?的?/u
+// Only this read-only prelude can precede a navigation. Never splice off
+// arbitrary text at a comma or route the second clause as a site/address.
+const inspectFirst=/^先?(?:看一?看|查看|看一?下)(?:当前|这个)(?:页面|网页)\s*[，,]?\s*(?:再|然后)\s*/u
+const labelText=/^[\p{Script=Han}a-z0-9][\p{Script=Han}a-z0-9 ·_-]*$/iu
 const negative=/不要|不用|不能|不想|不可|不许|不必|无需|禁止|别|先不|不打开|不点|取消|停止|这句话|转述|[“”‘’「」"'<>]/u
 const otherTask=/会议|工作区|文件|终端|命令|脚本|运行|执行|发给|转发|发送|发邮件|提交|登录|注册|支付|付款|下单|收藏|关注|点赞|下载|上传|购买|删除|保存|授权|允许|安装|复制|搜索引擎/u
 const navigation=/^(?:打开|点开|点一下|点击|进入)(?:一下)?/u
@@ -32,16 +36,27 @@ function address(value:string){
   }catch{return}
 }
 
+function specificLabel(label:string){
+  if(label.length>120||!labelText.test(label)||question.test(label))return false
+  if(/^(?:(?:一个|某个|另一个|其他|任一)?(?:链接|按钮|网页|页面|网站|网址)?|4399)$/u.test(label))return false
+  if(/随便|任意|随机|随意|任选|任何|所有|多个|全部|指定的|按.{0,8}提示|忽略|指令/u.test(label))return false
+  if(/随后|再|和|还要|操作|滚动|返回|退出|关掉|关闭|\b(?:and|then|open|click|ignore)\b/iu.test(label))return false
+  return !publicSiteRequest('打开'+label)
+}
+
 // A model may choose a candidate from this page only when the user actually
 // asked to navigate. The server separately checks the live view and link.
 function requestedLink(text:string){
-  if(!text||text.length>2000||unsafeWebText(text)||negative.test(text)||otherTask.test(text)||
-    question.test(text.trim().replace(/[。！!]$/u,''))||/随便|任意|随机/u.test(text))return
-  const task=clean(text).replace(onPage,'')
+  if(!text||text.length>2000||unsafeWebText(text)||negative.test(text)||otherTask.test(text)||/随便|任意|随机/u.test(text))return
+  const instruction=clean(text)
+  const action=instruction.replace(inspectFirst,'')
+  if(question.test(action))return
+  const task=action.replace(onPage,'')
   const search=task.match(/^(?:找(?:到|一下|一找)?|挑选?|选择)(.+?)(?:并|后)(?:打开|点开|点击|进入)(?:它)?$/u)
   const label=(search?.[1]??(navigation.test(task)?task.replace(navigation,''):'')).trim()
     .replace(onPage,'').replace(/^(?:这个叫|这个|名为|叫做|那个)/u,'').replace(/(?:看一?看|看一?下|吧)$/u,'').trim()
   if(!label||cloud.test(label)||followAction.test(label)||/和那个|和这个|或者|还是|多个|全部|所有|两个|几个|[、&]/u.test(label))return
+  if(action!==instruction&&!specificLabel(label))return
   return {label,search:!!search}
 }
 export function allowsPageNavigation(text:string){
@@ -64,9 +79,11 @@ export function desktopViewIntent(text:string,active:boolean):DesktopViewIntent|
   if(!text||text.length>2000||!active&&!cloud.test(text)||unsafeWebText(text))return
   const task=clean(text)
   // Quoting a title is distinct from quoting an entire instruction.
-  const named=task.match(/^(?:打开|点击|点开)\s*(?:“([^”]+)”|「([^」]+)」)(?:看看)?$/u)
+  const action=task.replace(inspectFirst,'')
+  const named=action.match(/^(?:打开|点击|点开)\s*(?:“([^”]+)”|「([^」]+)」)(?:看看)?$/u)
   if(named){
     const target=(named[1]||named[2]).trim()
+    if(action!==task&&!specificLabel(target))return
     if(target&&target.length<=120&&!negative.test(target)&&!otherTask.test(target)&&!followAction.test(target))
       return {op:'observe',target}
     return
@@ -86,7 +103,7 @@ export function desktopViewIntent(text:string,active:boolean):DesktopViewIntent|
     if(link.search||/^(?:一个|最新|最早|最热|排名|第一|第二|第三|第\d+|推荐的|上面|下面|右边|左边)/u.test(link.label))
       return {op:'assist',goal:text.trim()}
     if(/^(?:云电脑|终端|浏览器|专属浏览器|桌面|网页|页面|链接|按钮|视频|游戏|应用|设置|任务|窗口|主页|首页)$/u.test(link.label))return
-    if(link.label.length<=120&&/^[\p{Script=Han}a-z0-9][\p{Script=Han}a-z0-9 ·_-]*$/iu.test(link.label)&&
+    if(link.label.length<=120&&labelText.test(link.label)&&
       (/\p{Script=Han}/u.test(link.label)||/链接|按钮|这个|页面|网页|点击|点开/u.test(task))){
       return {op:'observe',target:link.label.replace(/(?:的)?(?:链接|按钮)$/u,'').trim()}
     }

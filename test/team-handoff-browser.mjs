@@ -8,6 +8,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
 import {checkHandoffFlow} from './handoff-flow.mjs'
 import {checkHandoffBasis} from './handoff-basis.mjs'
+import {crossDeadline} from './fixtures/live-deadline.ts'
 
 await using dir=await mkdtempDisposable(join(tmpdir(),'nexus-team-handoff-'))
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
@@ -117,6 +118,22 @@ try{
     await button('确认发送').waitFor()
     return (await result.json()).preview
   }
+  const closing=await ready()
+  const rejected=await crossDeadline(db.pool,['preview',closing.id],['ticket',closing.id],async lock=>{
+    await lock()
+    const posted=page.waitForResponse(r=>r.url()===base+'/v1/live/handoffs'&&r.request().method()==='POST')
+    await button('确认发送').click()
+    return (await posted).status()
+  })
+  assert.equal(rejected,404)
+  await page.getByRole('alert').filter({hasText:'记录已过期'}).waitFor()
+  assert.deepEqual((await spare.handoff()).tickets,[])
+  await button('刷新').click()
+  await select.waitFor()
+  assert.equal(await button('确认发送').count(),0)
+  assert.equal(await page.getByLabel('关联我的职责').inputValue(),job.id)
+  assert.equal(await select.inputValue(),'')
+  console.log('PASS 等锁期间预览到期，旧确认没有发给对方。刷新只保留原职责，需要重新选择岗位并预览')
   const first=await ready()
   await a.api('team',{op:'revoke',id:legal.team.device})
   assert.deepEqual((await a.handoff()).recipients,['legal'])

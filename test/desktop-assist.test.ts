@@ -5,7 +5,7 @@ import {mkdtempDisposable,readFile,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import type {DesktopObservation} from '../shared/desktop.ts'
-import {desktopAssist} from '../server/desktop/assist.ts'
+import {desktopAssist,investigateDesktop,type DesktopTools} from '../server/desktop/assist.ts'
 
 const goal='在当前页面找一个益智游戏并打开'
 const signal=new AbortController().signal
@@ -20,6 +20,95 @@ const opened:DesktopObservation={
 const choose='{"ref":"@e1"}'
 const answer='{"reply":"目标是把九块碎片拼成一张图。"}'
 const denied=async():Promise<never>=>assert.fail('unexpected browser or model call')
+
+test('round tools bind the view outside the harness and accept only the current link ref',async()=>{
+  const calls:unknown[][]=[]
+  const tools:DesktopTools={
+    async readView(...args){calls.push(['read',...args]);return seen},
+    async openVisible(...args){calls.push(['open',...args]);return opened}
+  }
+  const result=await investigateDesktop(goal,tools,signal,async()=>calls.length===1?choose:answer)
+  assert.deepEqual(calls,[['read'],['open','@e1']])
+  assert.deepEqual(result.observation,opened)
+  assert.ok(!('outcome' in result))
+  assert.match(result.reply,/已在云电脑打开「拼图益智」/)
+})
+
+test('navigation needs both explicit intent and a capability in this round',async()=>{
+  let generated=0
+  const readView=async()=>seen
+  const blocked=await investigateDesktop(goal,{readView},signal,async()=>{generated++;return choose})
+  assert.equal(generated,0)
+  assert.match(blocked.reply,/只读|只能查看/)
+  assert.equal(blocked.observation.state,'seen')
+  assert.equal(blocked.outcome,'no_match')
+  const openedRefs:string[]=[]
+  const tools={readView,openVisible:async(ref:string)=>{openedRefs.push(ref);return opened}}
+  const schemas:string[]=[]
+  for(const instruction of ['不要打开益智游戏','先别点开拼图益智','只看当前页','怎么打开拼图益智？']){
+    await investigateDesktop(instruction,tools,signal,async(_,options)=>{
+      schemas.push(JSON.stringify(options.jsonSchema))
+      return choose
+    })
+  }
+  assert.equal(schemas.length,4)
+  for(const schema of schemas)assert.doesNotMatch(schema,/ref/)
+  assert.deepEqual(openedRefs,[])
+})
+
+test('missing candidates, explicit abstention and selection failures are distinguishable without parsing replies',async()=>{
+  let navigated=false
+  const tools={readView:async()=>seen,openVisible:async()=>{navigated=true;return opened}}
+  const empty=await investigateDesktop(goal,{...tools,readView:async()=>({...seen,links:[]})},signal,denied)
+  assert.equal(empty.outcome,'no_match')
+  const skip=await investigateDesktop(goal,tools,signal,async()=>'{"ref":""}')
+  assert.equal(skip.outcome,'no_match')
+  for(const generate of [async()=>{throw Error('provider-error')},async()=>'{"ref":"@e99"}']){
+    const result=await investigateDesktop(goal,tools,signal,generate)
+    assert.equal(result.outcome,'selection_failed')
+    assert.equal(result.observation.state,'seen')
+    assert.doesNotMatch(result.reply,/provider-error|@e99/)
+  }
+  assert.equal(navigated,false)
+})
+
+test('summary failures preserve the actual browser state and any navigation receipt',async()=>{
+  const tools={readView:async()=>seen,openVisible:async()=>opened}
+  const offline=async():Promise<never>=>{throw Error('offline')}
+  const read=await investigateDesktop('总结当前页面',tools,signal,offline)
+  assert.equal(read.outcome,'summary_unavailable')
+  assert.equal(read.observation.state,'seen')
+  let calls=0
+  const visited=await investigateDesktop(goal,tools,signal,async()=>++calls===1?choose:offline())
+  assert.equal(visited.outcome,'summary_unavailable')
+  assert.deepEqual(visited.observation,opened)
+  assert.match(visited.reply,/已在云电脑打开「拼图益智」/)
+  assert.doesNotMatch(visited.reply,/offline/)
+})
+
+test('stale or incomplete receipts cannot trigger a retry or a summary of the old page',async()=>{
+  for(const page of [{...opened,target:undefined},{...opened,state:'stale' as const}]){
+    const steps:string[]=[]
+    const result=await investigateDesktop(goal,{
+      readView:async()=>{steps.push('read');return seen},
+      openVisible:async ref=>{steps.push(ref);return page}
+    },signal,async()=>{steps.push('infer');return choose})
+    assert.deepEqual(steps,['read','infer','@e1'])
+    assert.equal(result.observation.state,'stale')
+    assert.ok(!('outcome' in result))
+    assert.doesNotMatch(result.reply,/已在云电脑打开|游戏首页|拼图详情/)
+  }
+})
+
+test('manual takeover while choosing a link discards the late selection',async()=>{
+  const ctrl=new AbortController()
+  const openedRefs:string[]=[]
+  await assert.rejects(investigateDesktop(goal,{
+    readView:async()=>seen,
+    openVisible:async ref=>{openedRefs.push(ref);return opened}
+  },ctrl.signal,async()=>{ctrl.abort();return choose}),{name:'AbortError'})
+  assert.deepEqual(openedRefs,[])
+})
 
 test('a goal can select one real ref, then only the verified destination reaches the answer pass',async()=>{
   const calls:string[]=[]
@@ -94,6 +183,7 @@ test('stale, blocked or ambiguous observations are never represented as successf
   for(const state of ['stale','blocked','ambiguous','missing'] as const){
     const initial=await desktopAssist(goal,{observe:async()=>({...seen,state}),follow:denied},view,signal,denied)
     assert.equal(initial.observation.state,state)
+    assert.ok(!('outcome' in initial))
     let calls=0
     const failed=await desktopAssist(goal,{observe:async()=>seen,follow:async()=>({...seen,state})},
       view,signal,async()=>{calls++;return choose})

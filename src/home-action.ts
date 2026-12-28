@@ -7,7 +7,7 @@ import type {BriefPeriod} from '../shared/briefing-window.ts'
 import {webTask} from '../shared/web-intent.ts'
 
 export type HomeWork={
-  kind:'watch'|'studio'|'meeting'|'peers'|'progress'|'brief'|'desktop'
+  kind:'watch'|'studio'|'calculation'|'receipt'|'meeting'|'peers'|'handoff'|'progress'|'brief'|'desktop'
   goal:string
   minutes?:number
   record?:string
@@ -15,8 +15,29 @@ export type HomeWork={
 }
 
 export const workNames={
-  desktop:'云电脑',
-  watch:'持续跟进',studio:'执行任务',meeting:'会议管家',peers:'小组管家',progress:'我的事项',brief:'工作简报'
+  desktop:'云电脑',calculation:'持续复算',receipt:'企业回执',
+  watch:'持续跟进',studio:'执行任务',meeting:'会议管家',peers:'小组管家',handoff:'岗位协作',progress:'我的事项',brief:'工作简报'
+}
+
+// A standalone progress check opens the current user's records. Never
+// extract a command from a longer instruction, a quotation or a meeting.
+export function runtimeQuery(input:string){
+  if(input.length>64)return false
+  const q=input.trim().replace(/[？?!！。]+$/u,'').replace(/^(?:请你|请|麻烦你|麻烦)?(?:帮我|给我)?/u,'')
+  const target=q.replace(/^(?:看看|看一?下|查一?下|打开|列出|查看|显示)/u,'')
+  if(/^(?:现在|目前|刚刚|刚才)?你(?:现在|目前|刚刚|刚才)?(?:正在|在|都在|在后台)?(?:忙|做|做了|处理|跑)(?:什么|啥)(?:任务|呢|了)?$/u.test(target))return true
+  return /^(?:我的|现在|目前|当前的?)?(?:有哪些|有什么|还有哪些)?(?:后台|我的|进行中的|正在(?:执行|运行)的|最近的)?任务(?:进度|记录|状态|正在运行|在跑|在运行|在执行|列表)?(?:怎么样了?|到哪了|如何了?|完成了吗)?$/u.test(target)
+}
+
+export const runtimeLabels={tasks:'任务进度',pending:'未办结事项',cooperation:'管家协作',recall:'我的记忆'} as const
+export type RuntimeView=keyof typeof runtimeLabels
+export function runtimeView(input:string):RuntimeView|undefined{
+  if(runtimeQuery(input))return 'tasks'
+  if(input.length>64)return
+  const q=input.trim().replace(/[？?!！。]+$/u,'').replace(/^(?:请你|请|麻烦你|麻烦)?(?:帮我|给我)?(?:看看|看一?下|查一?下|打开|列出|查看|显示)?/u,'')
+  if(/^(?:(?:我)?还有(?:哪些|什么|啥)(?:事|事情|事项|任务)?(?:还)?(?:没|没有|未)(?:做完?|完成|处理完?|办完|办结)|(?:我的)?未办结事项)$/u.test(q))return 'pending'
+  if(/^(?:谁(?:给我回了消息|回复了我|回我了)|(?:我的)?(?:协作|管家协作|(?:小组)?委托)(?:进度|记录|状态)?)$/u.test(q))return 'cooperation'
+  if(/^(?:我的(?:长期)?记忆|你(?:还|都)?(?:记得|记住了)(?:我|我的)?(?:什么|哪些事?)(?:呢)?)$/u.test(q))return 'recall'
 }
 
 // Only the current user message can open a local form. Keep meeting access
@@ -44,10 +65,29 @@ export function homeAction(input:string):HomeWork|undefined{
 }
 
 // Only open identifiers already projected by the current authorized overview.
+const recordId=/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
 export function workFromLink(href:string,title:string):HomeWork|undefined{
   const [path,query]=href.split('?')
   const params=new URLSearchParams(query)
-  const record=path==='#/live'?params.get('job'):path==='#/studio'?params.get('run'):null
-  if(record&&/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(record))
-    return {kind:path==='#/live'?'watch':'studio',goal:title,record}
+  if(path==='#/meeting-desk'){
+    const record=params.get('invitation')
+    if(record&&href==='#/meeting-desk?invitation='+record&&recordId.test(record))
+      return {kind:'meeting',record,goal:title}
+    return
+  }
+  if(path==='#/studio'&&params.has('watch')){
+    const record=params.get('watch')
+    if(record&&params.size===1&&href==='#/studio?watch='+record&&recordId.test(record))
+      return {kind:'calculation',record,goal:title}
+    return
+  }
+  if(path==='#/bridge'){
+    const record=params.get('action')
+    if(record&&params.size===1&&href==='#/bridge?action='+record&&recordId.test(record))
+      return {kind:'receipt',record,goal:title}
+    return
+  }
+  const record=path==='#/live'?params.get('job'):path==='#/studio'?params.get('run'):path==='#/handoff'?params.get('ticket'):null
+  if(record&&recordId.test(record))
+    return {kind:path==='#/live'?'watch':path==='#/studio'?'studio':params.get('peers')==='1'?'peers':'handoff',goal:title,record}
 }

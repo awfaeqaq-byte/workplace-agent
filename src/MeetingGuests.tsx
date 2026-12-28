@@ -1,3 +1,4 @@
+import {onTaskChange} from './runtime-changes.ts'
 import {workspaceFetch} from './workspace-intent.ts'
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {ArrowUpRight,ChevronRight,LockKeyhole,UserRoundPlus} from 'lucide-react'
@@ -23,23 +24,37 @@ async function get<T>(sessionRev:number,path:string,signal:AbortSignal,command?:
   return data
 }
 
-export function useMeetingGuests(sessionRev:number,room?:RoomView){
+export function useMeetingGuests(sessionRev:number,room?:RoomView,invitation?:string){
   const [view,set]=useState<GuestView>()
   const [message,notice]=useState('')
   const [error,fail]=useState('')
   const [busy,lock]=useState(false)
   const flight=useRef(false),ctrl=useRef<AbortController|null>(null),seq=useRef(0)
+  const reading=useRef(0)
   const refresh=useCallback(async(cmd?:GuestCommand,done?:string)=>{
     const signal=ctrl.current?.signal
     if(!signal||signal.aborted||flight.current)return false
     const n=++seq.current
-    if(document.hidden){set(undefined);return false}
+    if(document.hidden||!navigator.onLine){set(undefined);return false}
     if(cmd){flight.current=true;lock(true);notice('');fail('')}
+    else reading.current=n
+    const started=performance.now(),wallStart=Date.now()
     try{
-      const state=await get<GuestView>(sessionRev,'meetings/guests',signal,cmd)
-      if(signal.aborted||seq.current!==n||document.hidden)return false
-      set(state)
+      const path='meetings/guests'+(invitation?'?invitation='+encodeURIComponent(invitation):'')
+      const state=await get<GuestView>(sessionRev,path,signal,cmd)
+      if(signal.aborted||seq.current!==n||document.hidden||!navigator.onLine)return false
+      // Do not extend consent by the network delay, or rely on a workstation
+      // clock being in sync with the server. Never paint an expired passage.
+      const elapsed=Math.max(performance.now()-started,Date.now()-wallStart)
+      const now=Date.parse(state.now)+Math.ceil(elapsed)
+      set({...state,now:new Date(now).toISOString(),
+        incoming:state.incoming.filter(card=>Date.parse(card.expires)>now&&(!invitation||card.id===invitation)),
+        outgoing:state.outgoing.map(card=>Date.parse(card.expires)<=now&&(card.state==='joined'||card.state==='offered')?
+          {...card,state:'expired',excerpts:undefined}:card),
+        stage:state.stage&&Date.parse(state.stage.expires)>now?state.stage:undefined})
+      if(invitation&&!state.incoming.length)notice('')
       if(done)notice(done)
+      if(!cmd)fail(previous=>previous.startsWith('邀请暂时')?'':previous)
       return true
     }catch(error){
       if(signal.aborted||seq.current!==n)return false
@@ -47,28 +62,41 @@ export function useMeetingGuests(sessionRev:number,room?:RoomView){
       fail(error instanceof Error?error.message:'邀请暂时无法读取，请刷新后再试。')
       return false
     }finally{
+      if(reading.current===n)reading.current=0
       if(cmd){flight.current=false;if(!signal.aborted)lock(false)}
     }
-  },[sessionRev])
+  },[sessionRev,invitation])
+  const hide=useCallback(()=>{seq.current++;set(undefined);notice('')},[])
   useEffect(()=>{
     ctrl.current=new AbortController()
-    const visible=()=>{if(document.hidden)set(undefined);else void refresh()}
+    const visible=()=>{if(document.hidden||!navigator.onLine)hide();else void refresh()}
+    const unsubscribe=onTaskChange('meeting',visible,()=>flight.current,invitation?hide:undefined)
     document.addEventListener('visibilitychange',visible)
-    return ()=>{ctrl.current?.abort();document.removeEventListener('visibilitychange',visible)}
-  },[sessionRev,refresh])
+    window.addEventListener('offline',hide)
+    window.addEventListener('online',visible)
+    window.addEventListener('nexus-session-stale',hide)
+    return ()=>{
+      unsubscribe()
+      ctrl.current?.abort()
+      document.removeEventListener('visibilitychange',visible)
+      window.removeEventListener('offline',hide)
+      window.removeEventListener('online',visible)
+      window.removeEventListener('nexus-session-stale',hide)
+    }
+  },[refresh,hide,invitation])
   useEffect(()=>{void refresh()},[room?.id,room?.rev,refresh])
   useEffect(()=>{
     if(view?.enabled===false)return
-    const timer=setInterval(()=>{if(!document.hidden)void refresh()},3500)
+    const timer=setInterval(()=>{if(!document.hidden&&!reading.current)void refresh()},3500)
     return ()=>clearInterval(timer)
   },[refresh,view?.enabled])
   useEffect(()=>{
     if(!view)return
     const when=Math.min(...view.incoming.concat(view.outgoing).filter(i=>i.state==='joined'||i.state==='offered').map(i=>Date.parse(i.expires)))
     if(!Number.isFinite(when))return
-    const timer=setTimeout(()=>{set(undefined);void refresh()},Math.max(1,when-Date.parse(view.now)))
+    const timer=setTimeout(()=>{hide();void refresh()},Math.max(1,when-Date.parse(view.now)))
     return ()=>clearTimeout(timer)
-  },[view,refresh])
+  },[view,refresh,hide])
   // Host and invitation views poll independently. Never render a choice or
   // withdrawal prompt from a different meeting while the other poll catches up.
   const matches=!view?.stage||(room?.state==='listening'&&room.share&&room.id===view.stage.id)

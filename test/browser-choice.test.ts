@@ -23,6 +23,17 @@ test('模型选网页 · 同一句话可以选择不浏览，也可以仅检索�
   assert.deepEqual(await browserChoice('看看 https://example.org/news 的重点',signal,reply('open','https://example.org/news')),
     {intent:{kind:'open',target:'https://example.org/news'},summarize:true})
 })
+test('模型选网页 · 单问能力不生成查询，带有实际查价要求时仍交给浏览流程',async()=>{
+  const infer:typeof generate=async()=>assert.fail('询问能力不授权搜索')
+  for(const question of ['你能上网吗？','你现在可以联网搜索吗','能否打开网页？','请问，你支持网页浏览吗？',
+    '你有浏览器吗','你能不能自己访问公开网站','能打开浏览器吗','你有没有联网的能力？']){
+    assert.equal(await browserChoice(question,signal,infer),null,question)
+  }
+  for(const task of ['能上网吗，帮我查机械臂报价','你可以联网搜索吗？帮我查一下机械臂报价']){
+    const selected=await browserChoice(task,signal,reply('search','机械臂报价'))
+    assert.equal(selected?.intent?.target,'机械臂报价')
+  }
+})
 test('模型选网页 · 禁网、引用、业务数据和本地任务不会交给选网页的模型',async()=>{
   const infer:typeof generate=async()=>assert.fail('不应请求模型选择站点')
   for(const text of ['别去小红书看教培','不许去小红书看教培','只需解释小红书教培的含义','不要实际动手，看看小红书教培的案例','不要联网，'+goal,'别搜，'+goal,'仅根据我的资料分析','翻译“'+goal+'”','同事说：'+goal,

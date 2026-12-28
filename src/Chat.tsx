@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {
-  ArrowDownToLine,Cloud,House,ListTodo,Monitor,MonitorCog,PanelRightClose,RefreshCw,TextSearch,ShieldCheck,SquarePen,Undo2,X,
+  Activity,ArrowDownToLine,Cloud,House,ListTodo,Monitor,MonitorCog,PanelRightClose,RefreshCw,TextSearch,ShieldCheck,SquarePen,Undo2,X,
 } from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import type {ChatView,Engine,Source,Turn} from '../shared/chat.ts'
@@ -11,6 +11,9 @@ import {mark,type Live} from './ChatTurn.tsx'
 import {peerIntent} from './peer-intent.ts'
 import {PeerChat} from './PeerChat.tsx'
 import {ChatHistory,type DesktopLine} from './ChatHistory.tsx'
+import {useChatNotices} from './ChatNotices.tsx'
+import type {RuntimeState} from '../shared/runtime-health.ts'
+import {RuntimeTasks} from './RuntimeTasks.tsx'
 import {WebComparisonWatch} from './WebComparisonWatch.tsx'
 import {sameComparison} from './WebComparisonSources.ts'
 import {ChatComposer,pairingPrompt} from './ChatComposer.tsx'
@@ -32,14 +35,14 @@ import {useOpeningDraft} from './use-opening-draft.ts'
 import {hasMeetingAccess} from '../shared/meeting-links.ts'
 import './chat.css'
 import {HomeActivity,HomeIntro,HomeStart,useHomeOverview,type WorkItem} from './Home.tsx'
-import {homeAction,type HomeWork} from './home-action.ts'
+import {homeAction,runtimeView,workFromLink,type RuntimeView,type HomeWork} from './home-action.ts'
 
 const computerLink=()=>new URLSearchParams(location.hash.split('?')[1]).get('computer')==='1'
 const onChatPage=()=>!location.hash||/^#\/?(?:assistant|home)(?:\?|$)/.test(location.hash)
 const wide=()=>matchMedia('(min-width: 1021px)').matches
 const disconnected=(e:unknown)=>e instanceof TypeError||e instanceof SyntaxError||e instanceof DOMException&&e.name==='TimeoutError'
 const errMsg=(e:unknown)=>disconnected(e)?'工作台连接中断，请先核对结果。':e instanceof Error?e.message:'请稍后再试。'
-type Props={home?:boolean;team?:boolean;localDesktop?:boolean;data:ChatView;sessionRev:number;actor:Actor;reload:()=>void}
+type Props={home?:boolean;runtime?:RuntimeState;team?:boolean;localDesktop?:boolean;data:ChatView;sessionRev:number;actor:Actor;reload:()=>void}
 type Review={turn:Turn;content:string;rev:number;id:string}
 type Transfer={mode:Exclude<ChatMode,'chat'>|'review'|'meeting';goal:string;minutes?:number;stamp:string}
 type Operation='save'|'reset'|'send'|'check'
@@ -97,7 +100,7 @@ function CodexScope({computer,mode,source,workspace,web,localReceipt,automatic}:
   </>
 }
 
-export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}:Props){
+export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor,reload}:Props){
   const [desktop,setDesktop]=useState<DesktopRequest>()
   const [desktopOpen,setDesktopOpen]=useState(false)
   // Undefined until the browser has appeared, empty while its screen is
@@ -122,10 +125,13 @@ export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}
   const editingWork=useRef(false)
   const meetingLeave=useRef<((go:()=>void)=>void)|null>(null)
   const overview=useHomeOverview(home,actor,sessionRev)
+  const canSeeTasks=actor!=='guest'&&actor!=='status'&&!view.expired
+  const [tasksOpen,setTasksOpen]=useState<RuntimeView>()
   const scope=[actor,sessionRev,stamp,computer].join('/')
   const restored=readDraft(owner,scope)
   const entry=useOpeningDraft(chatEntry)
   const [engine,setEngine]=useState<Engine>(data.engine)
+  const canUsePeers=!team&&engine.provider==='codex'&&!pairingPrompt(engine.detail)&&(actor==='director'||actor==='lin')
   useLayoutEffect(()=>{setEngine(data.engine)},[data.engine])
   const [retry,setRetry]=useState(0)
   const [retrying,setRetrying]=useState(false)
@@ -176,6 +182,7 @@ export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}
   const last=view.turns.at(-1)
   const doc=view.turns.findLast(t=>t.kind!=='answer'&&(engine.provider!=='codex'||t.model===engine.model))
   const disabled=!!operation
+  const notices=useChatNotices(sessionRev,canSeeTasks,{openWork:(home||team)&&!computer?openWork:undefined,invitationOnly:!home,disabledNavigation:disabled})
   const canWatch=!team&&!view.expired&&!!view.id
   const candidate=canWatch&&comparison&&view.turns.find(t=>sameComparison(t,comparison))
   const unsaved=view.turns.some(t=>!t.saved&&edits.has(t.key)&&edits.get(t.key)!==t.output)
@@ -186,12 +193,13 @@ export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}
       peerIntent(text):undefined
   const briefPeriod=mode==='chat'&&!live&&!computer&&source==='auto'&&!delegation?briefIntent(text):undefined
   const meeting=mode==='chat'&&!live&&!delegation?chatMeeting(text.trim(),source,computer):null
-  const desktopEligible=canUseMac&&mode==='chat'&&source==='auto'&&!delegation&&!live&&!meeting&&!hasMeetingAccess(text)
+  const progressQuery=canSeeTasks&&mode==='chat'&&source==='auto'&&!computer&&!live&&!meeting&&!delegation?runtimeView(text):undefined
+  const desktopEligible=canUseMac&&!progressQuery&&mode==='chat'&&source==='auto'&&!delegation&&!live&&!meeting&&!hasMeetingAccess(text)
   const feedHere=desktopShown&&feedActive&&desktopLines.at(-1)?.anchor===last?.key
   const desktopContext=!computer&&!pane&&!!desktop&&(desktop.action==='browser'||desktopView!==undefined)
   const gesture=desktopEligible?desktopGesture(text,desktopShown,feedHere,desktopView??'',desktopContext):undefined
   const inspectDesktop=gesture?'browser':desktopEligible?desktopIntent(text,desktopOpen):undefined
-  const action:HomeWork|undefined=inspectDesktop?{kind:'desktop',goal:text.trim()}:
+  const action:HomeWork|undefined=progressQuery?{kind:'progress',goal:text.trim()}:inspectDesktop?{kind:'desktop',goal:text.trim()}:
     home&&!computer&&mode==='chat'&&source==='auto'&&!delegation&&!live?homeAction(text):undefined
   const plan=!action&&!delegation&&!meeting&&!hasMeetingAccess(text)&&!team&&engine.provider==='codex'&&mode==='chat'&&(computer||source==='auto')?
     webTask((live?.text??text).trim(),last):null
@@ -220,7 +228,14 @@ export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}
     workspace?.running&&!live?'当前任务仍在进行。':
     browserNeeded&&workspace?.fileOnly?'浏览器暂不可用。文件和终端仍可用。请先核对现场，再关闭临时桌面并重新启动。':'')
   const focus=useCallback(()=>{
-    requestAnimationFrame(()=>{if(!document.activeElement?.closest('.ws,dialog,[role=dialog]'))input.current?.focus({preventScroll:true})})
+    // A new action or a user's click can claim focus before the next frame.
+    // A late desktop-close callback must not pull it back to the composer.
+    const source=document.activeElement
+    requestAnimationFrame(()=>{
+      const current=document.activeElement
+      if(current!==source&&current!==document.body)return
+      if(!current?.closest('.ws,dialog,[role=dialog]'))input.current?.focus({preventScroll:true})
+    })
   },[])
   function toggleComputer(next:boolean,replace=true){
     if(next){setDesktopOpen(false);setMounted(true);setLanding(false)}
@@ -461,7 +476,8 @@ export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}
     else go()
   }
   function openWork(item:HomeWork,fromInput=false){
-    if((!home&&item.kind!=='desktop')||active.current||workspaceOwner()!==owner)return
+    const invitation=team&&item.kind==='meeting'&&!!item.record
+    if((!home&&!invitation&&item.kind!=='desktop')||active.current||workspaceOwner()!==owner)return
     const next={...item,key:crypto.randomUUID(),anchor:last?.key,prompt:fromInput?item.goal:undefined}
     changeWork(next)
   }
@@ -499,6 +515,12 @@ export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}
   function submit(next:ChatMode,value:string){
     const q=value.trim()
     if(!q||draftIssue(next,q)||active.current)return
+    if(next==='chat'&&progressQuery){
+      if(owner===workspaceOwner()&&q===text.trim()){
+        setTasksOpen(progressQuery);setText('');clearUndo()
+      }
+      return
+    }
     setFeedActive(false)
     if(next==='chat'&&delegation){
       if(q===text.trim()&&owner===workspaceOwner())showPeer(true)
@@ -593,6 +615,9 @@ export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}
     <div className="nx-toolbar">
       <EngineStatus engine={engine} sending={!!live&&!web} browsing={!!live&&!!web&&!web.summarize}/>
       <div className="nx-actions">
+        {notices.button}
+        {canSeeTasks&&<button type="button" className="nx-task-progress" data-service={runtime} aria-label="任务进度" aria-description={runtime==='degraded'?'部分后台服务异常，展开查看':undefined} title={runtime==='degraded'?'部分后台服务异常，展开查看':'查看任务进度'} aria-haspopup="dialog" aria-expanded={!!tasksOpen}
+          onClick={()=>setTasksOpen('tasks')}><Activity size={17}/><span>任务进度</span></button>}
         {home&&!computer&&!empty&&<button className="hm-back" aria-label="回到管家主页" title="回到管家主页" disabled={disabled}
           onClick={()=>changeWork('home')}><House size={17}/></button>}
         {home&&!computer&&<button className="hm-progress" aria-label="我的事项" disabled={disabled}
@@ -622,6 +647,7 @@ export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}
       {empty&&home&&!computer?<HomeIntro open={openWork} attention={overview.attention}
         resume={view.turns.length?()=>setLanding(false):undefined}/>:empty&&<div className="nx-hello">{mark(39)}<h1>{computer?'想让我用电脑做什么？':headings[mode]}</h1></div>}
       {view.expired&&empty&&<p className="nx-expired">引用的资料或授权已更新，旧对话已隐藏。可以按最新资料重新提问。</p>}
+      {!live&&!work&&!computer&&!desktopShown&&!disabled&&notices.message}
       {notice&&<div className="nx-alert" role={notice.undo?'status':'alert'}>
         <span>{notice.message}</span>
         {notice.undo&&<button type="button" onClick={restore}><Undo2 size={14}/>撤销替换</button>}
@@ -638,7 +664,7 @@ export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}
         {home?<button onClick={()=>openWork({kind:'peers',goal:''})}>查看小组回执</button>:<a href="#/handoff?peers=1">查看小组回执</a>}
         <button type="button" aria-label="关闭委托回执" onClick={()=>setReceipt(undefined)}><X size={14}/></button>
       </div>}
-      <ChatComposer home={home} desktopShown={desktopShown} desktopAction={inspectDesktop} browserPreview={gesture&&gesturePreview(gesture)} action={action} openWork={openWork} delegation={!!delegation} period={briefPeriod} text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
+      <ChatComposer home={home} progressQuery={progressQuery} desktopShown={desktopShown} desktopAction={inspectDesktop} browserPreview={gesture&&gesturePreview(gesture)} action={action} openWork={openWork} delegation={!!delegation} period={briefPeriod} text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
         browserOnly={browserOnly} fileOnly={workspace?.fileOnly} disabled={disabled} sending={!!live} engine={engine} last={last} blocked={blocked} input={input}
         update={next=>{setText(next);if(!next.trim())setMinutes(undefined);if(notice?.undo)clearUndo()}} setSource={setSource}
         setMode={next=>{setMode(next);focus()}} setMinutes={setMinutes} toggleComputer={toggleComputer}
@@ -650,6 +676,14 @@ export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}
     {replacement&&<Confirm title={typeof replacement==='string'?'放弃当前草稿？':'切换到新事项？'} copy="未提交的内容会丢失。已开始的后台任务仍会继续。"
       ok={typeof replacement==='string'?'放弃草稿':'切换事项'} onConfirm={()=>displayWork(replacement)} close={()=>replaceWork(undefined)}/>}
     {briefing&&<BriefingDialog initial={briefing} actor={actor} revision={sessionRev} close={()=>showBriefing(undefined)}/>}
+    {canSeeTasks&&tasksOpen&&<RuntimeTasks initial={tasksOpen} canUsePeers={canUsePeers} key={actor+'-'+sessionRev} revision={sessionRev} canUseMac={canUseMac} disabledNavigation={disabled}
+      openDesktop={app=>{
+        openDesktop()
+        if(app)setDesktop({id:crypto.randomUUID(),action:app,goal:'',fromHistory:true})
+      }} onClose={()=>setTasksOpen(undefined)} openWork={home&&!computer&&!disabled?item=>{
+        const target=workFromLink(item.href,item.title)
+        if(target)openWork(target)
+      }:undefined}/>}
     {delegation&&<PeerChat onGroup={home?()=>{showPeer(false);openWork({kind:'peers',goal:''})}:undefined} key={JSON.stringify([scope,text])} open={previewPeer} intent={delegation} owner={owner}
       sessionRev={sessionRev} close={()=>showPeer(false)}
       normal={()=>{showPeer(false);setSource('general');focus()}}
@@ -660,6 +694,7 @@ export function Chat({home=false,team,localDesktop,data,sessionRev,actor,reload}
       (gesture.target?'只在当前页查找匹配链接。打开后网站会收到访问请求。':'只读取当前页的文字和链接，不会发送给模型。'):gesture?
       '使用管家的专属浏览器，网站可能使用已有登录状态。不会发送聊天内容。':inspectDesktop==='plan'?
       '仅将这条任务描述交给 Codex 生成方案。确认前不会运行。':'只查看当前管家的云电脑，不运行命令，不发送给模型。'}</span></p>:
+    progressQuery?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">{progressQuery==='recall'?'只查看本人已确认的记忆，不发送给模型。':progressQuery==='cooperation'?'只查看协作状态，不发送消息或调用模型。':'只查看当前身份的任务进度，不发送给模型。'}</span></p>:
     action?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">本次在对话内办理。确认前不会启动任务或发送资料。</span></p>:
     delegation?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">先在本机核对收件人和正文，确认后才发给小组。</span></p>:
       briefPeriod?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">只读本岗跟进记录。不发送给模型，不保存为对话。</span></p>:

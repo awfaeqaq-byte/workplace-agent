@@ -79,8 +79,7 @@ const columns='id,rev,status,sender,recipient,question,excerpt,reply,expires,upd
 // A worker lease is never returned, even to the sender. Expose a linkable
 // timestamp only while that exact report is available to its owning role.
 // Pause and retention are read-time facts, not edits to a finished check.
-const projection=columns+`,
-  CASE WHEN 'live-'||sender=current_setting('nexus.scope',true) THEN job END AS job,
+export const handoffReviewProjection=`
   CASE WHEN 'live-'||sender=current_setting('nexus.scope',true) AND status='answered'
     THEN (SELECT CASE
       WHEN review->>'state' IN ('pending','checking','failed') AND j.body->>'status'='paused'
@@ -91,6 +90,8 @@ const projection=columns+`,
         ELSE (review-'runAt') || '{"basisUnavailable":"missing"}'::jsonb END
       ELSE review END
     FROM live_jobs j WHERE j.id=live_handoffs.job AND j.body->>'status'<>'revoked') END AS review`
+const projection=columns+`,
+  CASE WHEN 'live-'||sender=current_setting('nexus.scope',true) THEN job END AS job,`+handoffReviewProjection
 function visible(tickets:Ticket[]){
   for(const ticket of tickets){
     if(!ticket.automatic)delete ticket.automatic
@@ -188,7 +189,11 @@ async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promis
   }
   let notes=''
   if(cmd.op==='draft'&&cmd.personalJob)notes=(await own(c,cmd.personalJob)).notes
-  const {rows:[ticket]}=await c.query<Ticket>('SELECT '+columns+' FROM live_handoffs WHERE id=$1 AND expires>clock_timestamp() FOR UPDATE',[cmd.id])
+  // A locking scan can check expiry before waiting for an unchanged tuple.
+  // Even a draft (which has no final UPDATE) needs a post-lock deadline.
+  const {rows:[ticket]}=await c.query<Ticket>(`WITH held AS MATERIALIZED (
+    SELECT ${columns} FROM live_handoffs WHERE id=$1 FOR UPDATE
+  ) SELECT * FROM held WHERE expires>clock_timestamp()`,[cmd.id])
   if(!ticket)fail(404)
   const sender=ticket.sender===s.actor
   if(sender!==(cmd.op==='send'||cmd.op==='withdraw'))fail(404)
@@ -219,7 +224,8 @@ async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promis
       WHEN $1='answered' AND review->>'state'='ready' THEN '{"state":"pending"}'::jsonb ELSE review END,
      review_token=NULL,review_until=NULL,`+
     "question=CASE WHEN $1='withdrawn' THEN '' ELSE question END,excerpt=CASE WHEN $1='withdrawn' THEN '' ELSE excerpt END "+
-    "WHERE id=$3 AND expires>clock_timestamp()",[next,reply,cmd.id,cmd.op==='send'&&ticket.automatic?s.device:null])
+    "WHERE id=$3 AND expires>clock_timestamp() AND (status<>'preview' OR updated>clock_timestamp()-interval '10 minutes')",
+    [next,reply,cmd.id,cmd.op==='send'&&ticket.automatic?s.device:null])
   if(!result.rowCount)fail(404)
   return state(c)
 }

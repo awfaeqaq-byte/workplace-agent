@@ -31,6 +31,11 @@
 .nx-actions{flex-shrink:0;gap:7px}
 .nx-actions button{justify-content:center;min-height:36px;min-width:36px;padding:6px 12px;font-size:13px;font-weight:550;color:var(--text);border-radius:10px;white-space:nowrap}
 .nx-actions .nx-find-button{padding-inline:8px}
+.nx-actions .nx-task-progress{padding-inline:8px}
+@container (max-width:950px){
+  .nx-toolbar .nx-task-progress span{display:none}
+  .nx-chat .nx-actions .nx-task-progress{padding-inline:5px;min-width:30px}
+}
 .nx-reset,.nx-computer-toggle{border:1px solid var(--nx-line);background:var(--paper)}
 .nx-actions button[aria-pressed=true],.nx-actions button:hover:not(:disabled),.nx-chat-source:hover,.nx-mode:hover:not(:disabled){
   background:var(--nx-pale);border-color:#c0dace;color:var(--nx-on)
@@ -369,4 +374,16 @@
 }
 @media(prefers-reduced-motion:reduce){
   .nx-chat *,.nx-chat ::before,.nx-chat ::after{animation:none!important;transition:none!important}
+}
+.nx-actions .nx-task-progress[data-service=degraded]{color:#884814;background:#fff3df;box-shadow:inset 0 0 0 1px #f6d5a5}
+/* Keep the model and the actions readable when both cannot fit inline. */
+@container (max-width:530px){
+  .nx-chat .nx-toolbar:has(.nx-cloud){flex-wrap:wrap;row-gap:4px}
+  .nx-chat .nx-toolbar .nx-cloud{min-width:min-content;max-width:100%}
+  .nx-chat .nx-toolbar .nx-cloud~.nx-actions{margin-inline-start:auto}
+}
+@container (max-width:430px){
+  .nx-chat .nx-toolbar .nx-cloud{display:flex;min-width:100%;gap:7px}
+  .nx-chat .nx-toolbar .nx-cloud~.nx-actions{width:100%;justify-content:space-between}
+  .nx-chat .nx-toolbar .nx-cloud~.nx-actions button{min-height:34px;min-width:32px}
 }

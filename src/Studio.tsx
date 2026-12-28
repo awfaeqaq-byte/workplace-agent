@@ -148,7 +148,15 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
       retry.current={key:crypto.randomUUID(),input:intent}
     void cmd({op:'create',...retry.current})
   }
-  const focusGoal=()=>requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.studio .st-goal')?.focus({preventScroll:true}))
+  // Put focus on the fresh form during the same commit. A later frame
+  // could steal focus back from someone already editing their materials.
+  const studio=useRef<HTMLDivElement>(null)
+  const focusGoal=useRef(false)
+  useLayoutEffect(()=>{
+    if(!focusGoal.current)return
+    focusGoal.current=false
+    studio.current?.querySelector<HTMLTextAreaElement>('.st-goal')?.focus({preventScroll:true})
+  },[input])
   const compose=(values:Partial<typeof input>={},fromReport=false,discard=false)=>{
     // An unrelated half-written request is never a source for a historical program.
     // Keep the text-only undo slot until the user starts editing the replacement.
@@ -165,16 +173,17 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
       fromEntry.current=false
     }
     setPeerDraft(false);setRestored(false);setRevising(fromReport)
+    focusGoal.current=true
     setInput({...draft(),...values});select('');warn('');tell('');window.scrollTo({top:0})
-    focusGoal()
   }
   const restoreDisplaced=()=>{
     const previous=displaced.read(owner)
     displaced.save(owner,undefined);recover(false)
     if(!previous){tell('上份草稿已过期，当前输入没有改变。');return}
     unfinished.save(owner,previous)
+    focusGoal.current=true
     setInput({...draft(),...previous});setRestored(true);setRevising(false)
-    warn('');tell('');focusGoal()
+    warn('');tell('')
   }
   const undoRevision=()=>{
     const prior=unfinished.read(owner)
@@ -183,7 +192,7 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
   }
   const run=state?.runs.find(r=>r.id===selected)
   const model=!!state?.models.some(m=>m.available&&m.id!=='rules')
-  return <div className="studio">
+  return <div className="studio" ref={studio}>
     <div className="page-header">
       <div><h1>执行中心</h1><p className="st-muted">交代目标，检查过程，把有用的方法留下来。</p></div>
       <div className="actions-row">

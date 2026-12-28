@@ -54,10 +54,25 @@ async function control(port,path,{timeout=2500,signal}={},secret,entry=false){
   })
 }
 
+// All launchers use the same health verdict. Older services report only
+// worker availability. Never present a missing scheduler report as success.
+export function serviceReadiness({workers,runtime}){
+  if(workers!==2)return 'WORKERS'
+  if(runtime!==undefined&&runtime!=='ready')return 'SCHEDULERS'
+  return 'READY'
+}
+export function schedulerLabel(runtime){
+  if(runtime==='ready')return '调度正常'
+  if(runtime==='degraded')return '调度异常，请在「任务进度」核对后台服务'
+  if(runtime==='starting')return '调度启动中'
+  return '未报告调度状态'
+}
+
 export async function serviceHealth(port,options){
   const data=await control(port,'/v1/health',options)
   if(data?.application!=='nexus-workbench'||data.database!=='PostgreSQL'||typeof data.instance!=='string'||
-    !/^[a-f0-9]{32}$/.test(data.instance)||!Number.isInteger(data.workers)||data.workers<0||data.workers>2)throw invalid(200)
+    !/^[a-f0-9]{32}$/.test(data.instance)||!Number.isInteger(data.workers)||data.workers<0||data.workers>2||
+    data.runtime!==undefined&&!['starting','ready','degraded'].includes(data.runtime))throw invalid(200)
   return data
 }
 export function serviceHome(port,options){return control(port,'/',options)}

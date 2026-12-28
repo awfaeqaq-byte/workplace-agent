@@ -3,7 +3,7 @@ import type {LiveJob,LiveRun,LiveEvidence} from '../../shared/live.ts'
 import {policyLabels,policyStages} from '../../shared/policy.ts'
 import {runRules} from '../../shared/monitor.mjs'
 import {comparePolicy,fingerprint} from './policy-compare.ts'
-import {readFeed} from './feed.ts'
+import {localInput} from './feed.ts'
 import {network,readPage,safeURL,type Network} from './sources.ts'
 import {runResearch} from './research.ts'
 import {decideFollowUp} from './decisions.ts'
@@ -20,10 +20,10 @@ export async function investigatePolicy(job:LiveJob,signal:AbortSignal,net:Netwo
   const input=job.policy!
   const at=new Date().toISOString()
   const old=job.runs[0]
-  const internal=job.feed?await readFeed(job.id):job.notes
+  const {text:internal,feedVersion}=await localInput(job,signal)
   signal.throwIfAborted()
   if(!internal.trim()||sensitive(internal))throw Error('请先检查本部门制度是否完整、可读。')
-  const report:LiveRun={at,goal:job.goal,summary:'',findings:[],next:[],changes:[],
+  const report:LiveRun={at,feedVersion,goal:job.goal,summary:'',findings:[],next:[],changes:[],
     evidence:[evidence('本部门制度'+(job.feed?' · 本机文件':''),internal,at)],
     metrics:[],warnings:[],trace:['仅在当前岗位比对制度。制度和职责原话没有作为搜索词。'],reused:false,
     steps:['读取本部门制度','核对政策版本','定位条款']}

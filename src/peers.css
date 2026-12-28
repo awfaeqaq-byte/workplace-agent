@@ -31,6 +31,7 @@
 .peer-body .peer-mail{border-top:1px solid var(--lv-line);padding-top:15px}
 .peer-mail>strong{display:block;margin-bottom:6px}
 .peer-mail .ho-item{padding-top:10px}
+.peer-mail .ho-item[aria-current=true]{border-radius:10px;box-shadow:inset 3px 0 var(--green);padding-inline:12px;background:#f1f8f5}
 .peer-body .ho-answer p,.peer-body .ho-preview p{margin-top:5px}
 .peer-leave{padding-top:12px;border-top:1px solid var(--lv-line)}
 @media(max-width:530px){

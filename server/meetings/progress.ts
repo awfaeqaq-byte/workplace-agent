@@ -1,7 +1,7 @@
 import type {Pool} from 'pg'
 import type {LiveJob} from '../../shared/live.ts'
 import {correspondents} from '../../shared/handoff.ts'
-import type {MeetingProgressItem,MeetingProgressView,MeetingTicket} from '../../shared/meeting-progress.ts'
+import {meetingReview,type MeetingProgressItem,type MeetingProgressView,type MeetingTicket} from '../../shared/meeting-progress.ts'
 import {fail,scoped,type Context} from '../store.ts'
 import {verifiedMeetingSubject} from './followup.ts'
 
@@ -11,15 +11,12 @@ export function meetingProgressItem(job:LiveJob,now:number):MeetingProgressItem|
   if(!info)return
   const {id,status,reviewAt,createdAt}=job
   const closedAt=info.task?.state==='closed'&&info.task.receipt?info.task.changedAt:undefined
-  // A failure may also acknowledge an alarm. Only a retained, successful
-  // report for this appointment can be offered as proof of a timed run.
-  const checkedAt=status!=='paused'&&reviewAt&&job.reviewedAt===reviewAt?job.runs.find(run=>
-    run.reviewAt===reviewAt&&run.signal===info.origin&&run.sourceEpoch===job.sourceEpoch&&
-    run.goal===job.goal&&run.evidence[0]?.excerpt===job.notes&&Date.parse(run.at)>=Date.parse(reviewAt))?.at:undefined
+  const {checkedAt,recovery}=meetingReview(job,info.origin)
   const state=closedAt?'closed':status==='failed'||status==='paused'?status:
     status==='queued'||status==='running'?'checking':checkedAt?'reviewed':
     !reviewAt?'tracking':Date.parse(reviewAt)<=now?'due':'scheduled'
-  return {id,title:info.title,createdAt,reviewAt,checkedAt,closedAt,state,tickets:[]}
+  return {id,title:info.title,createdAt,reviewAt,checkedAt,closedAt,state,tickets:[],
+    ...!closedAt&&recovery&&{recovery}}
 }
 
 type RecordRow={job:LiveJob;tickets:MeetingTicket[];had:boolean}

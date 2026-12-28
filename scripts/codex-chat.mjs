@@ -7,7 +7,7 @@ import {join} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 import {setTimeout as wait} from 'node:timers/promises'
 import {serviceOwner} from './service-identity.mjs'
-import {serviceEntry,serviceHealth,temporaryServiceError} from './service-http.mjs'
+import {serviceEntry,serviceHealth,serviceReadiness,schedulerLabel,temporaryServiceError} from './service-http.mjs'
 import {codeRevision,edition,withLaunchLock} from './codex-startup.mjs'
 import {createServer} from 'node:net'
 
@@ -39,7 +39,7 @@ async function online(expectedPid){
     try{await serviceEntry(port,{timeout:1800})}
     catch{throw Error(label+'的首页或入口资源不可用。请在任务结束后关闭原启动窗口，重新启动同一工作区。')}
   }
-  return {workers:health.workers,build:record.build,pid:record.pid,
+  return {workers:health.workers,runtime:health.runtime,build:record.build,pid:record.pid,
     pairingInstance:health.codexPairing==='instance'?health.instance:undefined}
 }
 export async function chatLink(meetings=false,peers=false){
@@ -123,10 +123,10 @@ async function describe(current){
   if(!current){console.log(label+'未运行 · '+home);return false}
   const valid=typeof current.build==='string'&&/^[a-f0-9]{64}$/.test(current.build)
   const match=valid&&current.build===await codeRevision(root)
-  console.log(label+' · '+home+' · 后台 '+current.workers+'/2 · '+(valid?'版本 '+current.build.slice(0,10):'未登记版本'))
+  console.log(label+' · '+home+' · 后台 '+current.workers+'/2 · '+schedulerLabel(current.runtime)+' · '+(valid?'版本 '+current.build.slice(0,10):'未登记版本'))
   if(!match)console.log((valid?'运行版本与现有源码不同。':'这个进程没有可核对的构建记录。')+
     '原进程继续运行。请在结束任务后关闭原启动窗口再重开。'+(preview?'':'也可用 npm run codex:preview 打开独立新版。'))
-  return current.workers===2&&match
+  return serviceReadiness(current)==='READY'&&match
 }
 async function start(){
   process.umask(0o077)

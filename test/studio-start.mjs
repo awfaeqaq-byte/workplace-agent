@@ -37,7 +37,20 @@ await withTestWorkbench(async({p,root,api,btn,clip})=>{
   await restore.click()
   assert.equal(await data.inputValue(),'仓库,可用数\n南区,27')
   assert.equal(created.length,0)
-  await btn('清除草稿').click()
+  // Focus may move to the materials editor before the next frame. A delayed
+  // focus request from Clear must not redirect the user's text to the goal.
+  await btn('清除草稿').evaluate(async button=>{
+    button.focus()
+    button.click()
+    await Promise.resolve()
+    const editor=document.querySelector('textarea[aria-label="本次资料"]')
+    editor.focus()
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))
+  })
+  await p.keyboard.insertText('保留在新资料里')
+  assert.equal(await data.inputValue(),'保留在新资料里')
+  assert.equal(await goal.inputValue(),'')
+  await data.fill('')
   assert.ok(!await restore.isVisible())
   const upload=p.locator('.st-source input[type=file]')
   // Release the in-memory File read only after the user's next edit.

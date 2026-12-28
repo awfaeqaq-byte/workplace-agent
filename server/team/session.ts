@@ -63,12 +63,25 @@ export async function readTeamIdentity(pool:Pool,req:FastifyRequest,key:string):
   return {actor,rev,tenant,device,team:{name,owner,device,expiresAt:expires.toISOString(),secure:jar.secure}}
 }
 
+const expired='设备已退出、已撤销或已到期，请重新登录。'
 export async function validateTeamSession(c:Client,s:Context){
   if(!s.device)fail(401)
-  const row=await c.query(`SELECT id FROM team_devices
-    WHERE id=$1 AND tenant=$2 AND actor=$3 AND rev=$4 AND ended_at IS NULL AND expires_at>clock_timestamp()
-    FOR SHARE`,[s.device,s.tenant,s.actor,s.rev])
-  if(!row.rowCount)fail(401,'设备已退出、已撤销或已到期，请重新登录。')
+  // An ordinary WHERE can evaluate the clock before FOR SHARE waits. First
+  // obtain the row, then test its actual deadline, at database precision.
+  const {rows:[row]}=await c.query<{deadline:string}>(`WITH locked AS MATERIALIZED (
+    SELECT expires_at FROM team_devices
+    WHERE id=$1 AND tenant=$2 AND actor=$3 AND rev=$4 AND ended_at IS NULL FOR SHARE
+  ) SELECT expires_at::text AS deadline FROM locked WHERE expires_at>clock_timestamp()`,
+  [s.device,s.tenant,s.actor,s.rev])
+  if(!row)fail(401,expired)
+  return row.deadline
+}
+
+// The share lock excludes revocation and replacement, but not time passing.
+// This also works after SET LOCAL ROLE without revealing identity tables.
+export async function assertTeamDeadline(c:Client,deadline:string){
+  const check=await c.query('SELECT 1 WHERE $1::timestamptz>clock_timestamp()',[deadline])
+  if(!check.rowCount)fail(401,expired)
 }
 
 export async function attach(c:Client,tenant:string,actor:TeamRole,name:string,jar:ReturnType<typeof cookie>){

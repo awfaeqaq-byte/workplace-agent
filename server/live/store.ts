@@ -1,3 +1,4 @@
+import {pickDue} from '../runtime/dispatch.ts'
 import {isDeepStrictEqual} from 'node:util'
 import {finishBridgeEvents} from '../bridge/events.ts'
 import {randomUUID} from 'node:crypto'
@@ -8,15 +9,17 @@ import {decideCase,refreshPending,rememberFailure,rememberRun,setMemory,watchDea
 import {type Client, type Context, fail, scoped, setScope, tx} from '../store.ts'
 import {applyProof,retireProofs,reviseReview,type Captured} from './policy-proof.ts'
 import {bidScope} from './bid.ts'
-import {meetingClaim} from '../../shared/meeting-minutes.ts'
-import {markConfirmedMeeting} from '../meetings/followup.ts'
+import {markConfirmedMeeting,meetingDutyExists} from '../meetings/followup.ts'
+import {earlyReview,pendingReview} from './review-recovery.ts'
+import {sourceScope} from './sources.ts'
+import {feedIsCurrent} from './feed.ts'
 import {bindWorkFile,pendingWorkFiles,saveGrant,sourceAuthority,workSnapshot,workVersion,type WorkGrant,type WorkSnapshot} from './work-files.ts'
 
 // Live jobs use wall time. They never enter the sales simulator's clock or worker queue.
 // ready_at is the next check for an idle job, the lease deadline for a running job,
 // or NULL for a paused/revoked job. rev fences both user commands and late workers.
 const scopeOf=(s:Context)=>'live-'+s.actor
-export type Claim={tenant:string; scope:string; job:LiveJob; startedAt:number; fileChange?:boolean; work?:WorkSnapshot; grant?:WorkGrant}
+export type Claim={tenant:string; scope:string; job:LiveJob; startedAt:number; fileChange?:boolean; localRecovery?:boolean; work?:WorkSnapshot; grant?:WorkGrant}
 export type Outcome={result:LiveRun}|{error:string}|{interrupted:true}
 
 export async function initLiveStore(pool:Pool) {
@@ -92,12 +95,23 @@ async function lockJob(c:Client,id:string):Promise<LiveJob|undefined> {
   const {rows}=await c.query<{body:LiveJob}>('SELECT body FROM live_jobs WHERE id=$1 FOR UPDATE',[id])
   return rows[0]?.body
 }
-async function write(c:Client,job:LiveJob,readyAt=job.nextAt) {
+class ExpiredLiveClaim extends Error {}
+async function write(c:Client,job:LiveJob,readyAt=job.nextAt,claim?:Claim,deadline='infinity') {
   job.rev++
   // JSONB rejects isolated surrogates and NUL, including those originating
   // from a malformed remote document or a truncated model response.
   const body=JSON.stringify(job,(_,v)=>typeof v==='string'?v.toWellFormed().replaceAll('\0',''):v)
-  await c.query('UPDATE live_jobs SET body=$1,ready_at=$2 WHERE id=$3',[body,readyAt,job.id])
+  const update='UPDATE live_jobs SET body=$1,ready_at=$2 WHERE id=$3'
+  if(!claim){
+    await c.query(update,[body,readyAt,job.id])
+    return
+  }
+  // The job row is already locked. File or callback locks may have delayed
+  // delivery since then. Roll back receipts and the report as one transaction.
+  const saved=await c.query(update+" AND body->>'rev'=$4 AND body->>'status'='running' "+
+    "AND ready_at>clock_timestamp() AND $5::timestamptz>clock_timestamp()",
+    [body,readyAt,job.id,String(claim.job.rev),deadline])
+  if(!saved.rowCount)throw new ExpiredLiveClaim()
 }
 function queue(job:LiveJob) {
   delete job.fileCheckAt
@@ -118,6 +132,7 @@ async function invalidateReplies(c:Client,id:string){
 // The review worker has already locked the current source and its still-valid
 // replies. Never copy a reply to a run or reschedule a regular check here.
 export async function saveReplyRun(c:Client,job:LiveJob,run:LiveRun,scheduled:Date){
+  const retry=earlyReview(job)
   if(job.sourceEpoch)run.sourceEpoch=job.sourceEpoch
   run.trace.unshift('收到岗位答复，已复算本岗资料。核查意见仅在有效工单内展示，未联网、未调用模型。')
   if(job.approved!==run.tool?.version)delete job.approved
@@ -125,7 +140,12 @@ export async function saveReplyRun(c:Client,job:LiveJob,run:LiveRun,scheduled:Da
   job.runs=[run,...job.runs.slice(0,9)]
   job.status='active'
   delete job.error
-  await write(c,job,scheduled.toISOString())
+  // A reply can satisfy a pending local retry. Cancel just that wake, not
+  // the original periodic check, a changed file or another case deadline.
+  if(retry===scheduled.getTime()&&!pendingReview(job)&&job.periodAt)
+    job.nextAt=new Date(watchDeadline(job,Date.parse(job.periodAt))).toISOString()
+  else job.nextAt=scheduled.toISOString()
+  await write(c,job)
 }
 
 export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Captured):Promise<LiveState>{
@@ -138,23 +158,8 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
         const existing=await claimCreate(c,s,cmd,job.id)
         if(existing)return existing
       }
-      // Two reviewers can independently confirm the same private draft in
-      // different tabs. Check after idempotent retries, under the owner RLS.
-      const claim=meetingClaim(job.notes)
-      if(claim){
-        const {room,anchor,evidence}=claim
-        await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([s.tenant,scopeOf(s),room])])
-        const {rows}=await c.query<{id:string;notes:string;status:string}>(`
-          SELECT id,body->>'notes' notes,body->>'status' status FROM live_jobs
-          WHERE body->>'status'<>'revoked' AND (body->>'notes' LIKE $1 OR body->>'notes' LIKE $2)
-        `,['会议跟进 '+room+'/%','会议核查 '+room+'/%'])
-        for(const old of rows){
-          const found=meetingClaim(old.notes,old.id)
-          // A paused older promise can be replaced after a real correction.
-          if(found?.room===room&&found.anchor===anchor&&(old.status!=='paused'||found.evidence===evidence))
-            fail(409,'这条会议原话已有跟进。请回到会议纪要核对原职责和最新状态。')
-        }
-      }
+      if(await meetingDutyExists(c,s,job))
+        fail(409,'这条会议原话已有跟进。请回到会议纪要核对原职责和最新更正。')
       markConfirmedMeeting(s,job,cmd.key)
       await c.query('INSERT INTO live_jobs(id,tenant,scope,ready_at,body) VALUES($1,$2,$3,$4,$5)',
         [job.id,s.tenant,scopeOf(s),now,job])
@@ -217,21 +222,25 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
         }
         if(job.bid&&(!input.bid||bidScope(input.bid)!==bidScope(job.bid)))fail(409,'投标核查绑定原项目、标段和主体。其他对象请单独建立职责。')
         const changedResearch=!isDeepStrictEqual(job.research,input.research)||!isDeepStrictEqual(job.policy,input.policy)||!isDeepStrictEqual(job.crm,input.crm)||!isDeepStrictEqual(job.bid,input.bid)
-        const changedSource=changedResearch||changedFile||!!job.feed!==!!input.feed||!!job.notes!==!!input.notes||JSON.stringify(job.urls)!==JSON.stringify(input.urls)
-        if(changedSource||job.goal!==input.goal||job.notes!==input.notes||job.query!==input.query||!!job.onSignal!==!!input.onSignal)
-          await invalidateReplies(c,job.id)
+        const changedURLs=!isDeepStrictEqual(sourceScope(job.urls),sourceScope(input.urls))
+        // Distinct authorized feeds can redirect to one endpoint. Keep old
+        // reports for inspection, never as baseline for a new authorization.
+        if((changedURLs||!!job.feed!==!!input.feed)&&!changedFile)job.sourceEpoch=randomUUID()
+        const changedSource=changedResearch||changedFile||!!job.feed!==!!input.feed||!!job.notes!==!!input.notes||changedURLs
+        const changedScope=changedSource||job.goal!==input.goal||job.notes!==input.notes||job.query!==input.query||!!job.onSignal!==!!input.onSignal
+        if(changedScope)await invalidateReplies(c,job.id)
         if(changedSource||job.goal!==input.goal||job.notes!==input.notes)retireProofs(job,new Date().toISOString(),'职责、资料或来源已调整，需重新验收。')
         if(job.book&&(job.goal!==input.goal||changedSource)){
           delete job.book.samples
           delete job.book.lastSignal
         }
-        if(changedResearch||changedFile||job.goal!==input.goal||!!job.onSignal!==!!input.onSignal||job.query!==input.query||!!job.notes!==!!input.notes||!!job.feed!==!!input.feed||
-          JSON.stringify(job.urls)!==JSON.stringify(input.urls))
+        if(changedSource||job.goal!==input.goal||!!job.onSignal!==!!input.onSignal||job.query!==input.query)
           delete job.approved
         // The editor submits the whole input. Omission must not leave an
         // earlier file permission or a one-time reminder active.
-        if(input.reviewAt!==job.reviewAt){
+        if(input.reviewAt!==job.reviewAt||changedScope&&job.reviewRecovery){
           delete job.reviewedAt
+          delete job.reviewRecovery
           refreshPending(job)
         }
         if(!isDeepStrictEqual(job.calendar,input.calendar)||job.everyMinutes!==input.everyMinutes)delete job.periodAt
@@ -264,6 +273,7 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
           delete job.approved
           delete job.research
           delete job.pendingDue
+          delete job.reviewRecovery
           delete job.periodAt
         }
         break
@@ -272,7 +282,7 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
         if(job.workFile){
           const grant=(await c.query<{work_binding:WorkGrant|null}>('SELECT work_binding FROM live_jobs WHERE id=$1',[job.id])).rows[0].work_binding
           if(!grant||grant.owner.rev!==s.rev||grant.owner.device!==s.device||grant.owner.tenant!==s.tenant||
-              grant.owner.actor!==s.actor||!await workVersion(c,job.workFile,grant))
+              grant.owner.actor!==s.actor||!await workVersion(c,job.workFile,{grant}))
             fail(409,'原文件或授权已失效，请编辑职责，重新选择工作文件并确认授权。')
         }
         queue(job)
@@ -295,25 +305,33 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
   })
 }
 
-// The sampler never enumerates directories or receives job contents.
-export async function monitoredFiles(pool:Pool){
-  const {rows}=await pool.query<{id:string}>(`SELECT id FROM live_jobs
+// Only a file identifier and a fingerprint, never the business data. After a
+// restart the sampler can detect a removed file even though it has no ctime.
+export async function monitoredFeeds(pool:Pool){
+  const {rows}=await pool.query<{id:string;seen:string|null}>(`SELECT id,
+    CASE WHEN body->>'status'='active' THEN body #>> '{runs,0,feedVersion}' END AS seen FROM live_jobs
     WHERE ready_at IS NOT NULL AND body @> '{"feed":true,"onFileChange":true}'`)
-  return rows.map(r=>r.id)
+  return rows
+}
+export async function monitoredFiles(pool:Pool){
+  return (await monitoredFeeds(pool)).map(row=>row.id)
 }
 
-async function stopLostSource(c:Client,job:LiveJob){
+async function stopLostSource(c:Client,job:LiveJob,claim?:Claim){
   job.status='paused'
   job.bindingLost=true
   job.bindingLostAt=new Date().toISOString()
   job.nextAt=null
   job.error='工作文件已移除、内容不可用或原授权已失效。请编辑职责并重新选择文件。'
   delete job.fileCheckAt
+  if(pendingReview(job))delete job.reviewedAt
+  delete job.reviewRecovery
+  refreshPending(job)
   delete job.approved
   retireProofs(job,new Date().toISOString(),'文件来源已失效，需重新核对。')
   await invalidateReplies(c,job.id)
   await saveGrant(c,job.id,null)
-  await write(c,job)
+  await write(c,job,job.nextAt,claim)
 }
 type WorkKey={tenant:string;scope:string;work_binding:WorkGrant|null}
 // Unlike an OS file, the workbench file has a stable row identity. Recheck
@@ -330,7 +348,7 @@ export async function refreshWorkFiles(pool:Pool){
       await setScope(c,key.tenant,key.scope)
       const job=await lockJob(c,id)
       if(!job?.workFile||job.status==='revoked')return false
-      const version=authority&&await workVersion(c,job.workFile,grant)
+      const version=authority&&await workVersion(c,job.workFile,authority)
       if(!version){await stopLostSource(c,job);return true}
       if(version===grant.seen||!job.onFileChange||job.fileCheckAt||!['active','failed'].includes(job.status))return false
       const cooldown=job.lastFileCheckAt?Date.parse(job.lastFileCheckAt)+10_000:0
@@ -375,78 +393,118 @@ export async function wakeForFile(pool:Pool,id:string,now=Date.now(),firstSeenCh
 // Unscoped lookups read only owner keys and due time, never business content.
 // A slow investigation holds no connection or row lock while it reads its sources.
 export async function claimLive(pool:Pool,leaseMs:number):Promise<Claim|null>{
+  // A lost binding retires just that duty. Give the next owner a chance
+  // without waiting one poll per revoked file. Each attempt commits its own
+  // scope and locks, and a large backlog yields to the next runtime tick.
+  for(let i=0;i<8;i++){
+    const result=await claimCandidate(pool,leaseMs)
+    if(result!=='retired')return result
+  }
+  return null
+}
+
+async function claimCandidate(pool:Pool,leaseMs:number):Promise<Claim|null|'retired'>{
   return tx(pool,async c=>{
-    const {rows:[key]}=await c.query<WorkKey&{id:string}>(`
-      SELECT id,tenant,scope,work_binding FROM live_jobs WHERE ready_at<=clock_timestamp()
-      ORDER BY ready_at,id FOR UPDATE SKIP LOCKED LIMIT 1`)
+    const key=await pickDue<WorkKey&{id:string}>(c,'live')
     if(!key)return null
-    const grant=key.work_binding
-    const granted=grant&&await sourceAuthority(c,key.tenant,key.scope,grant)
+    const access=await sourceAuthority(c,key.tenant,key.scope,key.work_binding)
+    const grant=access?.grant
     await setScope(c,key.tenant,key.scope)
     const job=await lockJob(c,key.id)
     if(!job||job.status==='paused'||job.status==='revoked')return null
-    const work=job.workFile&&granted&&grant?await workSnapshot(c,job.workFile,grant):undefined
-    if(job.workFile&&!work){await stopLostSource(c,job);return null}
+    const work=job.workFile&&access?await workSnapshot(c,job.workFile,access):undefined
+    if(job.workFile&&!work){await stopLostSource(c,job);return 'retired'}
     if(grant&&work&&grant.seen!==work.version){
       grant.seen=work.version
       await saveGrant(c,job.id,grant)
     }
+    const startedAt=Date.now()
+    const retry=earlyReview(job)
+    const localRecovery=retry!==undefined&&retry<=startedAt&&!!job.periodAt&&startedAt<Date.parse(job.periodAt)
     job.status='running'
     job.nextAt=null
-    const startedAt=Date.now()
     const fileChange=!!job.fileCheckAt
     delete job.fileCheckAt
     if(job.onFileChange&&(job.feed||work))job.lastFileCheckAt=new Date(startedAt).toISOString()
     await write(c,job,new Date(startedAt+leaseMs).toISOString())
-    return {tenant:key.tenant,scope:key.scope,job,startedAt,fileChange,...work&&grant?{work,grant}:{}}
+    return {tenant:key.tenant,scope:key.scope,job,startedAt,fileChange,localRecovery,...work&&grant?{work,grant}:{}}
   })
 }
 
+// A WHERE predicate on a locking scan can pass *before* a wait on a row
+// another session merely locked. Evaluate the clock after taking that lock.
+const lockClaim=`WITH held AS MATERIALIZED (
+  SELECT id,ready_at,body FROM live_jobs
+  WHERE id=$1 AND body->>'rev'=$2 AND body->>'status'='running' FOR UPDATE
+)`
+
 export async function renewLive(pool:Pool,claim:Claim,leaseMs:number):Promise<boolean>{
   return tx(pool,async c=>{
-    if(claim.grant&&!await sourceAuthority(c,claim.tenant,claim.scope,claim.grant))return false
+    const access=await sourceAuthority(c,claim.tenant,claim.scope,claim.grant)
+    if(claim.grant&&!access)return false
     await setScope(c,claim.tenant,claim.scope)
-    const ack=await c.query(`UPDATE live_jobs SET ready_at=clock_timestamp()+$1::int*interval '1 millisecond'
-      WHERE id=$2 AND body->>'rev'=$3 AND body->>'status'='running' AND ready_at>clock_timestamp()`,
-      [leaseMs,claim.job.id,String(claim.job.rev)])
+    const ack=await c.query(lockClaim+`
+      UPDATE live_jobs j SET ready_at=clock_timestamp()+$3::int*interval '1 millisecond'
+      FROM held WHERE j.id=held.id AND held.ready_at>clock_timestamp() AND $4::timestamptz>clock_timestamp()`,
+      [claim.job.id,String(claim.job.rev),leaseMs,access?.deadline??'infinity'])
     return ack.rowCount===1
   })
 }
 
 export async function finishLive(pool:Pool,claim:Claim,outcome:Outcome):Promise<boolean>{
   return tx(pool,async c=>{
-    const granted=claim.grant&&await sourceAuthority(c,claim.tenant,claim.scope,claim.grant)
+    const access=await sourceAuthority(c,claim.tenant,claim.scope,claim.grant)
     await setScope(c,claim.tenant,claim.scope)
-    const {rows:[current]}=await c.query<{body:LiveJob}>(`
-      SELECT body FROM live_jobs WHERE id=$1 AND ready_at>clock_timestamp() FOR UPDATE`,[claim.job.id])
+    const {rows:[current]}=await c.query<{body:LiveJob}>(lockClaim+`
+      SELECT body FROM held WHERE ready_at>clock_timestamp()`,[claim.job.id,String(claim.job.rev)])
     const job=current?.body
-    if(!job||job.status!=='running'||job.rev!==claim.job.rev)return false
+    if(!job)return false
+    // A calendar read covers slots due when it started. A slot that arrived
+    // while it was reading still needs fresh evidence. Fixed intervals count
+    // from completion, and an early local retry preserves either schedule.
+    const regularAt=(now:number)=>claim.localRecovery&&job.periodAt?
+      Date.parse(job.periodAt):nextPeriodAt(job,job.calendar?claim.startedAt:now)
     if(job.workFile){
-      const latest=granted&&claim.grant&&await workVersion(c,job.workFile,claim.grant)
-      if(!latest||!claim.work){await stopLostSource(c,job);return false}
-      if(latest!==claim.work.version){
+      const latest=access&&await workVersion(c,job.workFile,access)
+      if(!latest||!claim.work){await stopLostSource(c,job,claim);return false}
+      // Shutdown hands the pending check back without spending a retry or
+      // filing a failure. A removed binding still takes precedence above.
+      if(!('interrupted' in outcome)&&latest!==claim.work.version){
         // A new version won the race. Never file or alert on a stale report.
-        const now=Date.now()
-        const at=job.onFileChange?Math.max(now,claim.startedAt+10000):nextPeriodAt(job,now)
+        const now=Date.now(),cycle=regularAt(now)
+        rememberFailure(job,claim.startedAt,now,cycle)
+        job.periodAt=new Date(cycle).toISOString()
         job.status=job.onFileChange?'queued':'failed'
-        job.nextAt=new Date(watchDeadline(job,at)).toISOString()
-        if(job.onFileChange)job.fileCheckAt=job.nextAt
+        if(job.onFileChange)job.fileCheckAt=new Date(Math.max(now,claim.startedAt+10_000)).toISOString()
         else job.error='核对期间文件有更新，本轮未保留。可立即复查最新版本。'
-        await write(c,job)
+        job.nextAt=new Date(Math.max(now,watchDeadline(job,cycle,claim.startedAt))).toISOString()
+        await write(c,job,job.nextAt,claim,access.deadline)
         return false
       }
       if('result' in outcome)outcome.result.workVersion=latest
     }
+    let staleFeed=false
     if('interrupted' in outcome){
       queue(job)
     }else{
+      const version=job.feed&&'result' in outcome?outcome.result.feedVersion:undefined
+      if(version)await c.query('SAVEPOINT feed_delivery')
       const bridgePending=await finishBridgeEvents(c,job,'result' in outcome?outcome.result:undefined)
+      // Acquisition and model work happen outside this transaction. Recheck
+      // the pathname only after any waits on the job or callback rows.
+      if(version&&!await feedIsCurrent(job.id,version)){
+        await c.query('ROLLBACK TO SAVEPOINT feed_delivery')
+        staleFeed=true
+        outcome={error:'核对期间本机文件有更新或版本无法确认，未保留本轮结果。请复查最新文件。'}
+        if(job.onFileChange)job.fileCheckAt=new Date(Math.max(Date.now(),claim.startedAt+10_000)).toISOString()
+      }
+      const now=Date.now(),cycle=regularAt(now)
       if('result' in outcome){
         const run=outcome.result
         if(job.sourceEpoch)run.sourceEpoch=job.sourceEpoch
         if(claim.fileChange)run.trace.unshift(job.workFile?'工作文件有更新，已合并变更并提前复查。':'发现专属 CSV 文件变更，已合并重复事件并提前复查。')
         if(job.approved!==run.tool?.version)delete job.approved
-        rememberRun(job,run)
+        rememberRun(job,run,now,cycle)
         job.runs=[run,...job.runs.slice(0,9)]
         job.status='active'
         delete job.error
@@ -454,20 +512,19 @@ export async function finishLive(pool:Pool,claim:Claim,outcome:Outcome):Promise<
         job.status='failed'
         retireProofs(job,new Date().toISOString(),'资料读取失败，需重新验收。')
         job.error=outcome.error
-        rememberFailure(job,claim.startedAt)
+        rememberFailure(job,claim.startedAt,now,cycle)
       }
       // Coalesce missed intervals after sleep. If the reminder became due
       // during this run, retry immediately once, including on read failure.
-      const now=Date.now()
-      // A calendar schedule keeps its local wall time, even after an early
-      // file event or a late wake. Fixed intervals start at completion.
-      const cycle=nextPeriodAt(job,now)
       job.periodAt=new Date(cycle).toISOString()
       const deadline=bridgePending?now:watchDeadline(job,cycle,claim.startedAt)
       job.nextAt=new Date(Math.max(now,deadline)).toISOString()
     }
-    await write(c,job)
-    return true
+    await write(c,job,job.nextAt,claim,access?.deadline)
+    return !staleFeed
+  }).catch(error=>{
+    if(error instanceof ExpiredLiveClaim)return false
+    throw error
   })
 }
 

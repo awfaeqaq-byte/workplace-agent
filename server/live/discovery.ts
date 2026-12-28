@@ -45,7 +45,7 @@ function records(raw:string){
   return rows===lines.length?lines.slice(-120).map(line=>header+'\n'+line):[]
 }
 
-function history(doc:LiveEvidence,previous:LiveRun[]){
+function history(doc:LiveEvidence,previous:LiveRun[],polling:boolean){
   const rows=records(doc.excerpt)
   const series=new Map<string,number[]>()
   const snapshots=new Set<string>()
@@ -65,16 +65,30 @@ function history(doc:LiveEvidence,previous:LiveRun[]){
   if(rows.length||measure(doc.excerpt).rows===1){
     for(const m of read(doc.excerpt))if(!series.get(identity(m))?.length)snapshots.add(identity(m))
     // Repeated polling of one snapshot is not a larger sample.
-    const seen=new Set([doc.digest])
-    for(const r of snapshots.size?previous.slice().reverse():[]){
+    const seen=new Set([doc.digest]),pending=new Set(snapshots)
+    // Walk source polls newest first. A missing group breaks only its own
+    // sequence. A repeated snapshot supplies no extra observation.
+    const ordered=polling?previous:previous.slice().reverse()
+    for(const r of ordered){
+      if(!pending.size)break
       const d=r.evidence[0]
-      if(!d||scope(d)!==scope(doc)||seen.has(d.digest)||d.excerpt.length>30000||d.excerpt.includes('…\n'))continue
-      seen.add(d.digest)
-      for(const metric of measure(d.excerpt).metrics){
-        const m=reading(metric)
-        if(!metric.n&&snapshots.has(identity(m)))append(m)
+      if(!d||scope(d)!==scope(doc)||d.excerpt.length>30000||d.excerpt.includes('…\n')){
+        if(polling)break
+        continue
       }
+      const repeated=seen.has(d.digest)
+      if(!polling&&repeated)continue
+      seen.add(d.digest)
+      const present=new Set<string>()
+      for(const metric of measure(d.excerpt).metrics){
+        const m=reading(metric),id=identity(m)
+        if(metric.n||!pending.has(id))continue
+        present.add(id)
+        if(!repeated)append(m)
+      }
+      if(polling)for(const id of pending)if(!present.has(id))pending.delete(id)
     }
+    if(polling)for(const id of snapshots)series.get(id)?.reverse()
   }
   return {snapshots,series}
 }
@@ -294,7 +308,7 @@ export function discover(job:LiveJob,report:LiveRun):Discovery|undefined{
   const current=prepared?prepared.devices.flatMap(d=>d.metrics.map(reading)):read(doc.excerpt)
   if(!current.length&&!old.length&&!prepared)return
   const identify=(m:Parameters<typeof reading>[0])=>identity(reading(m))
-  const {snapshots,series}=prepared?equipmentHistory(prepared,prior,identify):history(doc,prior)
+  const {snapshots,series}=prepared?equipmentHistory(prepared,prior,identify):history(doc,prior,!!(doc.url||report.feedVersion))
   const byGroup=new Map(prepared?.devices.map(d=>[d.group,d]))
   const usable=(m:Reading)=>{
     const d=byGroup.get(m.group)

@@ -59,9 +59,28 @@ test('工作区 · 实际浏览器、会话隔离、接管、只读任务、停�
   let hold=false
   const blocked=Promise.withResolvers<void>()
   const release=Promise.withResolvers<void>()
+  const loading=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>(),queued=Promise.withResolvers<void>()
+  const clicks:string[]=[]
+  let queuePage:import('playwright').Page|undefined
+  let loads=0
+  const {Workspace}=await import('../server/agent/workspace.ts')
+  const dispatch=Workspace.prototype.input
+  t.mock.method(Workspace.prototype,'input',function(this:InstanceType<typeof Workspace>,...args:Parameters<typeof dispatch>){
+    const result=dispatch.apply(this,args)
+    if(args[2].type==='click')queued.resolve()
+    return result
+  })
   t.mock.method(Sandbox.prototype,'start',async function(this:Sandbox){
     const context=await start.call(this)
     context.on('page',page=>{void page.route('https://example.com/**',async route=>{
+      const path=new URL(route.request().url()).pathname
+      if(path==='/queue'){
+        queuePage=page
+        if(++loads===2){loading.resolve();await resume.promise}
+        return route.fulfill({contentType:'text/html;charset=utf-8',
+          body:'<a style="display:block;position:fixed;inset:0" href="/target'+loads+'">记录 '+loads+'</a>'})
+      }
+      if(path.startsWith('/target'))clicks.push(path)
       if(hold){blocked.resolve();await release.promise}
       await route.fulfill({contentType:'text/html;charset=utf-8',
         body:'<title>设备公开资料</title><p>一号设备本周运行 134 小时。</p><button>立即付款</button>'}).catch(()=>{})
@@ -118,6 +137,44 @@ test('工作区 · 实际浏览器、会话隔离、接管、只读任务、停�
     assert.equal((await api('task',{id,epoch:held.epoch,goal})).statusCode,409)
     if(localBrowserMode)assert.match((await state('command',{id,epoch:held.epoch,command:'pwd'})).terminal,/\/work\s*$/)
     await state('input',{id,epoch:held.epoch,input})
+    await state('input',{id,epoch:held.epoch,input:{type:'navigate',url:'https://example.com/queue'}})
+    const capture=async()=>{
+      const frame=await api('frame?id='+id)
+      assert.equal(frame.statusCode,200)
+      const version=frame.headers['x-nexus-frame']
+      assert.ok(typeof version==='string'&&version.length>20)
+      return version
+    }
+    const before=await capture()
+    const reload=state('input',{id,epoch:held.epoch,input})
+    assert.ok(await Promise.race([loading.promise.then(()=>true),wait(4000,false,{ref:false})]))
+    // These two requests have the same controller, lease, URL and pixel.
+    // The second document at that URL has a different underlying record.
+    const click={id,epoch:held.epoch,input:{type:'click',x:20,y:20}}
+    const stale=api('input',click).then(response=>response)
+    assert.ok(await Promise.race([queued.promise.then(()=>true),wait(4000,false,{ref:false})]))
+    resume.resolve()
+    await reload
+    const rejected=await stale
+    // Chromium can start the resulting document request after mouse-up.
+    await wait(200)
+    assert.deepEqual(clicks,[])
+    assert.equal(rejected.statusCode,409,rejected.body)
+    // An input delayed in transit can also arrive after the reload finished.
+    assert.equal((await api('input',{...click,frame:before})).statusCode,409)
+    assert.equal((await api('input',{...click,frame:'bad-frame'})).statusCode,400)
+    const reloaded=await capture()
+    assert.ok(queuePage)
+    await queuePage.locator('a').evaluate(el=>{el.textContent='记录 3';el.setAttribute('href','/target3')})
+    assert.equal((await api('input',{...click,frame:reloaded})).statusCode,409)
+    assert.deepEqual(clicks,[])
+    const currentFrame=await capture()
+    await queuePage.evaluate(()=>{document.body.append('不相关的时钟更新')})
+    await capture()
+    await state('input',{...click,frame:currentFrame,input:{type:'move',x:20,y:20}})
+    await state('input',{...click,frame:currentFrame})
+    for(let i=0;i<40&&!clicks.length;i++)await wait(25)
+    assert.deepEqual(clicks,['/target3'])
     const next=await state('control',{id,epoch:held.epoch,op:'release'})
     assert.equal((await api('task',{...stamp,goal})).statusCode,409)
     const current={id,epoch:next.epoch}
@@ -156,5 +213,5 @@ test('工作区 · 实际浏览器、会话隔离、接管、只读任务、停�
     await app.inject({method:'POST',url:'/v1/demo/actor',cookies,payload:{actor:'lin'}})
     assert.equal((await api('state')).statusCode,409)
     assert.equal((await api('state',undefined,first,'2')).statusCode,404)
-  }finally{release.resolve();await app.close()}
+  }finally{resume.resolve();release.resolve();await app.close()}
 })

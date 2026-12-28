@@ -11,6 +11,10 @@ import {type LiveInput, type LiveJob, type LiveRun} from '../shared/live.ts'
 import {initLiveStore,applyLive,claimLive,finishLive,readLive,renewLive,liveBadges,wakeForFile,monitoredFiles} from '../server/live/store.ts'
 import {feedSampler} from '../server/live/changes.ts'
 import {startLiveRuntime} from '../server/live/runtime.ts'
+import {investigateLive} from '../server/live/investigate.ts'
+import {confirmFollowup,expireConfirmations} from '../server/meetings/followup.ts'
+import {meetingProgressItem} from '../server/meetings/progress.ts'
+import {identify,meetingDraft} from '../shared/meeting-desk.ts'
 import {parseLive} from '../server/live/http.ts'
 import {nextCalendarAt} from '../shared/live-calendar.ts'
 
@@ -341,6 +345,67 @@ test('持续调查 · 延期、提前和办结重新选择下次唤醒，不沿�
   assert.equal((await actCase(key,'close')).nextAt,updated.periodAt)
 })
 
+test('会后跟进 · 在途改期、停机跨过约定时间，恢复时只补查一次，原请求和旧结果均不重复提醒',async()=>{
+  const day=new Date().toISOString().slice(0,10)
+  const [item]=identify('林岚：我来核对报价，等待供应商确认。',day)
+  const {goal,notes}=meetingDraft({...item,id:randomUUID()},randomUUID(),day)
+  const saved=confirmFollowup(session,{goal,notes,confirmed:true})
+  const original={goal,notes:saved.notes,reviewAt:afterMs(60_000),everyMinutes:60,query:'',urls:[]}
+  const create={op:'create',key:randomUUID(),input:original} as const
+  const [a,b]=await Promise.all([applyLive(pool,session,create),applyLive(pool,session,create)])
+  assert.equal(a.createdId,b.createdId)
+  assert.notEqual(a.replayed,b.replayed)
+  await assert.rejects(applyLive(pool,session,{...create,key:randomUUID()}),{statusCode:409})
+
+  // A late report for the old appointment cannot replace the edited one.
+  const old=await claimLive(pool,30_000)
+  assert.ok(old)
+  const late=await investigateLive(old.job,new AbortController().signal)
+  const updated={...original,reviewAt:afterMs(90_000)}
+  await applyLive(pool,session,{op:'update',...stamp(old.job),input:updated})
+  assert.equal(await renewLive(pool,old,30_000),false)
+  assert.equal(await finishLive(pool,old,{result:late}),false)
+  const fresh=await claimLive(pool,30_000)
+  assert.ok(fresh)
+  assert.ok(await finishLive(pool,fresh,{result:await investigateLive(fresh.job,new AbortController().signal)}))
+  const active=await current()
+  assert.equal(active.runs.length,1)
+  assert.equal(active.nextAt,updated.reviewAt)
+  const key=active.book!.cases[0].key
+  const due=afterMs(1000)
+  const scheduled=await actCase(key,'reschedule',due)
+  assert.equal(scheduled.nextAt,due)
+  assert.equal(scheduled.pendingDue,undefined)
+
+  // Leave no open worker, UI, confirmation cache or database connection.
+  expireConfirmations(Number.POSITIVE_INFINITY)
+  await db.stop()
+  await wait(Math.max(0,Date.parse(due)-Date.now()+5))
+  db=await openCluster()
+  pool=db.pool
+  await initLiveStore(pool)
+  const runtime=startLiveRuntime(pool,investigateLive)
+  try{
+    for(let i=0;i<200&&!(await current()).pendingDue;i++)await wait(25)
+  }finally{await runtime.close()}
+  const replay=await applyLive(pool,session,create)
+  assert.equal(replay.replayed,true)
+  assert.equal(replay.createdId,active.id)
+  assert.equal(replay.jobs.length,1)
+  const [reviewed]=replay.jobs
+  assert.equal(reviewed.reviewedAt,due)
+  assert.equal(meetingProgressItem(reviewed,Date.now())?.state,'reviewed')
+  assert.deepEqual(reviewed.runs.map(run=>run.receipt),['notice','initial'])
+  assert.equal(reviewed.runs[0].model,undefined)
+  assert.deepEqual(reviewed.book?.cases.map(c=>[c.key,c.state,c.reminded,c.receipt]),[[key,'tracking',true,undefined]])
+  assert.deepEqual(await liveBadges(pool,session),[{id:active.id,at:reviewed.pendingDue!.at}])
+  assert.equal(await claimLive(pool,30_000),null)
+  const done=await actCase(key,'close')
+  assert.equal(meetingProgressItem(done,Date.now())?.state,'closed')
+  assert.equal(done.nextAt,null)
+  assert.deepEqual(await liveBadges(pool,session),[])
+})
+
 test('持续调查 · 到期跨静默轮和失败保留同一提醒，新异常推进时间，关闭旧事项不吞新异常',async()=>{
   await create()
   const pending=await completeSignal('停机时长')
@@ -638,4 +703,54 @@ test('相同操作号按岗位隔离，未登记的职责不能凭旧操作号�
   assert.equal(second.replayed,false)
   assert.notEqual(first.createdId,second.createdId)
   assert.equal(second.jobs.length,1)
+})
+
+test('持续调查 · 已被接管的旧租约还在收尾时，关闭必须等所有版本退出',{timeout:8000},async()=>{
+  const created=await create()
+  const old=Promise.withResolvers<{rev:number;signal:AbortSignal}>()
+  const newer=Promise.withResolvers<AbortSignal>()
+  const finishing=Promise.withResolvers<void>(),release=Promise.withResolvers<void>()
+  let stalled=false,first=true,closed=false
+  const delayed={connect:async()=>{
+    const client=await pool.connect()
+    return {
+      async query(sql:string,args?:unknown[]){
+        if(!stalled&&sql.includes('SELECT body FROM held WHERE ready_at')){
+          stalled=true
+          finishing.resolve()
+          await release.promise
+        }
+        return client.query(sql,args)
+      },
+      release:()=>client.release()
+    }
+  }} as unknown as Pool
+  const service=startLiveRuntime(delayed,async(job,signal)=>{
+    if(first){first=false;old.resolve({rev:job.rev,signal})}
+    else newer.resolve(signal)
+    return new Promise<LiveRun>((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+  })
+  try{
+    const earlier=await old.promise
+    await pool.query("UPDATE live_jobs SET ready_at=clock_timestamp()-interval '1 second' WHERE id=$1",[created.id])
+    service.kick()
+    const current=await newer.promise
+    await finishing.promise
+    assert.ok(earlier.signal.aborted)
+    service.cancel(created.id,earlier.rev)
+    assert.equal(current.aborted,false,'过时取消不能停止新一轮')
+    const stopping=service.close().then(()=>{closed=true})
+    await wait(100)
+    assert.equal(current.aborted,true)
+    assert.equal(closed,false,'旧事务仍在等待交付检查，不能提前报告关闭成功')
+    release.resolve()
+    await stopping
+    assert.equal(closed,true)
+    const job=(await readLive(pool,session)).jobs[0]
+    assert.equal(job.status,'queued')
+    assert.deepEqual(job.runs,[])
+  }finally{
+    release.resolve()
+    await service.close()
+  }
 })

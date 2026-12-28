@@ -144,8 +144,10 @@ export function openHub(dir:string){
     limit(String(name),180,now)
     if(op==='sync'){
       const peers=db.prepare('SELECT name FROM members WHERE token IS NOT NULL AND name<>? ORDER BY name').all(name).map(r=>r.name)
+      // Requests in a single millisecond still have a definite commit order.
+      // Client-chosen UUIDs cannot move a later ticket ahead of an earlier one.
       const rows=db.prepare(`SELECT id,sender AS "from",recipient AS "to",question,answer,created,expires
-        FROM tickets WHERE (sender=? OR recipient=?) AND expires>? ORDER BY created,id`).all(name,name,now)
+        FROM tickets WHERE (sender=? OR recipient=?) AND expires>? ORDER BY created,rowid`).all(name,name,now)
       const tickets=rows.map(({answer,...rest})=>answer===null?
         {...rest,status:rest.question?'pending':'cancelled'}:{...rest,answer,status:'answered'})
       return {name,peers,tickets,now}

@@ -8,7 +8,6 @@ import {launchPeer} from './studio-servers.mjs'
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
 const peer=await launchPeer()
 peer.setMode('review')
-process.env.NEXUS_INTEGRATIONS=peer.path
 try{await withTestWorkbench(async({p,root,btn,api,out})=>{
   const response=p.locator('.st-response')
   const cite=btn('核对依据 · 本次资料').first()
@@ -108,4 +107,4 @@ try{await withTestWorkbench(async({p,root,btn,api,out})=>{
   assert.equal(await p.locator('.st-cite').count(),0)
   assert.doesNotMatch(await p.locator('body').innerText(),/海星|蓝鲸|B 仓周五确认/)
   console.log('PASS 原文绑定本次未改表单，草稿切换、刷新、下载和服务端存档不串用。网页与结果投影通过 4 档尺寸，无外联。')
-})}finally{await peer.close()}
+},{studioPeer:peer})}finally{await peer.close()}

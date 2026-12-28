@@ -101,7 +101,9 @@ await withTestWorkbench(async({root,p,api,btn,clip})=>{
   await original.fill(expected)
   for(const [content,warning] of [[Buffer.from([0xff,0xff]),/UTF-8/],['A'.repeat(512*1024+1),/512 KB/]]){
     await select('wrong.vtt',content)
-    await p.getByText(warning).first().waitFor()
+    // “UTF-8” is also in the permanent format hint. Wait for the actual
+    // async import failure before selecting the next file.
+    await p.getByRole('alert').filter({hasText:warning}).waitFor()
     assert.equal(await original.inputValue(),expected)
   }
   await original.fill('')

@@ -1,18 +1,21 @@
 import {createHash} from 'node:crypto'
 import {parseFeed} from 'htmlparser2'
 import {html} from './source-html.ts'
-import type {LiveInput, LiveEvidence} from '../../shared/live.ts'
+import type {LiveInput, LiveEvidence, LiveRun} from '../../shared/live.ts'
 import {readOnlyAddress, withPublicAddress, resolvePublicAddresses, fetchOnce, home} from '../agent/network.ts'
 import {sensitive} from '../chat/content.ts'
+import {isTable,jsonType,sourceJSON} from './source-table.ts'
 
-type Topic=Pick<LiveInput,'goal'|'urls'|'query'>
+type Topic=Pick<LiveInput,'goal'|'urls'|'query'>&{previous?:LiveRun[]}
 export type Link={href:string;label:string}
 export type Page={title:string;body:string;links:Link[]}
-type Target={url:URL;kind:'指定来源'|'同站扩查'|'必应检索'|'检索原文';parent?:string;check?:(url:URL)=>void}
+type Target={url:URL;kind:'指定来源'|'同站扩查'|'必应检索'|'检索原文';seed?:number;parent?:string;check?:(url:URL)=>void}
 export type Network={resolve:(hostname:string)=>Promise<string|string[]>;read:typeof fetchOnce}
-type Result={evidence:LiveEvidence[];trace:string[];warnings:string[]}
+type Result={evidence:LiveEvidence[];trace:string[];warnings:string[];missing?:Map<number,string>}
 export const network:Network={resolve:resolvePublicAddresses,read:fetchOnce}
 const maxExcerpt=2500
+const maxPage=2*1024*1024
+const tooLarge='资料超过 2 MB，建议改用摘要或订阅页。'
 const searchHosts=new Set(['cn.bing.com','www.bing.com'])
 const compact=(s:string)=>s.replace(/\s+/gu,' ').trim()
 const decode=(s:string)=>{try{return decodeURIComponent(s)}catch{return s}}
@@ -27,6 +30,13 @@ export function safeURL(value:string,base?:URL){
     if(/^(utm_.+|fbclid|gclid)$/i.test(name))u.searchParams.delete(name)
   }
   return u
+}
+// Compare the actual ordered request targets, before redirects. Keep invalid
+// legacy entries distinct until the user replaces them with approved URLs.
+export function sourceScope(urls:string[]){
+  return [...new Set(urls.map(value=>{
+    try{return safeURL(value).href}catch{return value}
+  }))]
 }
 function sameSite(a:URL,b:URL){
   return a.origin===b.origin||(a.protocol==='http:'&&b.protocol==='https:'&&a.hostname===b.hostname)
@@ -45,7 +55,13 @@ function pending<T>(task:Promise<T>,signal:AbortSignal):Promise<T>{
 type Match=(text:string)=>boolean
 async function readPublic(url:URL,accept:string,signal:AbortSignal,net:Network){
   const addresses=await pending(net.resolve(url.hostname),signal)
-  return withPublicAddress(addresses,signal,(ip,s)=>pending(net.read(url,ip,'GET',accept,s),s))
+  return withPublicAddress(addresses,signal,(ip,s)=>{
+    let size=0
+    return pending(net.read(url,ip,'GET',accept,s,n=>{
+      size+=n
+      if(size>maxPage)throw Error(tooLarge)
+    }),s)
+  })
 }
 export async function readPage(t:Target,signal:AbortSignal,net:Network,matches:Match) {
   const timeout=AbortSignal.any([signal,AbortSignal.timeout(10000)])
@@ -63,19 +79,23 @@ export async function readPage(t:Target,signal:AbortSignal,net:Network,matches:M
       continue
     }
     if(status!==200)throw Error('站点返回 HTTP '+status+'。')
-    if(body.length>2*1024*1024)throw Error('资料超过 2 MB，建议改用摘要或订阅页。')
+    if(body.length>maxPage)throw Error(tooLarge)
     const contentType=headers['content-type']||''
-    const charset=/charset\s*=\s*["']?([\w-]+)/i.exec(contentType+' '+body.subarray(0,1024).toString('latin1'))?.[1]
-    const raw=new TextDecoder(charset||'utf-8').decode(body).trim()
+    const mime=contentType.split(';')[0].toLowerCase().trim()
+    const htmlType=!mime||mime==='text/html'||mime==='application/xhtml+xml'
+    const charset=/charset\s*=\s*["']?([\w-]+)/i.exec(contentType+(htmlType?' '+body.subarray(0,1024).toString('latin1'):''))?.[1]
+    let raw:string
+    try{raw=new TextDecoder(charset||'utf-8',{fatal:!!t.seed&&!htmlType}).decode(body).trim()}
+    catch{throw Error('资料编码无效或内容不完整。')}
     if(raw.includes('\0'))throw Error('无法读取二进制文件。')
-    const page=extract(raw,contentType.split(';')[0].toLowerCase().trim(),t.kind==='必应检索'?matches:undefined)
+    const page=extract(raw,mime,t.kind==='必应检索'?matches:undefined,!!t.seed)
     if(t.kind==='检索原文'&&!matches(page.title+' '+page.body))throw Error('原文未能验证检索主题，已忽略。')
-    return {page,url}
+    return {page,url,mime}
   }
   throw Error('站点跳转过多。')
 }
 
-function extract(raw:string,mime:string,search?:Match):Page{
+function extract(raw:string,mime:string,search?:Match,direct=false):Page{
   if(search||/(?:rss|atom|rdf)\+xml/.test(mime)||/^(?:<\?xml[^>]*>\s*)?<(?:rss|feed|rdf:RDF)\b/i.test(raw)){
     const data=parseFeed(raw,{xmlMode:true})
     if(!data?.items.length)throw Error('没有可用的订阅或检索条目。')
@@ -92,13 +112,15 @@ function extract(raw:string,mime:string,search?:Match):Page{
     if(search&&!lines.length)throw Error('未找到与公开检索词相符的结果，请调整关键词或指定资料地址。')
     return {title:search?'必应检索摘要（待核原文）':data.title||'订阅更新',body:lines.join('\n'),links}
   }
-  if(mime.endsWith('/json')||mime.endsWith('+json')||(!mime&&/^(?:\{|\[)/.test(raw))){
-    const content=JSON.parse(raw)
-    const clean=JSON.stringify(content,(k,v)=>/^(?:api[_-]?key|password|access[_-]?token|auth(?:orization)?|secret)$/i.test(k)?undefined:v)
-    return {title:typeof content?.title==='string'?content.title:'',body:clean.length<=maxExcerpt?clean:JSON.stringify(JSON.parse(clean),null,2),links:[]}
+  if(jsonType(raw,mime,direct)){
+    let content
+    try{content=JSON.parse(raw)}catch{throw Error('无法解析完整的 JSON 资料。')}
+    const clean=JSON.stringify(direct?sourceJSON(content):content,
+      (k,v)=>/^(?:api[_-]?key|password|access[_-]?token|auth(?:orization)?|secret)$/i.test(k)?undefined:v)
+    return {title:typeof content?.title==='string'?content.title:'',body:direct||clean.length<=maxExcerpt?clean:JSON.stringify(JSON.parse(clean),null,2),links:[]}
   }
   if(mime==='text/html'||mime==='application/xhtml+xml'||(!mime&&raw.startsWith('<')))return html(raw,true)
-  if(!mime||['text/plain','text/csv','text/markdown','text/xml','application/xml'].includes(mime)){
+  if(!mime||['text/plain','text/csv','text/tab-separated-values','text/markdown','text/xml','application/xml'].includes(mime)){
     return {title:'',body:mime.endsWith('/xml')?html(raw).body:raw,links:[]}
   }
   throw Error('暂不支持此文件类型。')
@@ -165,11 +187,17 @@ export async function collectSources(input:Topic,signal:AbortSignal,net:Network=
   const anchored=new Set<string>()
   const seeds:Target[]=[],seen=new Set<string>(),digests=new Set<string>()
   const candidates=new Map<string,Target&{rank:number}>()
-  for(const raw of input.urls.slice(0,4)){
+  function missing(seed:number,reason:string){
+    const message='指定来源 '+seed+' · '+reason
+    result.missing??=new Map()
+    result.missing.set(seed,message)
+    warnings.push(message)
+  }
+  for(const [index,raw] of input.urls.slice(0,4).entries()){
     try{
       const url=safeURL(raw)
-      if(!seen.has(url.href)){seeds.push({url,kind:'指定来源'});seen.add(url.href)}
-    }catch{warnings.push('跳过无效、带凭证或非公开的资料地址。')}
+      if(!seen.has(url.href)){seeds.push({url,kind:'指定来源',seed:index+1});seen.add(url.href)}
+    }catch{missing(index+1,'跳过无效、带凭证或非公开的资料地址。')}
   }
   const term=input.query.trim()
   const matches=searchFilter(term)
@@ -184,10 +212,19 @@ export async function collectSources(input:Topic,signal:AbortSignal,net:Network=
   const collect=async(targets:Target[],expand:boolean)=>{
     const rows=await Promise.all(targets.map(async t=>{
       try{
-        const {url,page}=await readPage(t,signal,net,matches)
-        const text=excerpt(page.body,score)
+        const {url,page,mime}=await readPage(t,signal,net,matches)
+        const prior=t.seed&&input.previous?.flatMap(r=>{
+          // The same authorized entry point can redirect to a dated archive.
+          // Check its sampling order even if the new destination is different.
+          const doc=t.seed===1&&r.tool?.kind==='table'&&r.evidence[0]?.url?r.evidence[0]:
+            r.evidence.find(row=>row.url===url.href)
+          return doc?[doc.excerpt]:[]
+        })
+        const table=t.seed&&isTable(page.body,mime,prior||[])
+        const text=table?page.body:excerpt(page.body,score)
         const title=compact(page.title).slice(0,140)
-        return {t,url,page,text,title:title&&!sensitive(title)?title:url.hostname}
+        const fallback=table?url.hostname+' · 指定来源 '+t.seed:url.hostname
+        return {t,url,page,text,title:title&&!sensitive(title)?title:fallback}
       }catch(e){
         signal.throwIfAborted()
         const reason=e instanceof Error&&/^[\u4e00-\u9fff]/.test(e.message)?e.message:'请求失败或超时。'
@@ -197,14 +234,20 @@ export async function collectSources(input:Topic,signal:AbortSignal,net:Network=
     signal.throwIfAborted()
     for(const row of rows){
       const {t}=row
-      if(row.error!==undefined){warnings.push(t.kind+' '+t.url.hostname+' · '+row.error);continue}
+      if(row.error!==undefined){
+        const reason=t.url.hostname+' · '+row.error
+        if(t.seed)missing(t.seed,reason)
+        else warnings.push(t.kind+' '+reason)
+        continue
+      }
       const {url,page,text,title}=row
       seen.add(url.href)
       const digest=createHash('sha256').update(title+'\n'+text).digest('hex')
       if(digests.has(digest)||evidence.some(e=>e.url===url.href))continue
       digests.add(digest)
       evidence.push({title,url:url.href,excerpt:text,digest,at:new Date().toISOString(),...(t.parent?{parent:t.parent}:{})})
-      trace.push(t.kind+' · '+url.hostname+' · '+title.slice(0,72))
+      const label=t.seed?'指定来源 '+t.seed:t.kind
+      trace.push(label+(url.href!==t.url.href?' · 已核对跳转':'')+' · '+url.hostname+' · '+title.slice(0,72))
       if(!expand)continue
       for(const link of page.links){
         const search=t.kind==='必应检索'

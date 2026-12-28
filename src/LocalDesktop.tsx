@@ -1,17 +1,18 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowUpRight,ChevronRight,ClipboardList,FileText,FolderOpen,Globe2,LoaderCircle,Play,RefreshCw,Square,Terminal,Upload,X} from 'lucide-react'
-import {desktopAddress,type DesktopIntent,type DesktopJob,type DesktopPage,type DesktopPlan,type DesktopState} from '../shared/desktop.ts'
+import {desktopAddress,type DesktopIntent,type DesktopJob,type DesktopPage,type DesktopPlan,type DesktopState,type DesktopTask} from '../shared/desktop.ts'
 import {maxText} from '../shared/computer.ts'
 import {textFile} from '../shared/workspace.ts'
 import type {SavedFile} from '../shared/computer.ts'
 import {workspaceFetch} from './workspace-intent.ts'
+import {DesktopTaskBar,desktopTaskText as taskSummary} from './DesktopTask.tsx'
 import {DesktopBrowser} from './DesktopBrowser.tsx'
 import {DesktopShell,type DesktopApp} from './DesktopShell.tsx'
 import {browserReceipt,gestureProgress,resumeDesktop,type BrowserGesture} from './desktop-navigation.ts'
 import {PairLocal} from './PairLocal.tsx'
 import './local-desktop.css'
 
-export type DesktopRequest={id:string;action:Exclude<DesktopIntent,'status'|'hide'>;goal:string;gesture?:BrowserGesture}
+export type DesktopRequest={id:string;action:Exclude<DesktopIntent,'status'|'hide'>;goal:string;gesture?:BrowserGesture;fromHistory?:boolean}
 type DesktopProps={
   owner:string;revision:number;request:DesktopRequest;shown:boolean;close:()=>void
   compose:(text:string)=>void;report:(id:string,reply:string)=>void
@@ -24,12 +25,12 @@ function status(job:DesktopJob){
   if(job.reason==='exited')return job.code===0?'已完成':'执行失败'
   return {stopped:'已停止',running:'运行中',failed:'启动失败',timeout:'运行超时',output_limit:'输出超限'}[job.reason]
 }
-async function request<T>(revision:number,body:{op:string},signal:AbortSignal):Promise<T>{
+async function request<T>(revision:number,body:{op:string;id?:string},signal:AbortSignal):Promise<T>{
   const response=await workspaceFetch('/v1/chat/desktop',{method:'POST',body:JSON.stringify(body),
     headers:{'content-type':'application/json','x-session-revision':String(revision)},
     signal:AbortSignal.any([signal,AbortSignal.timeout(body.op==='plan'||body.op==='assist'?135000:45000)])})
   const data=await response.json()
-  if(!response.ok)throw new Error(data.message||'本机服务未响应，请刷新。')
+  if(!response.ok)throw Object.assign(new Error(data.message||'本机服务未响应，请刷新。'),{status:response.status})
   return data
 }
 function base64(bytes:Uint8Array){
@@ -47,7 +48,7 @@ function previewText(raw:string){
 }
 
 type Snapshot={
-  at:Date;terminal:boolean;browser:boolean;count:number;names:string[];recent:string;running:boolean
+  at:Date;terminal:boolean;browser:boolean;count:number;names:string[];recent:string;running:boolean;task?:DesktopTask
 }
 
 // Local-only receipt. Never add desktop state to a chat turn, saved draft or
@@ -59,6 +60,17 @@ export function DesktopSnapshot({revision,question,open}:{
   const [issue,setIssue]=useState('')
   const [refresh,setRefresh]=useState(0)
   const panel=useRef<HTMLElement>(null)
+  const [stopping,setStopping]=useState(false)
+  async function stopTask(id:string){
+    if(stopping)return
+    setStopping(true)
+    try{
+      await request(revision,{op:'cancel',id},AbortSignal.timeout(12000))
+      if(panel.current)setRefresh(n=>n+1)
+    }catch{
+      if(panel.current)setIssue('未能确认停止结果，请刷新云电脑状态核对。')
+    }finally{setStopping(false)}
+  }
   const listFiles=/文件|目录/.test(question)&&!/多少|几个|有没有/.test(question)
   // The result can be taller than its loading placeholder. Scroll once on
   // arrival, without following polls or moving a reader who has moved on.
@@ -74,12 +86,12 @@ export function DesktopSnapshot({revision,question,open}:{
     let timer:number|undefined
     async function read(){
       try{
-        const {available,connected,files,job}=await request<DesktopState>(revision,{op:'state'},signal)
+        const {available,connected,files,job,task}=await request<DesktopState>(revision,{op:'state'},signal)
         if(signal.aborted)return
         const running=job?.reason==='running'
-        setData({at:new Date(),terminal:available,browser:connected,count:files.length,
+        setData({task,at:new Date(),terminal:available,browser:connected,count:files.length,
           names:listFiles?files.slice(0,8).map(file=>file.path):[],recent:job?status(job):'暂无记录',running})
-        if(running)timer=window.setTimeout(read,1500)
+        if(running||task?.state==='running')timer=window.setTimeout(read,1500)
       }catch(e){
         if(signal.aborted)return
         setData(undefined)
@@ -102,8 +114,14 @@ export function DesktopSnapshot({revision,question,open}:{
           <div><dt><Terminal size={15}/>终端</dt><dd>{data.terminal?'终端就绪':'暂不可用'}</dd></div>
           <div><dt><Globe2 size={15}/>专属浏览器</dt><dd>{data.browser?'已打开':'未打开'}</dd></div>
           <div><dt><FolderOpen size={15}/>专属文件</dt><dd>{data.count===200?'至少 ':''}{data.count} 个文件</dd></div>
-          <div><dt><ClipboardList size={15}/>最近任务</dt><dd>{data.recent}</dd></div>
+          <div><dt><ClipboardList size={15}/>最近命令</dt><dd>{data.recent}</dd></div>
         </dl>
+        {data.task&&<div className="ld-task">
+          <span>{data.task.kind==='terminal'?'终端任务':'网页任务'} · {taskSummary(data.task)}</span>
+          {data.task.state==='running'&&<button type="button" disabled={stopping} onClick={()=>void stopTask(data.task!.id)}>
+            {stopping?'正在停止':data.task.kind==='terminal'?'停止命令':'停止协助'}
+          </button>}
+        </div>}
         {data.names.length>0&&<ul>{data.names.map(name=><li key={name}><FileText size={15}/><span>{name}</span></li>)}</ul>}
         <footer><small>{data.running?'任务运行中，文件列表显示上次检查的结果。':
           listFiles&&data.count>8?'已列出前 8 个文件，打开云电脑可查看更多。':
@@ -117,8 +135,15 @@ export function DesktopSnapshot({revision,question,open}:{
 export function LocalDesktop({owner,revision,request:invocation,shown,close,compose,report,onFeed,onView}:DesktopProps){
   const handled=useRef('')
   const proposal=useRef<{id:string;action:'run'|'open'}|undefined>(undefined)
+  const manual=useRef<Partial<Record<'open'|'run',string>>>({})
   const tracking=useRef<{id:string;job:string}|undefined>(undefined)
   const [state,setState]=useState<DesktopState>()
+  const [task,setTask]=useState<DesktopTask>()
+  const [dismissed,setDismissed]=useState('')
+  const [submitting,setSubmitting]=useState('')
+  // Running terminal jobs already receive their receipt with the output poll.
+  const terminalActive=task?.state==='running'&&task.kind==='terminal'
+  const watching=submitting||(task?.state==='running'&&!terminalActive?task.id:'')
   const [mode,setMode]=useState<DesktopApp>()
   const [navigation,setNavigation]=useState('')
   const activeGesture=useRef('')
@@ -132,7 +157,53 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
   const proposing=useRef('')
   const [now,setNow]=useState(Date.now)
   const current=useRef<AbortController|null>(null)
+  const stateFailures=useRef(0)
   const liveView=useRef('')
+  // Do not save a request or screen in browser storage. Reopening the
+  // workspace uses the current identity's last minimal server receipt.
+  useEffect(()=>{
+    if(!watching)return
+    const ac=new AbortController()
+    let timer:number,failures=0
+    const read=async()=>{
+      try{
+        const {task:next}=await request<{task:DesktopTask}>(revision,{op:'task',id:watching},AbortSignal.any([ac.signal,AbortSignal.timeout(5000)]))
+        if(ac.signal.aborted)return
+        if(next.id!==watching)throw Error('任务编号不匹配')
+        failures=0
+        setTask(next)
+        if(next.state!=='running'){
+          if(!submitting)report(next.id,taskSummary(next)+(next.kind==='terminal'?'。':'。请核对当前画面。'))
+          return
+        }
+        if(submitting)report(next.id,taskSummary(next)+'…')
+      }catch(error){
+        // A status request can arrive before acceptance. Never resubmit here.
+        if(ac.signal.aborted)return
+        const code=error instanceof Error&&'status' in error?error.status:0
+        if(code===401||code===403||code===409||++failures>=3){
+          const message='任务进度暂时无法核对，请刷新云电脑状态。没有重复提交。'
+          setIssue(message)
+          setTask(old=>old?.id===watching?undefined:old)
+          report(watching,message)
+          return
+        }
+      }
+      timer=window.setTimeout(read,750)
+    }
+    timer=window.setTimeout(read,200)
+    return ()=>{ac.abort();clearTimeout(timer)}
+  },[watching,submitting,revision,report])
+  async function cancelTask(id:string){
+    try{
+      const {task:next}=await request<{task:DesktopTask}>(revision,{op:'cancel',id},AbortSignal.timeout(12000))
+      if(!root.current)return
+      setTask(old=>old?.id===id?next:old)
+      report(id,taskSummary(next)+(next.kind==='terminal'?'。':'。请核对当前画面。'))
+    }catch{
+      if(root.current)setIssue('未能确认停止结果，请刷新云电脑核对进度。')
+    }
+  }
   const assistance=useRef('')
   const stopAssistance=useCallback(()=>{
     if(!assistance.current)return
@@ -150,7 +221,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
   const upload=useRef<HTMLInputElement>(null)
   const job=state?.job
   const running=job?.reason==='running'
-  const disabled=!!busy||running||!state
+  const disabled=!!busy||!!watching||running||terminalActive||!state
   function select(next?:DesktopApp){
     if(next!=='open'){activeGesture.current='';onFeed(false);setNavigation('')}
     setMode(next)
@@ -174,11 +245,41 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     current.current=controller
     if(!poll){setBusy(data.op);setIssue('')}
     if(data.op==='plan')proposing.current=String(data.id)
-    if(fromChat&&(data.op==='observe'||data.op==='assist'))assistance.current=fromChat.id
+    const pageRequest=fromChat&&(data.op==='observe'||data.op==='assist')
+    const direct=data.op==='run'?state?.terminalTaskSupported:state?.operationsSupported&&['open','site','feed'].includes(data.op)
+    // Each deliberate send gets an ID before the first network request.
+    // Manual address-bar input has no chat bubble and owns a separate ID.
+    const editor=!fromChat&&(data.op==='run'||data.op==='open')?data.op:undefined
+    const approved=editor&&proposal.current?.action===editor?proposal.current:undefined
+    const operationId=pageRequest&&state?.taskSupported?fromChat.id:direct?
+      fromChat?.id??approved?.id??(editor?(manual.current[editor]??=crypto.randomUUID()):undefined):undefined
+    // Once a receipt exists this approval has been spent, even if it was
+    // recovered after a lost response. Only clear the matching editor.
+    function accepted(jobId?:string){
+      if(!editor)return
+      if(approved&&proposal.current===approved){
+        proposal.current=undefined
+        setSummary('')
+        if(editor==='run'&&jobId)tracking.current={id:approved.id,job:jobId}
+      }
+      delete manual.current[editor]
+      if(editor==='run')setCommand(draft=>draft===data.command?'':draft)
+    }
+    if(operationId){
+      setSubmitting(operationId)
+      setTask(undefined)
+    }else if(pageRequest)assistance.current=fromChat.id
     try{
-      const body=data.op==='plan'?{op:'plan',goal:data.goal}:data
-      const response=await request<DesktopState|DesktopPlan|DesktopPage|{base64:string;digest:string}|{saved:SavedFile[]}>(revision,body,controller.signal)
+      const body=data.op==='plan'?{op:'plan',goal:data.goal}:operationId?{...data,operationId}:data
+      const response=await request<DesktopState|DesktopPlan|DesktopPage|{replayed:true;task:DesktopTask}|{base64:string;digest:string}|{saved:SavedFile[]}>(revision,body,controller.signal)
       if(controller.signal.aborted)return
+      if('replayed' in response){
+        accepted(response.task.id)
+        setTask(response.task)
+        report(response.task.id,taskSummary(response.task)+'。已查回原任务，没有重复操作。')
+        queueMicrotask(()=>void send({op:'state'},true))
+        return
+      }
       if('action' in response){
         const id=String(data.id)
         if(response.action==='answer'){
@@ -203,7 +304,9 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
       }else if('text' in response){
         setPreview({title:response.title||'当前网页',url:response.url,body:response.text||'当前屏幕没有可提取的正文。'})
       }else{
+        stateFailures.current=0
         setState(response)
+        if(response.task||data.op==='state')setTask(response.task)
         setNow(Date.now())
         if(!response.connected){onFeed(false);setNavigation('')}
         if(fromChat?.gesture){
@@ -214,21 +317,14 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
             onFeed(!!response.connected&&!!response.feed&&response.feed.state!=='wrongPage')
           }
         }
-        if(data.op==='run'||data.op==='open'){
-          const pending=proposal.current
-          if(pending?.action===data.op){
-            proposal.current=undefined
-            if(data.op==='run'&&response.job)tracking.current={id:pending.id,job:response.job.id}
-            if(data.op==='open')report(pending.id,'已在云电脑浏览器中打开。')
-          }
-        }
+        accepted(response.job?.id)
+        if(approved?.action==='open')report(approved.id,'已在云电脑浏览器中打开。')
         const active=tracking.current
         if(active&&response.job?.id===active.job&&(!poll||response.job.reason!=='running')){
           const progress=status(response.job)
           report(active.id,progress==='运行中'?'命令正在运行。':'终端任务'+progress+'。可以在终端查看输出，或打开文件查看结果。')
           if(response.job.reason!=='running')tracking.current=undefined
         }
-        if(data.op==='run'){setCommand('');if(!proposal.current)setSummary('')}
         // Submitted addresses are not the current URL after redirects.
         // Leave unsubmitted address-bar edits alone when chat navigates.
         if(data.op==='open'&&!fromChat&&response.connected&&response.screenSupported)
@@ -243,21 +339,43 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
         const message=e instanceof Error&&!(e instanceof TypeError)&&!(e instanceof DOMException)?e.message:'连接中断，请刷新核对执行结果。'
         if(data.op==='plan')report(String(data.id),'暂时无法生成方案，请检查云电脑连接后重试。')
         if(fromChat?.gesture){
-          report(fromChat.id,'没有确认浏览结果。'+message)
+          report(fromChat.id,operationId?'正在核对原任务进度，不会重复操作。':'没有确认浏览结果。'+message)
           if(activeGesture.current===fromChat.id){setNavigation('');onFeed(false)}
         }
-        if(data.op==='state'&&!state&&invocation.action!=='plan')report(invocation.id,'桌面已展开，暂时连不上云电脑。请按桌面提示检查连接。')
+        if(data.op==='state'){
+          const code=e instanceof Error&&'status' in e?e.status:0
+          if(!state&&invocation.action!=='plan')report(invocation.id,'桌面已展开，暂时连不上云电脑。请按桌面提示检查连接。')
+          if(!poll||code===401||code===403||code===409||++stateFailures.current>=3){
+            // Stop unattended retries and remove stale output on lost access.
+            setState(undefined);setTask(undefined);setPreview(undefined);onFeed(false)
+            if(tracking.current)report(tracking.current.id,'暂时无法确认命令结果，请刷新云电脑核对。')
+          }else return
+        }
         if((data.op==='run'||data.op==='open')&&proposal.current?.action===data.op)
           report(proposal.current.id,'暂时无法确认执行结果，请先刷新云电脑核对。')
-        setIssue(message)
+        if(operationId){
+          try{
+            const result=await request<{task:DesktopTask}>(revision,{op:'task',id:operationId},controller.signal)
+            if(controller.signal.aborted)return
+            if(result.task.id!==operationId)throw Error('任务编号不匹配')
+            accepted(operationId)
+            setTask(result.task)
+            report(operationId,taskSummary(result.task)+(data.op==='run'?'。请核对终端和文件。':'。请核对当前画面。'))
+          }catch{
+            if(controller.signal.aborted)return
+            report(operationId,(data.op==='run'?'没有确认命令结果。':'没有确认浏览结果。')+message)
+            setIssue(message)
+          }
+        }else setIssue(message)
         if(data.op==='open'||data.op==='run'||fromChat?.gesture)queueMicrotask(()=>void send({op:'state'},true))
       }
     }finally{
       if(current.current===controller){
         current.current=null;setBusy('');assistance.current=''
+        if(operationId)setSubmitting('')
         // The one-use ticket may have rotated even if the client stopped
         // listening before the response arrived. Refresh without replaying.
-        if(controller.signal.aborted&&(data.op==='assist'||data.op==='observe')&&root.current)
+        if(controller.signal.aborted&&(operationId||pageRequest)&&root.current)
           queueMicrotask(()=>void send({op:'state'},true))
       }
     }
@@ -278,8 +396,8 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
       handled.current=id
       const unavailable='view' in gesture?!state?.observationSupported:
         (gesture.op==='site'||gesture.op==='feed')&&!state?.feedSupported
-      if(!shown||!state||unavailable||running||busy){
-        report(id,!shown?'云电脑已收起，未操作浏览器。':busy||running?'上一项操作还没结束，请稍后重新发送。':
+      if(!shown||!state||unavailable||running||busy||watching){
+        report(id,!shown?'云电脑已收起，未操作浏览器。':busy||running||watching?'上一项操作还没结束，请稍后重新发送。':
           state&&unavailable?'本机服务尚未加载浏览器控制功能。请重启工作台后再试。':'云电脑未连接，请按桌面提示检查后重新发送。')
         return
       }
@@ -296,6 +414,9 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     }
     if(action!=='plan'){
       handled.current=id
+      // The list can reflect work done by a second tab since this view
+      // last opened. Fetch the current snapshot without replaying an action.
+      if(invocation.fromHistory&&shown&&!current.current)refresh()
       select(action==='open'?undefined:action==='terminal'?'run':action==='browser'?'open':'files')
       return
     }
@@ -314,12 +435,12 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
       setSummary('')
     }
     void send({op:'plan',goal,id})
-  },[invocation,state,running,busy,issue,report,shown])
+  },[invocation,state,running,busy,issue,report,shown,watching])
   useEffect(()=>{
-    if(!running&&!(shown&&state?.connected))return
-    const timer=setInterval(()=>void send({op:'state'},true),running?600:3500)
+    if(!running&&!terminalActive&&!(shown&&state?.connected))return
+    const timer=setInterval(()=>void send({op:'state'},true),running||terminalActive?600:3500)
     return ()=>clearInterval(timer)
-  },[running,state?.connected,shown,revision])
+  },[running,terminalActive,state?.connected,shown,revision])
   async function add(file:File){
     if(file.size>8*1024*1024){setIssue('单个文件最多 8 MiB。');return}
     try{
@@ -341,7 +462,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
   }
   const failure=issue?<div role="alert" className="ld-error"><span>{issue}</span>
     {issue.includes('配对')&&<PairLocal/>}<button type="button" aria-label="关闭错误提示" onClick={()=>setIssue('')}><X size={15}/></button>
-  </div>:busy==='assist'?<div role="status" className="ld-pending">
+  </div>:busy==='assist'&&!state?.taskSupported?<div role="status" className="ld-pending">
     <LoaderCircle size={16} className="spin"/>正在分析当前网页，操作画面可接管
     <button type="button" onClick={stopAssistance}>停止协助</button>
   </div>:busy==='plan'?<div role="status" className="ld-pending">
@@ -350,6 +471,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
   </div>:null
   return <section aria-label="云电脑" className="ld-root" ref={root} hidden={!shown}>
     <DesktopShell requestId={invocation.id} owner={owner} state={state} app={mode} select={select} close={close} refresh={refresh}
+      progress={task&&task.id!==dismissed&&<DesktopTaskBar task={task} cancel={()=>void cancelTask(task.id)} dismiss={()=>setDismissed(task.id)}/>}
       minimize={()=>{activeGesture.current='';onFeed(false)}} issue={failure} busy={!!busy} preview={path=>void send({op:'file',path})}>
         <div className="ld-main">
           {summary&&mode===proposal.current?.action&&<p className="ld-summary">{summary}</p>}
@@ -359,15 +481,15 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
             <label htmlFor="ld-command">核对本次命令</label>
             <textarea id="ld-command" className="ld-code" aria-label="云电脑命令" spellCheck={false}
               placeholder="例如，ls -lh" maxLength={12000} value={command} disabled={disabled}
-              onChange={e=>{setCommand(e.target.value);if(proposal.current?.action==='run')discardProposal()}}/>
+              onChange={e=>{delete manual.current.run;setCommand(e.target.value);if(proposal.current?.action==='run')discardProposal()}}/>
             <div className="ld-row">
               <small>脚本可修改或删除专属目录中的文件。<br/>禁止联网，最长 120 秒，输出上限 64 KiB。</small>
               <button className="ld-cta" disabled={disabled||!command.trim()||!state?.available} onClick={run}><Play size={14}/>确认并运行</button>
             </div>
           </>}
           {mode==='open'&&<DesktopBrowser revision={revision} shown={shown&&!preview} connected={!!state?.connected} onView={changeView}
-            screenSupported={!!state?.screenSupported} busy={busy} disabled={disabled} navigation={navigation}
-            issue={setIssue} url={url} change={value=>{setUrl(value);if(proposal.current?.action==='open')discardProposal()}}
+            screenSupported={!!state?.screenSupported} busy={busy||(watching?'assist':'')} disabled={disabled} navigation={navigation}
+            issue={setIssue} url={url} change={value=>{delete manual.current.open;setUrl(value);if(proposal.current?.action==='open')discardProposal()}}
             open={open} read={()=>void send({op:'read'})} close={()=>void send({op:'close'})}/>}
           {preview&&<div className="ld-preview" role="region" aria-label="文件预览">
             <div className="ld-row"><b>{preview.title}</b><button aria-label="关闭预览" onClick={()=>setPreview(undefined)}><X size={16}/></button></div>

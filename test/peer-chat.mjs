@@ -3,9 +3,10 @@
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
 import {randomBytes} from 'node:crypto'
-import {mkdtempDisposable,writeFile} from 'node:fs/promises'
+import {mkdtempDisposable,readFile,stat,unlink,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {setTimeout as pause} from 'node:timers/promises'
 import {chromium} from 'playwright'
 import {openHub} from '../server/peers/hub.ts'
 import {peerClient} from '../server/peers/client.ts'
@@ -18,13 +19,26 @@ const origin='http://127.0.0.1:'+hub.server.address().port
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
 process.env.NEXUS_UI_DIR??='dist'
 const fixture=join(root.path,'peer-test.cjs')
+const hold=join(root.path,'hold-result'),started=join(root.path,'review-started')
+const invocations=join(root.path,'review-count')
 await writeFile(fixture,`#!${process.execPath}
 if(process.argv[2]==='login')process.exit(0)
-const prompt=require('node:fs').readFileSync(0,'utf8')
+const fs=require('node:fs')
+const prompt=fs.readFileSync(0,'utf8')
 if(!prompt.includes('对接风险')||!process.argv.includes('read-only'))process.exit(2)
+fs.appendFileSync(${JSON.stringify(invocations)},'1')
 const text=JSON.stringify({draft:'请先核实接口。',findings:'本机分析只供复核。',followup:'请提供联调时间。'})
-console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}))
-console.log(JSON.stringify({type:'turn.completed'}))
+function complete(){
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}))
+  console.log(JSON.stringify({type:'turn.completed'}))
+}
+const pending=()=>fs.existsSync(${JSON.stringify(hold)})
+if(!pending())complete()
+else{
+  fs.writeFileSync(${JSON.stringify(started)},'')
+  const timer=setInterval(()=>{if(!pending()){clearInterval(timer);complete()}},20)
+  setTimeout(()=>process.exit(3),15000).unref()
+}
 `,{mode:0o700})
 Object.assign(process.env,{NEXUS_CODEX_CHAT:'1',NEXUS_CODEX_BIN:fixture,
   NEXUS_PEER_ORIGIN:origin,NEXUS_DATA_DIR:join(root.path,'db'),NEXUS_DISABLE_LOCAL_MODEL:'1',NEXUS_LIVE_MODEL:'0'})
@@ -81,6 +95,7 @@ try{
   assert.equal(outbound.length,0)
   const joined=await ctx.request.post(base+endpoint,{headers,data:{op:'join',code:hub.invite('runtime')}})
   assert.equal(joined.status(),200)
+  headers['x-peer-binding']=(await joined.json()).peerBinding
   const stale=await ctx.request.post(base+endpoint,{headers,data:{op:'ask',as:'different',id:crypto.randomUUID(),to:'harness',question:'stale'}})
   assert.equal(stale.status(),409)
   console.log('PASS 未配对、未加入、身份已变时不会外发，可返回普通对话')
@@ -140,6 +155,23 @@ try{
   await recipient.invoke(user,{op:'ask',to:'runtime',id:crypto.randomUUID(),question:incoming})
   const answer='接口还需联调。'
   await recipient.invoke(user,{op:'reply',id:inbox.tickets[0].id,answer})
+  await page.goto(base+'/#/home')
+  await input.fill('谁回复了我？')
+  await input.press('Enter')
+  const panel=page.getByRole('dialog',{name:'任务进度',exact:true})
+  const replied=panel.getByText('队友已答复，请核对原问题与依据')
+  await replied.waitFor()
+  await panel.getByText('队友发来问题，请核对后答复').waitFor()
+  for(const privateText of [body,answer,incoming])assert.ok(!(await panel.innerText()).includes(privateText))
+  await replied.click()
+  const focused=page.locator('.peer-mail article[aria-current=true]')
+  await focused.getByText(answer,{exact:false}).waitFor()
+  assert.ok((await focused.innerText()).includes(body))
+  assert.equal(page.url(),base+'/#/home')
+  assert.equal(outbound.length,2)
+  assert(!posts.includes('/v1/chat/send'))
+  await btn('关闭此操作').click()
+  console.log('PASS 两个本机客户端通过隔离中继核对进度，点击回到本人对话中的原委托，查询未发信或调用模型')
   await page.goto(handoff)
   const open=async title=>{
     const article=page.locator('.peer-mail article').filter({hasText:title})
@@ -164,8 +196,23 @@ try{
   assert.equal(await note.inputValue(),'个人底稿')
   await page.goto(handoff)
   await btn('复核答复').click()
+  drop=true
+  await btn('开始复核').click()
+  await page.getByText(/暂时无法确认结果/).waitFor()
+  // The local operation completed before the browser knew it was accepted.
+  // A retry must not consume the model budget a second time.
+  for(let i=0;i<100;i++){
+    const board=await (await ctx.request.get(base+endpoint,{headers})).json()
+    if(board.work?.some(w=>w.id===inbox.tickets[0].id&&w.status==='ready'))break
+    await pause(25)
+  }
   await btn('开始复核').click()
   await page.getByText('本机分析只供复核。',{exact:true}).waitFor({timeout:20000})
+  await page.getByText(/本机已受理过这次操作/).waitFor()
+  assert.equal(await readFile(invocations,'utf8'),'1')
+  assert(outbound[2].attempt?.id)
+  assert.deepEqual(outbound[2],outbound[3])
+  console.log('PASS 本机已完成复核但页面丢失响应，原表单重试沿用操作号，模拟 CLI 只执行一次')
   const first=await open(body)
   assert(first.includes(answer)&&!first.includes('本机分析只供复核。'))
   await page.goto(handoff)
@@ -174,9 +221,39 @@ try{
   await btn('恢复原草稿').click()
   assert.equal(await note.inputValue(),'个人底稿')
   assert(!posts.includes('/v1/studio'))
-  assert.deepEqual(outbound.slice(2).map(cmd=>cmd.op),['investigate'])
+  assert.deepEqual(outbound.slice(2).map(cmd=>cmd.op),['investigate','investigate'])
   assert.deepEqual(errors,[])
   console.log('PASS 来信、答复和可选分析只作为不可信资料转入执行中心，保留原草稿，未自动执行或回传')
+
+  // Stop the actual socket while the fixture holds its result. Even an
+  // already paired narrow-screen browser can only cancel during this gap.
+  await writeFile(hold,'')
+  await page.goto(handoff)
+  await btn('重新复核').click()
+  await btn('开始复核').click()
+  assert.notEqual(outbound.at(-1).attempt.id,outbound[2].attempt.id)
+  for(let i=0;i<200&&!await stat(started).catch(()=>undefined);i++)await pause(25)
+  await stat(started)
+  const port=hub.server.address().port
+  await new Promise(resolve=>hub.server.close(resolve))
+  await unlink(hold)
+  await page.reload()
+  const offline=page.locator('.peer-panel[open]')
+  await offline.getByText(/等待中继核对工单/).waitFor({timeout:15000})
+  assert.match(await offline.innerText(),/重连后会核对原工单和授权/)
+  assert((await offline.innerText()).includes('工单 '+inbox.tickets[0].id.slice(0,6)))
+  assert.doesNotMatch(await offline.innerText(),/联调|请先核实接口|本机分析只供复核|对接风险/)
+  assert(await offline.evaluate(n=>n.scrollWidth<=n.clientWidth+1))
+  await btn('取消本机任务').click()
+  await btn('取消本机任务').waitFor({state:'hidden'})
+  hub.server.listen(port,'127.0.0.1')
+  await once(hub.server,'listening')
+  await page.reload()
+  await btn('复核答复').waitFor()
+  assert.doesNotMatch(await offline.innerText(),/本机分析只供复核/)
+  assert.deepEqual(outbound.slice(-2).map(cmd=>cmd.op),['investigate','discard'])
+  assert.deepEqual(errors,[])
+  console.log('PASS 中继断线时窄屏只显示待核对状态，可以离线取消，重连后不会显示旧草稿')
 }finally{
   await browser?.close()
   await app?.close()

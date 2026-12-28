@@ -7,6 +7,9 @@ import {dayAt,type RoomNote} from '../shared/meeting-room.ts'
 import {Confirm,Overlay} from './ui.tsx'
 import {MeetingRoom} from './MeetingRoom.tsx'
 import MeetingProgress from './MeetingProgress.tsx'
+import {RecoveryNotice} from './RecoveryNotice.tsx'
+import {meetingReview} from '../shared/meeting-progress.ts'
+import {recoveryLabel} from '../shared/recovery-label.ts'
 import {correspondents} from '../shared/handoff.ts'
 import {parseSubtitles} from '../shared/meeting-subtitles.ts'
 import MeetingSubtitlePreview,{previewData,type SubtitleDraft} from './MeetingSubtitlePreview.tsx'
@@ -37,6 +40,8 @@ const categories={all:'全部事项',clear:'明确承诺',confirm:'待澄清',cl
 type Category=keyof typeof categories
 const uncertain=(item:MeetingItem)=>item.kind==='question'||item.kind==='change'
 const ownerLabel=(item:MeetingItem)=>uncertain(item)||!item.owner?'责任人待确认':item.owner
+const reviewStage=(job:LiveJob,checkedAt?:string)=>job.status==='failed'?'复查失败':
+  job.status==='running'||job.status==='queued'?'正在复查':checkedAt?'已到点复查，待凭证':undefined
 function reviewRow(item:MeetingItem,session:Session,match:ReturnType<typeof matchMeetingDuties<LiveJob>>[number]){
   const {running,revised,ambiguous}=match
   const old=session.drafts[meetingAnchor(item)],key=token(item)
@@ -299,6 +304,22 @@ function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{ow
   useEffect(()=>{
     if(inline?.refresh)void load()
   },[inline?.refresh])
+  // Refresh the open desk around an appointment or retry. The progress
+  // overlay polls its own minimal projection, so do not poll both at once.
+  useEffect(()=>{
+    if(!jobs?.length||pause||progress!==undefined||document.hidden)return
+    let delay=Infinity
+    for(const job of jobs){
+      if(job.status==='running'||job.status==='queued')delay=Math.min(delay,3000)
+      if(!job.nextAt||job.status==='paused'||job.status==='revoked')continue
+      const retry=job.reviewRecovery&&job.reviewRecovery.state!=='recovered'
+      if(retry||job.reviewAt&&job.reviewedAt!==job.reviewAt)
+        delay=Math.min(delay,Math.max(3000,Date.parse(job.nextAt)-Date.now()+500),retry?30_000:Infinity)
+    }
+    if(!Number.isFinite(delay))return
+    const timer=window.setTimeout(()=>{if(!document.hidden)void load()},Math.min(delay,2_000_000_000))
+    return ()=>clearTimeout(timer)
+  },[jobs,pause,progress])
   async function importText(file:File){
     if(importing||active||subtitles||workspaceOwner()!==owner)return
     setImporting(true);setError('')
@@ -450,9 +471,11 @@ function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{ow
     const job=match[0].linked
     if(!job)return
     const outcome=meetingOutcome(job)
+    const {checkedAt,recovery}=meetingReview(job)
+    const status=recovery?recoveryLabel(recovery):reviewStage(job,checkedAt)
     const progress=outcome?.state==='closed'?'本人已确认办结':job.status==='paused'?'本岗已暂停核查':
-      outcome?.state==='tracking'?(job.reviewAt?(job.reviewAt===job.reviewedAt?'已到核查时间':'核查提醒')+'　'+
-        new Date(job.reviewAt).toLocaleString('zh-CN',{hour12:false}):'本岗待核对凭证'):undefined
+      status??(outcome?.state==='tracking'?(job.reviewAt?(job.reviewAt===job.reviewedAt?'已到核查时间':'核查提醒')+'　'+
+        new Date(job.reviewAt).toLocaleString('zh-CN',{hour12:false}):'本岗待核对凭证'):undefined)
     return {id:job.id,progress}
   }
   function followLine(point:MinuteItem){
@@ -604,6 +627,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{ow
         {visible.map(row=>{
           const {item,related,running,linked,same,hidden,revised,ambiguous,canPrepare}=row
           const outcome=linked&&meetingOutcome(linked)
+          const review=running&&!revised&&outcome?.state!=='closed'?meetingReview(running):undefined
           return <article key={item.id} data-selected={row.selected} data-kind={row.category} className="panel meet-card">
             <div className="meet-line">
               <label className="meet-select">
@@ -625,10 +649,12 @@ function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{ow
               <Evidence item={item} locate={locate}/>
             </details>
             {outcome&&!revised?<div className="meet-insight">
-              <strong>{outcome.state==='closed'?'已登记办结凭证':!running?'已暂停核查':linked?.reviewAt&&linked.reviewAt===linked.reviewedAt?'已到核查时间':'待核对凭证'}</strong>
+              <strong>{outcome.state==='closed'?'已登记办结凭证':!running?'已暂停核查':
+                reviewStage(running,review?.checkedAt)??(running.reviewAt&&running.reviewAt===running.reviewedAt?'已到核查时间':'待核对凭证')}</strong>
               {outcome.state==='closed'?'本人确认于 '+new Date(outcome.at).toLocaleString('zh-CN',{hour12:false})+'。凭证保存在原职责。':
                 !running?'请到原职责核对后再恢复。':(running.reviewAt?'核查提醒 '+new Date(running.reviewAt).toLocaleString('zh-CN',{hour12:false})+'。':'')+'可在原职责改期或登记凭证。'}
             </div>:<div className="meet-insight"><strong>建议先做</strong>{nextCheck(uncertain(item)?{...item,owner:''}:item)}</div>}
+            {review?.recovery&&<RecoveryNotice job={review.recovery}/>}
             {running&&<details className="meet-progress">
               <summary>{running.error?'上次复查遇到问题':running.status==='queued'||running.status==='running'?'管家正在复查':'查看最近复查结果'}</summary>
               <p>{running.error||running.runs[0]?.summary||'暂时没有已完成的复查。'}</p>
@@ -661,7 +687,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{ow
     {reset&&<Confirm title="清空会后核对区？" copy="仅清空原文、勾选和草稿记录。正在接收的字幕和已创建的职责继续运行，需分别结束或暂停。" ok="清空并开始" close={()=>setReset(false)}
       onConfirm={()=>{stop();setJobs(undefined);save(empty(key));showSource(true);setReset(false);setError('');setShowAll(false);choosePerson('');filter('all');void load()}}/>}
     {subtitles&&<MeetingSubtitlePreview draft={subtitles} close={()=>preview(undefined)} apply={appendSubtitles}/>}
-    {progress!==undefined&&canReview&&<MeetingProgress sessionRev={sessionRev} job={progress} close={()=>showProgress(undefined)}/>}
+    {progress!==undefined&&canReview&&<MeetingProgress sessionRev={sessionRev} job={progress} close={()=>{showProgress(undefined);void load()}}/>}
     {voice&&<Overlay title="使用浏览器听写" close={()=>setVoice(false)}>
       <div className="meet-edit">
         <p>将使用本机麦克风进行中文听写。浏览器可能把音频发送给其语音识别服务商处理，无法保证离线。请先取得所有参会者的同意，并确认符合单位的资料规定。</p>

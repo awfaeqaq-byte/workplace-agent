@@ -1,3 +1,4 @@
+import {RecoveryNotice} from './RecoveryNotice.tsx'
 import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from 'react'
 import {
   AlertCircle,ArrowRight,ArrowUpRight,Check,ChevronDown,ClipboardList,Clock3,Copy,Download,FileText,
@@ -567,6 +568,7 @@ function JobCard({job,busy,run,show,submit,sessionRev,actor}:{submit:Submit;sess
         <span className="live-fine">{job.nextAt&&!working?'下次复查 '+scheduledTime(job):working?'管家正在处理，可以离开页面。':stopped?'已停止调查，仅保留资料和历史。':job.bindingLost?'已暂停。重新确认文件授权后才能恢复跟进。':'恢复后将立即重新调查。'}</span>
         <span className="live-fine">{[job.bid?'投标档案':'',job.workFile?'工作区文件':job.feed?'本机文件':job.notes?'本机资料':'',job.urls.length?job.urls.length+' 个网址':'',job.query?'公开搜索':'',job.research?'自主查证':''].filter(Boolean).join(' · ')}</span>
       </div>
+      <RecoveryNotice job={job}/>
       {job.reviewAt&&!stopped&&<p className="live-remind-at"><Clock3 size={15}/>{job.reviewAt===job.reviewedAt?'已到点提醒':'到点提醒'}　<time dateTime={job.reviewAt}>{new Date(job.reviewAt).toLocaleString('zh-CN',{hour12:false})}</time>{paused&&'（暂停中）'}</p>}
     </section>
     {job.error&&<div role="alert" className="live-error"><AlertCircle size={16}/>{job.error}</div>}

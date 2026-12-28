@@ -28,7 +28,9 @@ const fs=require('node:fs')
 const input=fs.readFileSync(0,'utf8')
 fs.writeFileSync(__dirname+'/summary-input',input)
 if(input.includes('运动方向'))process.exit(3)
-const answer=input.includes('xiaohongshu')&&input.includes('小红书上教培')?JSON.stringify({action:'xiaohongshu',target:'教培'}):
+const answer=input.includes('你能上网吗')&&input.includes('是否需要查阅公开网页')?JSON.stringify({action:'search',target:'上网'}):
+  input.includes('你能上网吗')?'我无法上网。':
+  input.includes('xiaohongshu')&&input.includes('小红书上教培')?JSON.stringify({action:'xiaohongshu',target:'教培'}):
   input.includes('xiaohongshu')&&input.includes('小红书上留学')?JSON.stringify({action:'xiaohongshu',target:'留学'}):
   input.includes('只返回一个 JSON 对象')?JSON.stringify({tool:'finish',target:'',value:'只依据提问回复。'}):
   input.includes('公开教培标题')?'可见标题涉及机构招生。':
@@ -42,6 +44,7 @@ console.log(JSON.stringify({type:'turn.completed'}))
   const {Sandbox}=await import('../server/agent/sandbox.ts')
   const {createApi}=await import('../server/api.ts')
   const visited:string[]=[]
+  const switching=Promise.withResolvers<void>(),release=Promise.withResolvers<void>()
   const start=Sandbox.prototype.start
   t.mock.method(Sandbox.prototype,'start',async function(this:InstanceType<typeof Sandbox>){
     const context=await start.call(this)
@@ -51,6 +54,10 @@ console.log(JSON.stringify({type:'turn.completed'}))
       const respond=(body:string)=>route.fulfill({contentType:'text/html;charset=utf-8',body})
       if(url.hostname==='start.nexus.test')return respond('<title>Start</title><p>Start</p>')
       visited.push(url.href)
+      if(url.href==='https://example.org/switch'){
+        switching.resolve()
+        return release.promise.then(()=>respond('<title>岗位切换前资料</title><article>上一岗位的迟到画面</article>')).catch(()=>{})
+      }
       if(url.hostname==='www.xiaohongshu.com'&&url.pathname==='/search_result'){
         if(url.searchParams.get('keyword')==='留学')return respond('<title>留学</title><div role="dialog">登录后查看搜索结果</div>')
         return respond('<title>教培搜索</title><section class="note-item"><a class="cover" href="/explore/abcd1234">封面</a><footer><a class="title">公开教培标题：机构招生</a></footer></section>')
@@ -111,6 +118,32 @@ console.log(JSON.stringify({type:'turn.completed'}))
       }
       assert.equal(visited.length,0)
       assert.equal((await read()).turns.length,0)
+      await assert.rejects(readFile(record),{code:'ENOENT'})
+      // Ask about permissions before a workspace exists. A misleading
+      // engine response must neither cause a search nor deny the feature.
+      const capability=async(source:'auto'|'general',authorized:boolean)=>{
+        const {id,rev}=await read()
+        const reply=await app.inject({method:'POST',url:'/v1/chat/send',headers,cookies,
+          payload:{id,rev,text:'你能上网吗？',source,...authorized?{autoBrowser:{client}}:{}}})
+        assert.equal(reply.statusCode,200,reply.body)
+        assert.equal(visited.length,0)
+        assert.doesNotMatch(reply.body,/"type":"browser"/)
+        assert.equal((await app.inject({url:'/v1/workspace/state',headers,cookies})).statusCode,404)
+        const turn=(await read()).turns.at(-1)!
+        assert.deepEqual(turn.refs,[])
+        assert.equal(turn.workspace,undefined)
+        assert.doesNotMatch(turn.output,/我无法上网|已查阅|已打开/)
+        return turn.output
+      }
+      const enabled=await capability('auto',true)
+      for(const word of ['独立浏览器','公开','链接','登录','验证','接管','私人浏览器','用百度搜'])assert.ok(enabled.includes(word),enabled)
+      assert.match(await capability('general',false),/仅对话/)
+      assert.match(await capability('auto',false),/本轮|当前会话/)
+      await assert.rejects(readFile(record),{code:'ENOENT'})
+      const workspaceHelp=await send('你可以打开浏览器吗？')
+      assert.match(workspaceHelp.output,/独立浏览器/)
+      assert.deepEqual(workspaceHelp.refs,[])
+      assert.equal(visited.length,0)
       await assert.rejects(readFile(record),{code:'ENOENT'})
       const opened=await send('打开浏览器搜bilibili')
       assert.match(opened.output,/公开|哔哩哔哩/)
@@ -307,11 +340,38 @@ console.log(JSON.stringify({type:'turn.completed'}))
       assert.equal(lookup.steps.at(-1)?.web?.state,'verified')
       assert.ok(lookup.steps.some(s=>s.detail.includes('小红书')&&s.detail.includes('教培')))
       assert.equal(visited.length,12)
-      await via('你能浏览网页吗？',automatic)
+      const beforeQuestion=await readFile(record,'utf8')
+      const permission=await via('你能浏览网页吗？',automatic)
+      assert.doesNotMatch(permission.body,/"type":"browser"/)
+      assert.match((await read()).turns.at(-1)!.output,/独立浏览器/)
+      assert.equal(await readFile(record,'utf8'),beforeQuestion)
+      // A regular answer still gets an accurate prompt when no search was
+      // selected. A capability question itself needs no model call.
+      await via('解释一下水循环',automatic)
       const chat=await readFile(record,'utf8')
       assert.doesNotMatch(chat,/不能外发、上网/)
       assert.match(chat,/按需查阅公开网页/)
       assert.equal(visited.length,12)
-    }finally{await app.close()}
+      // Hold a real navigation open during the role change. A late response
+      // must not become evidence, a frame, or a file in the next role.
+      const blocked=via('打开 https://example.org/switch',{computer:{client,id:fresh.id}})
+      assert.ok(await Promise.race([switching.promise.then(()=>true),blocked.then(()=>false),wait(6000,false,{ref:false})]))
+      const change=await app.inject({method:'POST',url:'/v1/demo/actor',headers,cookies,payload:{actor:'lin'}})
+      assert.equal(change.statusCode,200,change.body)
+      release.resolve()
+      const late=await blocked
+      assert.doesNotMatch(late.body,/"type":"done"|岗位切换前资料|上一岗位的迟到画面/)
+      assert.equal(visited.filter(url=>url==='https://example.org/switch').length,1)
+      const changedHeaders={...headers,'x-session-revision':String(change.json().rev)}
+      assert.equal((await app.inject({url:'/v1/workspace/state',headers,cookies})).statusCode,409)
+      for(const path of ['state','frame?id='+fresh.id,'file?'+new URLSearchParams({id:fresh.id,name:'核对.txt'})]){
+        const res=await app.inject({url:'/v1/workspace/'+path,headers:changedHeaders,cookies})
+        assert.equal(res.statusCode,404,path)
+      }
+      const other=await app.inject({url:'/v1/chat',headers:changedHeaders,cookies})
+      assert.equal(other.statusCode,200)
+      assert.deepEqual(other.json<ChatView>().turns,[])
+      assert.equal(await readFile(record,'utf8'),chat)
+    }finally{release.resolve();await app.close()}
   }finally{await db.stop()}
 })

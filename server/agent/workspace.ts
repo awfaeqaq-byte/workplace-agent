@@ -225,6 +225,7 @@ export class Workspace {
   }
   private cut(){
     this.forms?.halt()
+    this.browser?.viewedFrames?.clear()
     this.epoch++
     this.pendingView=undefined
     this.changeDisplay()
@@ -283,9 +284,20 @@ export class Workspace {
       this.matches(stamp)
     })
   }
-  async input(client:string,stamp:Stamp,e:HumanInput){
+  async input(client:string,stamp:Stamp,e:HumanInput,frame?:string){
     if(this.fileOnly)fail(409,'浏览器暂时不可用。')
+    // A previous input can still be loading a page under the same lease.
+    // Keep queued gestures on the document that received them, including
+    // same-URL reloads and background tabs that shift to a different index.
+    const page=this.documentKey
+    const tab=e.type==='tab'||e.type==='closeTab'?e.index:undefined
+    const target=tab===undefined?undefined:this.browser?.tabDocuments?.[tab]
     return this.manual(client,stamp,async()=>{
+      if(frame&&!await this.browser!.acceptsFrame(frame,e))
+        fail(409,'画面已变化，这次操作已取消。请核对新画面后再操作。')
+      this.matches(stamp)
+      if(page!==this.documentKey||tab!==undefined&&target!==this.browser?.tabDocuments?.[tab])
+        fail(409,'页面或标签已变化，请核对当前画面后再操作。')
       await this.browser!.input(e)
       if(stamp.epoch===this.epoch&&['tab','closeTab','navigate','reload','back','forward'].includes(e.type))
         this.changeDisplay()
@@ -353,6 +365,9 @@ export class Workspace {
     this.display=Symbol()
     this.frameJob=undefined
   }
+  frameCode(client:string,image:Buffer){
+    if(this.human===client)return this.browser?.viewedFrames.code(image)
+  }
   async frame(id:string){
     if(this.fileOnly)fail(409,'浏览器暂时不可用。')
     this.permit()
@@ -361,7 +376,7 @@ export class Workspace {
     for(let attempt=0;attempt<2;attempt++){
       const display=this.display
       if(!this.frameJob){
-        const operation=this.browser!.frame().finally(()=>{if(this.frameJob===operation)this.frameJob=undefined})
+        const operation=this.browser!.frame(!!this.human).finally(()=>{if(this.frameJob===operation)this.frameJob=undefined})
         this.frameJob=operation
       }
       // Coalesce concurrent viewers. If a tab changed mid-screenshot, serve a

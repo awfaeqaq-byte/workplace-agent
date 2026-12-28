@@ -286,7 +286,9 @@ await isolated(true,async({p,pair,btn,field,go,fit,install,posts,fileOnly,startF
   assert.ok(await send.isDisabled())
   stateFail(0)
   await direct()
-  await btn('使用电脑').click()
+  // When a separate desktop is available, this opens the web workspace.
+  const entry=await btn('云电脑').count()?'网页工作区':'使用电脑'
+  await btn(entry).click()
   await p.setViewportSize({width:1350,height:880})
   await btn('接管').waitFor()
   assert.equal(manual(),1)

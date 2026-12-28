@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import {spawn} from 'node:child_process'
+import {once} from 'node:events'
 import {existsSync} from 'node:fs'
 import {link,mkdir,mkdtemp,readFile,rm,stat,symlink,writeFile} from 'node:fs/promises'
 import {homedir} from 'node:os'
@@ -131,6 +133,25 @@ test('本机终端 · 启动前取消不会创建文件，运行时取消和超�
   assert.equal((await run('(sleep 0.5; touch leaked) >/dev/null 2>&1 & exit 0')).code,0)
   await wait(600)
   assert.equal(existsSync(marker),false)
+})
+
+test('本机终端 · 服务异常退出后，旧命令及已关闭输出的后台子进程都不能改动新任务的文件',onMac,async t=>{
+  const {directory,run}=await workspace(t)
+  // Kill only this throwaway owner's dedicated group, after both writers start.
+  // Neither delayed writer depends on a broken stdout pipe to stop.
+  const worker=`
+    import {runLocalCommand} from ${JSON.stringify(new URL('../server/desktop/runner.ts',import.meta.url).href)}
+    const command='(sleep 0.6; printf child >> handoff) >/dev/null 2>&1 & echo ready; sleep 0.6; printf old >> handoff; wait'
+    await runLocalCommand(process.argv[1],command,new AbortController().signal,
+      text=>{if(text.includes('ready'))process.kill(-process.pid,'SIGKILL')},3000)
+  `
+  const owner=spawn(process.execPath,['--input-type=module','-e',worker,directory],{
+    detached:true,stdio:['ignore','ignore','inherit'],env:{},timeout:6000,
+  })
+  assert.deepEqual(await once(owner,'close'),[null,'SIGKILL'])
+  assert.equal((await run('printf new > handoff')).code,0)
+  await wait(800)
+  assert.equal(await readFile(join(directory,'handoff'),'utf8'),'new')
 })
 
 test('本机终端 · 合并输出限制为 64 KiB，保留完整 UTF-8 字符',onMac,async t=>{

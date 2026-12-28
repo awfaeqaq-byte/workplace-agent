@@ -11,6 +11,7 @@ import {meetingEntry} from './meeting-intent.ts'
 import {chatEntry,containsPrivateGoal,planGoal,reviewEntry,type GoalChoice} from './workbench-intent.ts'
 import {openDowntimeSample,sendToStudio} from './studio-client.ts'
 import {Loading} from './ui.tsx'
+import {onTaskChange} from './runtime-changes.ts'
 import {readOverview,openItems} from './overview.ts'
 import {productionSample} from './workspace-samples.ts'
 import {editorMemory,workspaceOwner} from './workspace-intent.ts'
@@ -161,12 +162,13 @@ export function Today({actor,rev,team}:Props) {
     const refresh=()=>{if(!document.hidden)void load()}
     const reread=()=>set(snapshot=>snapshot?{...snapshot}:snapshot)
     refresh()
+    const unsubscribe=onTaskChange('notices',refresh,()=>!!request.current)
     const timer=setInterval(refresh,9500)
     document.addEventListener('visibilitychange',refresh)
     window.addEventListener('storage',reread)
     window.addEventListener('live-badges',reread)
     return ()=>{
-      clearInterval(timer);request.current?.abort();request.current=undefined
+      unsubscribe();clearInterval(timer);request.current?.abort();request.current=undefined
       document.removeEventListener('visibilitychange',refresh)
       window.removeEventListener('storage',reread)
       window.removeEventListener('live-badges',reread)

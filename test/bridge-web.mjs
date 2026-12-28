@@ -191,6 +191,29 @@ try{
     await selected.getByText(label,{exact:true}).waitFor()
     assert.equal(await selected.locator('.br-success').count(),mode==='normal'?1:0)
     assert.equal(fixture.customers.has(target),mode==='normal')
+    if(mode==='pending'){
+      // Simulate a historical record restored without its polling grant.
+      const entry=(await state()).outbox.find(a=>a.target===target)
+      await db.pool.query('UPDATE bridge_out SET next_at=NULL,check_rev=NULL,check_device=NULL,rev=rev+1 WHERE id=$1',[entry.id])
+      await selected.getByText(/后台核对已停止/).waitFor()
+      await layout(p,'manual')
+      const methods=()=>fixture.calls.filter(c=>c.path==='/actions/'+entry.id).map(c=>c.method)
+      const poll=async(name,granted)=>{
+        const result=p.waitForResponse(r=>r.url()===site+'/v1/bridge'&&r.request().method()==='POST')
+        await activate(button(selected,name))
+        const response=await result
+        assert.equal(response.status(),200)
+        assert.equal((await response.json()).outbox.find(a=>a.id===entry.id).autoCheck,granted)
+      }
+      assert.deepEqual(methods(),[])
+      await poll('按原号核对',false)
+      assert.deepEqual(methods(),['GET'])
+      await poll('授权并恢复后台核对',true)
+      await button(selected,'授权并恢复后台核对').waitFor({state:'hidden'})
+      assert.deepEqual(methods(),['GET','GET'])
+      assert.equal(fixture.calls.filter(c=>c.method==='POST'&&c.path.includes(target)).length,1)
+      console.log('PASS 手动核对仅查一次，另行授权才恢复后台核对')
+    }
   }
   await layout(p,'mixed')
   await prepare('C-STALE','审批过程中原调查变更。')

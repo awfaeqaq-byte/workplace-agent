@@ -32,9 +32,27 @@ export function forbidsLookup(goal:string){
   return denied.test(goal)||quoted.test(goal)
 }
 
+// A whole question about access carries no search terms. Keep any request
+// that adds a topic, site or instruction on the normal task path.
+export function asksAboutBrowsing(text:string){
+  const q=text.replace(/\s+/g,'')
+  if(q.length>48||!/(?:[吗么嘛][？?。]?|[？?])$|能否|能不能|可不可以|有没有|是否/.test(q))return false
+  const action=q.replace(/^(?:请问[，,]?)?(?:你们?|管家|Nexus)?(?:现在|目前|到底|当前)?/i,'')
+    .replace(/(?:的?(?:能力|功能|权限))?[吗么嘛]?[？?。]?$/,'')
+  return /^(?:是否)?(?:能不能|能否|能够|能|可不可以|可以|支持|有没有|有)(?:自己|直接)?(?:(?:上网|联网)(?:搜索|查资料|浏览网页)?|网页(?:浏览|搜索)|(?:浏览|访问|搜索|打开|操作)(?:公开)?(?:网页|网站)|(?:打开|使用|操作)?浏览器)$/.test(action)
+}
+
+export function browsingAnswer(mode:'enabled'|'chat'|'unavailable'|'files'){
+  if(mode==='chat')return '当前是「仅对话」，本轮不会打开网页。切回「自动选择资料」后，可以发「用百度搜机械臂报价」。'
+  if(mode==='files')return '工作区的浏览器暂未连接，文件仍可使用。重开工作区后可以试试「用百度搜机械臂报价」。'
+  if(mode==='unavailable')return '本轮未启用网页浏览，我也看不到你的私人浏览器。可以把可分享的内容贴过来，告诉我「整理这段文字的要点」。'
+  return '可以。我能在独立浏览器搜索公开资料、打开链接和读取页面。登录或验证需要你本人接管。我看不到你的私人浏览器。可以直接发「用百度搜机械臂报价」。'
+}
+
 export function browserMenu(goal:string){
   // Clients that do not pre-route public site visits can still let the model
   // choose that same fixed destination. Never guess a platform search URL.
+  if(asksAboutBrowsing(goal))return
   const homepage=publicSiteRequest(goal)
   if(homepage)return {action:'open' as const,url:homepage}
   if(!goal.trim()||unsafeWebText(goal)||forbidsLookup(goal)||restricted.test(goal)||webTask(goal))return

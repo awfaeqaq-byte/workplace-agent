@@ -1,5 +1,10 @@
 .br-page,.br-confirm{--br-muted:#536c65;--br-warm:#824513;--br-note:#fef4e5;--br-soft:#f0f6f3;--br-field:#b8cbc2;overflow-wrap:anywhere}
 .br-page .panel{box-shadow:none}
+.br-home{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.br-home>.br-line{justify-content:space-between}
+.br-home>.br-line small{flex:1 1 270px}
+.br-home>.br-line button{min-height:34px}
+.br-home [role=alert]{color:var(--br-warm)}
 .br-page .page-header{margin:0}
 .br-page :is(p,small,code),.br-confirm :is(p,code){margin:0;line-height:1.7}
 .br-page small,.br-panel small,.br-private,.br-metadata,.br-destination,.br-help,.br-scope p,.br-steps p{font-size:13px;line-height:1.7;color:var(--br-muted)}

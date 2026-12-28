@@ -1,8 +1,9 @@
 // Offline administration. The command never opens the HTTP service or reads
 // launch secrets, model assets, environment files, feeds or browser profiles.
-import {resolve,join} from 'node:path'
-import {lstat,mkdir,access} from 'node:fs/promises'
-import {parseArgs} from 'node:util'
+import {randomUUID} from 'node:crypto'
+import {resolve,join,dirname} from 'node:path'
+import {lstat,mkdir,mkdtemp,link,open,readdir,rename,rm,rmdir,unlink} from 'node:fs/promises'
+import {isDeepStrictEqual,parseArgs} from 'node:util'
 import {createInterface} from 'node:readline/promises'
 import {Writable} from 'node:stream'
 import {readSealed,seal,writeSealed} from '../server/team/archive.ts'
@@ -20,6 +21,7 @@ async function hidden(prompt){
   const io=createInterface({input:process.stdin,output:mute,terminal:true,historySize:0})
   const abort=new AbortController()
   io.on('SIGINT',()=>abort.abort())
+  io.on('close',()=>abort.abort())
   process.stderr.write(prompt)
   try{return Buffer.from(await io.question('',{signal:abort.signal}),'utf8')}
   finally{io.close();process.stderr.write('\n')}
@@ -55,20 +57,110 @@ async function readPassword(mode,piped){
 async function exists(path){
   try{await lstat(path);return true}catch(e){if(e.code!=='ENOENT')throw e;return false}
 }
-async function database(path,restore,work){
-  if(restore)await mkdir(path,{mode:0o700})
-  else{
-    await access(join(path,'pgdata','PG_VERSION'))
-    await access(join(path,'connection.json'))
-    for(const file of ['service.json','launcher.lock','pgdata/postmaster.pid']){
-      if(await exists(join(path,file)))throw Error('数据目录可能正在使用。请先正常停止本目录的服务。')
+async function syncDirectory(path){
+  if(process.platform==='win32')return
+  try{
+    const dir=await open(path,'r')
+    try{await dir.sync()}finally{await dir.close()}
+  }catch(e){
+    if(!['EINVAL','ENOTSUP','EISDIR'].includes(e.code))throw e
+  }
+}
+async function publishArchive(path,bytes){
+  // A killed write can leave a private .part, never a half-written .nxs.
+  // Linking the flushed inode refuses even a concurrent file or symlink.
+  const parent=dirname(path)
+  const pending=join(parent,'.nexus-backup-'+randomUUID()+'.part')
+  await writeSealed(pending,bytes)
+  try{
+    await link(pending,path)
+  }catch(e){
+    if(e.code==='EEXIST')throw Error('目标文件已存在，请使用新的文件名。')
+    if(['EPERM','ENOSYS','ENOTSUP'].includes(e.code))throw Error('请先在支持硬链接的本机目录备份并校验，再复制到目标介质。')
+    throw e
+  }finally{await unlink(pending)}
+  await syncDirectory(parent)
+}
+async function stopped(path){
+  for(const file of ['service.json','launcher.lock','pgdata/postmaster.pid']){
+    if(await exists(join(path,file)))throw Error('数据目录可能正在使用。请先正常停止本目录的服务。')
+  }
+  for(const file of ['pgdata/PG_VERSION','pgdata/global/pg_control','connection.json']){
+    const info=await lstat(join(path,file)).catch(e=>{if(e.code!=='ENOENT')throw e})
+    if(!info?.isFile()||!info.size)throw Error('数据库目录缺少必要文件或文件无效。')
+  }
+}
+// The handoff can take minutes. Check the stopped cluster's file identities,
+// sizes and modification metadata again without reading any credentials.
+async function inventory(stage){
+  const entries=new Map()
+  async function visit(folder){
+    for(const name of await readdir(folder)){
+      const file=join(folder,name)
+      const info=await lstat(file,{bigint:true})
+      if(info.isDirectory())await visit(file)
+      else if(!info.isFile()||info.nlink!==1n)throw Error('临时恢复目录已变化，请重新恢复。')
+      entries.set(file,[info.dev,info.ino,info.size,info.mtimeNs,info.ctimeNs])
     }
   }
+  await visit(stage)
+  return entries
+}
+async function database(path,restore,work){
+  if(!restore)await stopped(path)
   process.env.NEXUS_DATA_DIR=path
-  const {openCluster,localRoot}=await import('../server/postgres.ts')
+  // postgres.ts binds its directory on import. Keep the private staging
+  // instance separate from a subsequent open of the published directory.
+  const {openCluster,localRoot}=await import(restore?'../server/postgres.ts?team-restore':'../server/postgres.ts')
   if(localRoot!==path)throw Error('数据库目录已在此进程锁定，请另开命令。')
   const db=await openCluster()
   try{return await work(db.pool)}finally{await db.stop()}
+}
+
+const conflict='恢复目录已存在，请指定全新目录。'
+async function publishDatabase(stage,path){
+  // On POSIX rename() alone would replace a concurrently created *empty*
+  // directory. Claim the final name exclusively only once everything is ready.
+  let reserved=false
+  try{
+    if(process.platform!=='win32'){
+      await mkdir(path,{mode:0o700})
+      reserved=true
+    }
+    await rename(stage,path)
+  }catch(e){
+    if(reserved)await rmdir(path).catch(()=>{})
+    if(['EEXIST','ENOTEMPTY'].includes(e.code)||await exists(path))throw Error(conflict)
+    throw e
+  }
+}
+async function restoreDatabase(path,restore,deliver){
+  const parent=dirname(path)
+  const stage=await mkdtemp(join(parent,'.nexus-restore-'))
+  const original=await lstat(stage)
+  const owned=async()=>{
+    const now=await lstat(stage).catch(()=>undefined)
+    return now?.isDirectory()&&original.dev===now.dev&&original.ino===now.ino
+  }
+  let published=false
+  try{
+    const codes=await database(stage,true,restore)
+    await stopped(stage)
+    const before=await inventory(stage)
+    await deliver(codes)
+    if(!await owned()||!isDeepStrictEqual(before,await inventory(stage)))
+      throw Error('临时恢复目录已变化，请重新恢复。')
+    await stopped(stage)
+    await syncDirectory(stage)
+    await publishDatabase(stage,path)
+    published=true
+    await syncDirectory(parent)
+  }finally{
+    process.env.NEXUS_DATA_DIR=path
+    // A failed shutdown may leave a live server. Never delete its directory.
+    if(!published&&await owned()&&!await exists(join(stage,'pgdata/postmaster.pid')))
+      await rm(stage,{recursive:true,maxRetries:3})
+  }
 }
 
 // The injected adapters let an isolated recovery test check codes in memory.
@@ -83,7 +175,7 @@ export async function runTeamBackup(argv,adapters={}){
     mode==='verify'?v.in&&!v.out&&!v.data:mode==='restore'&&v.in&&v.data&&!v.out&&!v['password-stdin']))throw Error(help)
   const path=v.data&&resolve(v.data)
   if(mode==='restore'){
-    if(await exists(path))throw Error('恢复目录已存在，请指定全新目录。')
+    if(await exists(path))throw Error(conflict)
     if(!adapters.deliver&&(!process.stderr.isTTY||!process.stdin.isTTY))
       throw Error('恢复码仅在交互终端显示。请勿重定向或录制终端。')
   }
@@ -94,14 +186,14 @@ export async function runTeamBackup(argv,adapters={}){
   try{
     if(mode==='backup'){
       const snapshot=await database(path,false,snapshotTeams)
-      await writeSealed(resolve(v.out),seal(snapshot,pass))
+      await publishArchive(resolve(v.out),seal(snapshot,pass))
       return '已密封。'+summary(snapshot)
     }
-    const verified=validateSnapshot(await readSealed(resolve(v.in),pass))
-    if(mode==='verify')return '已校验认证标签与数据结构。'+summary(verified)
-    const codes=await database(path,true,pool=>restoreTeams(pool,verified))
-    if(adapters.deliver)await adapters.deliver(codes)
-    else{
+    const raw=await readSealed(resolve(v.in),pass)
+    const warning=Object.hasOwn(raw?.data??{},'live_creates')?'':' 旧备份缺少职责创建记录，请先核对原职责，勿直接重放旧请求。'
+    const verified=validateSnapshot(raw)
+    if(mode==='verify')return '已校验认证标签与数据结构。'+summary(verified)+warning
+    await restoreDatabase(path,pool=>restoreTeams(pool,verified),adapters.deliver??(async codes=>{
       // Alternate screen keeps credentials out of ordinary terminal scrollback.
       process.stderr.write('\x1b[?1049h\x1b[2J\x1b[H')
       try{
@@ -112,8 +204,8 @@ export async function runTeamBackup(argv,adapters={}){
           reply.fill(0)
         }
       }finally{process.stderr.write('\x1b[2J\x1b[H\x1b[?1049l')}
-    }
-    return '已恢复到新目录。请在成员与设备中输入新管理恢复码。'+summary(verified)
+    }))
+    return '已恢复到新目录。请在成员与设备中输入新管理恢复码。'+summary(verified)+warning
   }finally{pass.fill(0)}
 }
 

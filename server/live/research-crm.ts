@@ -3,7 +3,7 @@ import {runRules} from '../../shared/monitor.mjs'
 import type {LiveEvidence,LiveJob,LiveRun} from '../../shared/live.ts'
 import {crmThemes,regionSummary,type CrmInsight,type CrmProject,type CrmPeriod,type CrmRow} from '../../shared/research-crm.ts'
 import {sensitive} from '../chat/content.ts'
-import {readFeed} from './feed.ts'
+import {localInput} from './feed.ts'
 import type {Network} from './sources.ts'
 import {hash,looksInjected} from './research-review.ts'
 import {runResearch} from './research.ts'
@@ -168,7 +168,7 @@ export async function investigateCrm(job:LiveJob,signal:AbortSignal,transport?:N
     job.research&&(job.research.topic!=='public'||!crmThemes.some(t=>t===job.research?.subject)||job.research.domains.length))
     throw Error('请先核对本岗位 CRM 资料来源与独立的行业检索权限。')
   const at=new Date().toISOString(),today=dayOf(iso(Date.parse(at)+8*3600000))!
-  const raw=job.feed?await readFeed(job.id):job.notes
+  const {text:raw,feedVersion}=await localInput(job,signal)
   signal.throwIfAborted()
   if(!raw.trim()||raw.length>30000||input.publications.length>12000||sensitive(raw)||sensitive(input.publications))
     throw Error('请核对 CRM 授权与资料范围，移除敏感字段后再试。')
@@ -188,7 +188,7 @@ export async function investigateCrm(job:LiveJob,signal:AbortSignal,transport?:N
     crm.batch=hash([input.source,[...new Set(rows.map(r=>JSON.stringify([r.lead,r.project,r.customer,r.party,r.region,r.date,r.topic,r.status,r.channel])))].sort()])
     crm.completeDate=prior?.completeDate&&prior.batch===crm.batch?prior.completeDate:iso(today)
   }
-  const report:LiveRun={goal:job.goal,at,summary:'',findings:[],next:[],changes:[],evidence:docs,metrics:[],warnings:[],
+  const report:LiveRun={goal:job.goal,at,feedVersion,summary:'',findings:[],next:[],changes:[],evidence:docs,metrics:[],warnings:[],
     trace:['仅在本岗位解析 CRM。来源由本人声明，未直连 CRM 或核验原系统权限。'],steps:['核对询盘字段','按项目去重','比较两个 90 天窗口'],reused:false}
   const counter:string[]=[]
   const valid=concentrate(rows,today,crm,counter,input.region)

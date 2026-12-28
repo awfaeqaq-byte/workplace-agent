@@ -226,6 +226,25 @@ async function snapshot(context:BrowserContext){
   return {title:result.title as string,url:url.origin+url.pathname,text:result.text as string}
 }
 
+// Waiting for goto to time out would keep the human's next gesture queued.
+// Stop only this page's in-flight load and drain the CDP request before the
+// browser lock is released, so a late cancellation cannot hit the next visit.
+async function navigate(page:Page,url:string,signal?:AbortSignal){
+  const session=signal?await page.context().newCDPSession(page):undefined
+  let stopping:Promise<unknown>|undefined
+  function stop(){stopping=session?.send('Page.stopLoading').catch(()=>{})}
+  try{
+    signal?.throwIfAborted()
+    signal?.addEventListener('abort',stop,{once:true})
+    await page.goto(url,{waitUntil:'domcontentloaded',timeout:18000})
+    signal?.throwIfAborted()
+  }finally{
+    signal?.removeEventListener('abort',stop)
+    await stopping
+    await session?.detach().catch(()=>{})
+  }
+}
+
 export class LocalDesktopBrowser{
   private profileDir:string
   private headless:boolean
@@ -284,17 +303,24 @@ export class LocalDesktopBrowser{
       if(context===this.context&&display.matches(page))return frame
     }catch{this.display?.stop()}
   }
-  async input(view:string,input:DesktopInput):Promise<void>{
+  async input(view:string,input:DesktopInput,signal?:AbortSignal):Promise<void>{
     return this.serialize(async()=>{
       try{
+        signal?.throwIfAborted()
         const context=this.context,display=this.display
         if(!context||!display||!this.headless||!display.matches(await this.visible(context)))throw Error()
-        await display.input(view,input)
+        await display.input(view,input,signal)
       }catch{throw Error('画面已变化或操作未完成，请核对当前页面后重试。')}
     })
   }
   observe(view:string,target?:string,signal?:AbortSignal):Promise<DesktopObservation>{
     return this.inspectScreen(view,{target},signal)
+  }
+  retainDocument(view:string){
+    return this.display?.retain(view)
+  }
+  hasFrame(view:string){
+    return !!this.display?.hasFrame(view)
   }
   follow(view:string,ref:string,signal?:AbortSignal):Promise<DesktopObservation>{
     return this.inspectScreen(view,{ref},signal)
@@ -314,26 +340,30 @@ export class LocalDesktopBrowser{
       }catch{return unseen('stale')}
     })
   }
-  async feed(action:'inspect'|'next'|'previous'):Promise<FeedResult>{
+  async feed(action:'inspect'|'next'|'previous',signal?:AbortSignal):Promise<FeedResult>{
     return this.serialize(async():Promise<FeedResult>=>{
+      signal?.throwIfAborted()
       const context=this.context
       if(!context||!this.connected)return {state:'wrongPage',changed:false}
       try{
         const page=await current(context)
         if(!page.url().startsWith('https://www.douyin.com/'))return {state:'wrongPage',changed:false}
-        const result=await controlFeed(page,action)
+        const result=await controlFeed(page,action,signal)
+        signal?.throwIfAborted()
         if(page===await current(context))return result
-      }catch{/* A closed or changed document is never evidence of a successful move. */}
+      }catch{signal?.throwIfAborted()}
       return {state:'unavailable',changed:false}
     })
   }
-  async open(raw:string,{reuse=false}={}):Promise<void>{
+  async open(raw:string,{reuse=false,signal}:{reuse?:boolean;signal?:AbortSignal}={}):Promise<void>{
     const target=desktopAddress(raw)
     const url=target?address(target).href:'about:blank'
     return this.serialize(async()=>{
+      signal?.throwIfAborted()
       const existing=this.connected
       if(!existing){
         await this.context?.close().catch(()=>{})
+        signal?.throwIfAborted()
         const context=await start(this.profileDir,this.headless)
         this.context=context
         context.once('close',()=>{
@@ -341,13 +371,19 @@ export class LocalDesktopBrowser{
         })
       }
       const context=this.context!
+      signal?.throwIfAborted()
       try{
         this.display?.stop()
         this.observer.clear()
         const page=existing&&!reuse?await context.newPage():context.pages()[0]??await context.newPage()
+        signal?.throwIfAborted()
         await page.bringToFront()
-        if(url!==page.url()||existing&&reuse)await page.goto(url,{waitUntil:'domcontentloaded',timeout:18000})
-      }catch{throw Error('网页无法打开，请确认窗口仍然开启、地址可公开访问且不是下载链接。')}
+        signal?.throwIfAborted()
+        if(url!==page.url()||existing&&reuse)await navigate(page,url,signal)
+      }catch{
+        signal?.throwIfAborted()
+        throw Error('网页无法打开，请确认窗口仍然开启、地址可公开访问且不是下载链接。')
+      }
     })
   }
   async read():Promise<{title:string;url:string;text:string}>{

@@ -3,7 +3,7 @@ import {z} from 'zod'
 import type {Pool} from 'pg'
 import {fileName,textFile} from '../../shared/workspace.ts'
 import {maxText,type SavedFile,type ReportRef} from '../../shared/computer.ts'
-import {type Client,type Context,fail,scoped,setScope,tx} from '../store.ts'
+import {type Client,type Context,fail,notify,scoped,setScope,tx} from '../store.ts'
 import {sensitive} from '../chat/content.ts'
 import {execute} from './terminal.ts'
 
@@ -73,6 +73,8 @@ async function get(c:Client,name:string,version?:string){
   if(version&&file.version!==version)fail(409,'文件已被更新，请刷新列表后重试。')
   return file.data
 }
+// For callers already inside the authenticated computer-<actor> transaction.
+export {get as readWorkFile}
 function checked(bytes:Buffer){
   if(!bytes.length||bytes.length>maxText)fail(422,'文件必须非空，不能超过 400 KB。')
   const text=bytes.toString('utf8')
@@ -161,6 +163,9 @@ export class WorkFiles{
       else await c.query('INSERT INTO work_files(tenant,scope,key,name,data,version) VALUES($1,$2,$3,$4,$5,$6)',
         [this.session.tenant,this.scope,id,name,bytes,randomUUID()])
     }
+    // Wake result readers immediately on replacement or deletion. Keep the
+    // old calculation as the scheduler's comparison baseline, never in chat.
+    if(version)await notify(c,this.session.tenant,'runtime-'+this.session.actor)
     const result=await list(c)
     signal?.throwIfAborted()
     return result

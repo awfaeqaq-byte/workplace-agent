@@ -8,6 +8,14 @@ CREATE TABLE IF NOT EXISTS sessions(
  id text PRIMARY KEY, actor text NOT NULL DEFAULT 'director',
  rev integer NOT NULL DEFAULT 1, created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+-- Only the scheduler sees the last turn of a queue. It contains no job
+-- history, inputs, device or owner credentials. One row per active scope.
+CREATE TABLE IF NOT EXISTS runtime_dispatch(
+ tenant text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+ scope text NOT NULL, served_at timestamptz NOT NULL,
+ PRIMARY KEY(tenant,scope)
+);
+REVOKE ALL ON runtime_dispatch FROM PUBLIC,nexus_desk;
 CREATE TABLE IF NOT EXISTS flows(
  tenant text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
  scope text NOT NULL, rev integer NOT NULL DEFAULT 1, body jsonb NOT NULL,
@@ -55,9 +63,18 @@ CREATE TABLE IF NOT EXISTS meeting_archive(
 );
 -- Optional attribution only. Older clients and existing rows remain valid.
 ALTER TABLE meeting_archive ADD COLUMN IF NOT EXISTS source jsonb;
+-- Short interactive turns. Persist no screen, text, session ticket or URL.
+CREATE TABLE IF NOT EXISTS runtime_turns(
+ tenant text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, scope text NOT NULL,
+ id uuid NOT NULL, boot uuid NOT NULL, fingerprint text NOT NULL, kind text NOT NULL,
+ state text NOT NULL DEFAULT 'running', step text NOT NULL DEFAULT 'accepted',
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ updated_at timestamptz NOT NULL DEFAULT clock_timestamp(), PRIMARY KEY(tenant,scope,id)
+);
+CREATE INDEX IF NOT EXISTS runtime_recent ON runtime_turns(tenant,scope,created_at DESC);
 DO $$DECLARE rel text;
 BEGIN
- FOREACH rel IN ARRAY ARRAY['flows','tasks','drafts','activity','evidence','deliveries','meeting_archive'] LOOP
+ FOREACH rel IN ARRAY ARRAY['flows','tasks','drafts','activity','evidence','deliveries','meeting_archive','runtime_turns'] LOOP
    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',rel);
    EXECUTE format('DROP POLICY IF EXISTS scoped_session ON %I',rel);
    EXECUTE format('CREATE POLICY scoped_session ON %I FOR ALL TO nexus_desk

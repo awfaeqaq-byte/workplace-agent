@@ -4,27 +4,39 @@ import {time} from './HandoffScope.tsx'
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import type {Actor} from '../shared/flows.ts'
 import {peerToStudio} from './studio-client.ts'
-import type {PeerCommand,PeerDelegate,PeerWork} from '../shared/peer-work.ts'
-import {Delegate,Investigation,OfflineWork,sources} from './PeerInvestigation.tsx'
+import type {PeerAttempt,PeerCommand,PeerDelegate,PeerWork} from '../shared/peer-work.ts'
+import {Delegate,Investigation,OfflineWork,sources,usePeerSubmission} from './PeerInvestigation.tsx'
 import {Invite,Join} from './PeerEnrollment.tsx'
 import {PairLocal} from './PairLocal.tsx'
 import './peers.css'
 
 export type Ticket={id:string;from:string;to:string;question:string;answer?:string
   status:'pending'|'answered'|'cancelled';created:number;expires:number}
-type State={enabled:true;origin:string;name?:string;peers:string[];tickets:Ticket[];offline?:boolean;revoked?:boolean;canInvite?:boolean;pending?:boolean
-  work?:PeerWork[];delegate?:PeerDelegate;permit?:{from:string;question:string;expires:number}}
+type State={enabled:true;origin:string;name?:string;peerBinding?:string;peers:string[];tickets:Ticket[];offline?:boolean;revoked?:boolean;canInvite?:boolean;pending?:boolean
+  replayed?:boolean;work?:PeerWork[];delegate?:PeerDelegate;permit?:{from:string;question:string;expires:number}}
 type Command=PeerCommand|{op:'join';code:string;origin?:string}|{op:'ask';id:string;to:string;question:string}
   |{op:'reply';id:string;answer:string}|{op:'cancel';id:string}
-  |{op:'permit';from:string;question:string;answer:string}|{op:'revoke'|'leave'}
+  |{op:'permit';from:string;question:string;answer:string;attempt?:PeerAttempt}|{op:'revoke'|'leave'}
 type SendCommand=(cmd:Command)=>Promise<boolean>
 export type Actions={send:SendCommand;busy:boolean}
 
 type Transfer={item:Ticket;findings?:string}
 type OpenStudio={openStudio:(value:Transfer)=>void}
 
-export function PeerPanel({actor,sessionRev,dedicated=false}:{actor:Actor;sessionRev:number;dedicated?:boolean}){
+export function PeerPanel({actor,sessionRev,dedicated=false,ticket}:{actor:Actor;sessionRev:number;dedicated?:boolean;ticket?:string}){
   const [owner]=useState(workspaceOwner)
+  const [linked,setLinked]=useState('')
+  useEffect(()=>{
+    if(ticket||!dedicated)return
+    const update=()=>{
+      const [path,query]=location.hash.split('?')
+      const params=new URLSearchParams(query)
+      setLinked(path==='#/handoff'&&params.get('peers')==='1'?params.get('ticket')||'':'')
+    }
+    update()
+    window.addEventListener('hashchange',update)
+    return ()=>window.removeEventListener('hashchange',update)
+  },[ticket,dedicated])
   const [state,setState]=useState<State>()
   const [open,setOpen]=useState(dedicated)
   const [blocked,setBlocked]=useState('')
@@ -43,7 +55,8 @@ export function PeerPanel({actor,sessionRev,dedicated=false}:{actor:Actor;sessio
     if(interactive){sending.current=true;setBusy(true);setError('')}
     try{
       const res=await workspaceFetch('/v1/chat/peers',{method:cmd?'POST':'GET',cache:'no-store',
-        headers:{'x-session-revision':String(sessionRev),...(cmd?{'content-type':'application/json'}:{})},
+        headers:{'x-session-revision':String(sessionRev),...(cmd?{'content-type':'application/json'}:{}),
+          ...(interactive&&state?.peerBinding?{'x-peer-binding':state.peerBinding}:{})},
         body:cmd?JSON.stringify(cmd.op==='join'?cmd:{...cmd,as:state?.name}):undefined,signal:AbortSignal.any([request.signal,AbortSignal.timeout(15000)])})
       if(request.signal.aborted)return false
       const data=await res.json()
@@ -54,6 +67,7 @@ export function PeerPanel({actor,sessionRev,dedicated=false}:{actor:Actor;sessio
         return false
       }
       if(!res.ok){
+        if(res.status===409)setStale(true)
         if(!cmd){setStale(true);setBlocked('暂时无法读取小组，请稍后重试。')}
         if(interactive)setError(data.message||'操作未完成，请刷新后重试。')
         return false
@@ -72,7 +86,7 @@ export function PeerPanel({actor,sessionRev,dedicated=false}:{actor:Actor;sessio
         const {item,findings}=transfer
         const fresh=(data as State).tickets.find(t=>t.id===item.id)
         const result=(data as State).work?.find(w=>w.id===item.id&&['ready','sent'].includes(w.status))
-        if(!fresh||data.offline||data.name!==state?.name||data.origin!==state?.origin||fresh.status==='cancelled'||
+        if(!fresh||data.offline||data.name!==state?.name||data.origin!==state?.origin||data.peerBinding!==state?.peerBinding||fresh.status==='cancelled'||
           fresh.to!==item.to||fresh.from!==item.from||fresh.created!==item.created||fresh.expires<=Date.now()||
           fresh.question!==item.question||fresh.answer!==item.answer||fresh.status!==item.status||
           fresh.to!==data.name&&!result||findings!==undefined&&result?.findings!==findings){
@@ -90,7 +104,8 @@ export function PeerPanel({actor,sessionRev,dedicated=false}:{actor:Actor;sessio
         if(!cmd){setStale(true);setBlocked('暂时无法读取小组，请稍后重试。')}
         if(transfer)setError('当前无法核验这条问答，未转交。请刷新后重试。')
         else if(cmd?.op==='join')setError('暂时无法确认加入结果，请刷新后用原邀请码重试。')
-        else if(cmd)setError('暂时无法确认结果，请刷新核对。重试同一问题会沿用原编号。')
+        else if(cmd)setError(['ask','investigate','delegate','permit'].includes(cmd.op)?
+          '暂时无法确认结果。留在当前表单，用相同内容重试会沿用原编号。':'暂时无法确认结果，请刷新核对。')
       }
       return false
     }finally{
@@ -117,6 +132,7 @@ export function PeerPanel({actor,sessionRev,dedicated=false}:{actor:Actor;sessio
     {blocked&&<button className="text-button" onClick={()=>{setBlocked('');void load()}}><RefreshCw size={15}/>重新检查</button>}
   </section>:null
   const received=state.tickets.filter(t=>t.to===state.name&&t.status==='pending'&&t.expires>Date.now()).length
+  const binding=state.peerBinding??state.origin+' '+state.name
   const status=stale?'等待重新连接':state.revoked?'身份已失效':state.offline?'中继离线':state.pending?'加入待确认':!state.name?'使用邀请码加入':
     '已加入 · '+state.name+(received?' · '+received+' 条待答复':'')
   return <details open={open} className="panel peer-panel" onToggle={e=>setOpen(e.currentTarget.open)}>
@@ -128,24 +144,25 @@ export function PeerPanel({actor,sessionRev,dedicated=false}:{actor:Actor;sessio
           <button className="text-button" disabled={busy} onClick={()=>{setError('');void load()}}>
             <RefreshCw size={14}/>刷新小组</button>
           {open&&state.name&&state.canInvite&&!state.offline&&!state.revoked&&!stale&&
-            <Invite key={state.origin+' '+state.name} origin={state.origin} as={state.name} peers={state.peers} sessionRev={sessionRev} busy={busy}/>}
+            <Invite key={binding} peerBinding={state.peerBinding} origin={state.origin} as={state.name} peers={state.peers} sessionRev={sessionRev} busy={busy}/>}
         </div>
       </div>
       {stale?<p role="alert" className="ho-error">暂时无法核验本机身份，已隐藏小组内容。请重新连接。</p>:
         state.revoked?<p role="status" className="ho-hint">身份已失效，请解绑本机管家后向管理员申请新的邀请码。</p>:
         state.offline&&<p role="status" className="ho-hint">暂时无法连接中继。请检查网络，恢复连接后再收发。</p>}
       {error&&<p ref={problem} tabIndex={-1} role="alert" className="ho-error">{error}</p>}
+      {!busy&&!stale&&state.replayed&&<p role="status" className="ho-hint">本机已受理过这次操作，未重复调查或授权。</p>}
       <div hidden={stale}>
         <p className="live-fine">中继管理员可读取问答，消息最多保留 24 小时。只发送可共享的文字。</p>
-        {state.name?<Members key={state.origin+' '+state.name} state={state} busy={busy} send={load}
+        {state.name?<Members ticket={ticket||linked} key={binding} state={state} busy={busy} send={load}
           openStudio={value=>void load(undefined,value)}/>:
-          open&&!stale&&<Join key={state.origin} origin={state.origin} pending={state.pending} busy={busy} send={load}/>}
+          open&&!stale&&<Join key={binding} origin={state.origin} pending={state.pending} busy={busy} send={load}/>}
       </div>
     </div>
   </details>
 }
 
-function Members({state,send,busy,openStudio}:Actions&OpenStudio&{state:State}){
+function Members({state,send,busy,openStudio,ticket}:Actions&OpenStudio&{state:State;ticket?:string}){
   const [leaving,setLeaving]=useState(false)
   const [tab,setTab]=useState<'ask'|'task'|'auto'>('ask')
   const [fixed,setFixed]=useState(false)
@@ -189,7 +206,8 @@ function Members({state,send,busy,openStudio}:Actions&OpenStudio&{state:State}){
     <div className="peer-mail">
       <strong>小组问答</strong>
       {!messages.length&&<p className="live-fine">暂无有效消息。队友上线后可接收尚未到期的提问。</p>}
-      {messages.map(t=><Message key={t.id} item={t} work={work.get(t.id)} own={t.from===state.name}
+      {ticket&&!state.offline&&!messages.some(t=>t.id===ticket)&&<p className="ho-hint" role="status">当前列表中没有可查看的对应委托。</p>}
+      {messages.map(t=><Message key={t.id} selected={t.id===ticket} item={t} work={work.get(t.id)} own={t.from===state.name}
         openStudio={openStudio} busy={waiting} send={send}/>)}
     </div>
     <div className="ho-tools peer-leave">{leaving?<><small>本机解绑后将停止收发，不能删除对方已收到的内容。重新加入需向管理员申请新代号。</small>
@@ -216,13 +234,14 @@ function Compose({peers,kind,send,busy}:Actions&{peers:string[];kind:'auto'|'tas
   const [question,setQuestion]=useState('')
   const [answer,setAnswer]=useState('')
   const ask=useAsk(send)
+  const permit=usePeerSubmission(send)
   const auto=kind==='auto',task=kind==='task'
   const prefix=task?'【委托】':''
   const selected=peers.includes(peer)?peer:''
   async function submit(){
     if(!selected)return
     const text=question.trim()
-    const ok=auto?await send({op:'permit',from:selected,question:text,answer:answer.trim()}):await ask(selected,prefix+text)
+    const ok=auto?await permit({op:'permit',from:selected,question:text,answer:answer.trim()}):await ask(selected,prefix+text)
     if(ok){setQuestion('');setAnswer('')}
   }
   if(!peers.length)return null
@@ -233,7 +252,8 @@ function Compose({peers,kind,send,busy}:Actions&{peers:string[];kind:'auto'|'tas
         {peers.map(p=><option key={p} value={p}>{p}</option>)}
       </select>
     </label>
-    {auto&&<p className="live-fine">接下来 8 小时内，仅对指定队友新发来的完全相同的问题答复一次。其他问题留给你。关闭网页后，本机 Nexus 仍需运行。</p>}
+    {auto&&<p className="live-fine">接下来 8 小时内，仅对指定队友新发来的完全相同的问题答复一次。
+      若队友先撤回来信，原文已清空，无法核对时会结束授权。关闭网页后，请保持本机 Nexus 运行。</p>}
     {task&&<p className="live-fine">发给对方一条标有「委托」的问题。对方决定是否调用管家、核查哪些资料和如何答复。</p>}
     {selected&&<>
       <label className="live-field">{auto?'指定问题原文':task?'委托内容':'要发给 '+selected+' 的问题'}
@@ -250,11 +270,17 @@ function Compose({peers,kind,send,busy}:Actions&{peers:string[];kind:'auto'|'tas
   </fieldset>
 }
 
-function Message({item,work,own,busy,send,openStudio}:Actions&OpenStudio&{item:Ticket;work?:PeerWork;own:boolean}){
+function Message({item,work,own,busy,send,openStudio,selected}:Actions&OpenStudio&{item:Ticket;work?:PeerWork;own:boolean;selected:boolean}){
+  const target=useRef<HTMLElement>(null)
+  useEffect(()=>{
+    if(!selected)return
+    target.current?.focus({preventScroll:true})
+    target.current?.scrollIntoView({block:'center'})
+  },[selected])
   const pending=item.status==='pending'
   const complete=work?.status==='ready'||work?.status==='sent'
-  const automatic=work?.mode==='receipt'&&['queued','running','sending'].includes(work.status)
-  return <article className="ho-item">
+  const automatic=work?.mode==='receipt'&&['queued','running','confirming','sending'].includes(work.status)
+  return <article className="ho-item" ref={target} tabIndex={-1} aria-current={selected||undefined}>
     <div className="ho-line">
       <div className="ho-tools"><b>{own?'我':item.from}</b><ArrowRight size={14} aria-label="发送给"/>
         <b>{own?item.to:'我'}</b>

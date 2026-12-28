@@ -1,9 +1,12 @@
+import {onTaskChange} from './runtime-changes.ts'
+import {RecoveryNotice} from './RecoveryNotice.tsx'
 import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {Clock3,FileSpreadsheet,LoaderCircle,Pause,Play,RefreshCw} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import type {LiveCommand,LiveInput,LiveJob,LiveRun} from '../shared/live.ts'
 import {calendarLabel,isCalendarSchedule} from '../shared/live-calendar.ts'
 import {hasMeetingAccess} from '../shared/meeting-links.ts'
+import {meetingOutcome} from '../shared/meeting-minutes.ts'
 import {watchDraft,watchPlan} from './watch-intent.ts'
 import {workspaceOwner} from './workspace-intent.ts'
 import {productionSample} from './workspace-samples.ts'
@@ -153,28 +156,50 @@ function WatchReport({run,current}:{run:LiveRun;current:boolean}){
 }
 
 function WatchResult({job,busy,act,onAsk}:{job:LiveJob;busy:boolean;act:(op:Action)=>void;onAsk:Props['onAsk']}){
+  if(job.status==='revoked')return <p role="status">这项跟进已撤回，已隐藏原内容。</p>
+  const href='#/live?job='+encodeURIComponent(job.id)
+  if(job.bindingLost)return <div className="hw-warning" role="status">
+    文件授权失效，跟进已暂停。<a className="text-button" href={href}>去原职责重新选择文件</a>
+  </div>
   const run=job.runs[0]
+  const outcome=meetingOutcome(job)
+  // Closing a meeting duty pauses the scheduler. Never interpret that
+  // pause as permission to resume, or repeat the last pre-closure report.
+  if(outcome?.state==='closed'){
+    const recorded=job.book?.cases.some(c=>c.origin===run.signal&&c.state==='closed'&&c.receipt?.trim())
+    return <>
+      <strong>{job.goal}</strong>
+      <div className="hw-time" role="status">
+        <strong>{recorded?'已登记办结凭证':'办结凭证待核对'}</strong> · {stamp(outcome.at)}
+      </div>
+      <a className="text-button" href={href}>查看原职责的办结记录</a>
+    </>
+  }
   const working=job.status==='queued'||job.status==='running'
-  const paused=job.status==='paused',stopped=job.status==='revoked'
+  const paused=job.status==='paused'
   const schedule=job.calendar&&isCalendarSchedule(job.calendar)?calendarLabel(job.calendar):interval(job.everyMinutes)
   return <>
     <strong>{job.goal}</strong>
     <div className="hw-time" role="status">
       {working?<LoaderCircle size={15} className="spin"/>:<Clock3 size={15}/>}
-      {phases[job.status]}{!stopped&&' · '+schedule}{!working&&job.nextAt&&' · 下次复查 '+stamp(job.nextAt)}
+      {phases[job.status]} · {schedule}{!working&&job.nextAt&&' · 下次复查 '+stamp(job.nextAt)}
     </div>
+    <RecoveryNotice job={job}/>
     {job.notes===productionSample.notes&&<small>本机机械臂样例 · A01 的 6 天模拟数据</small>}
-    {job.bindingLost?<p className="hw-warning">文件授权失效，请在主动调查中重新选择文件。</p>:
-      job.error&&<p role="alert" className="hw-warning">{job.error}</p>}
+    {job.error&&<p role="alert" className="hw-warning">{job.error}</p>}
+    {outcome?.state==='tracking'&&<div className="actions-row">
+      <strong>待核对凭证</strong>
+      <a className="text-button" href={href}>去原职责登记凭证</a>
+    </div>}
     {run&&<WatchReport run={run} current={job.status==='active'}/>}
-    {!stopped&&!job.bindingLost&&<div className="actions-row">
+    <div className="actions-row">
       {!working&&!paused&&<button type="button" className="btn" disabled={busy} onClick={()=>act('run')}>
         <RefreshCw size={14}/>立即复查</button>}
       <button type="button" className="btn" disabled={busy||job.status==='queued'} onClick={()=>act(paused?'resume':'pause')}>
         {paused?<Play size={14}/>:<Pause size={14}/>}{paused?'恢复跟进':'暂停跟进'}</button>
       {run&&<button type="button" className="text-button" onClick={()=>onAsk(run.discovery?.equipmentReview?
         '评估更换设备是否划算时，还需要核实哪些成本和报价条件？':'帮我列一份核实调查结论的通用检查清单。')}>起草核对清单</button>}
-    </div>}
+    </div>
   </>
 }
 
@@ -250,9 +275,10 @@ function WatchThread({sessionRev,jobId,onUpdate,...props}:Props){
     if(!id)return
     const refresh=()=>{if(!document.hidden)void sync()}
     if(!job)refresh()
+    const unsubscribe=onTaskChange('work',refresh,()=>!!ticket.current)
     const timer=setInterval(refresh,working?1300:12000)
     document.addEventListener('visibilitychange',refresh)
-    return ()=>{clearInterval(timer);document.removeEventListener('visibilitychange',refresh)}
+    return ()=>{unsubscribe();clearInterval(timer);document.removeEventListener('visibilitychange',refresh)}
   },[id,working,sync])
   useLayoutEffect(()=>()=>{ticket.current?.abort();ticket.current=null},[])
   function create(input:LiveInput){

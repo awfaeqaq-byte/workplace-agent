@@ -1,4 +1,4 @@
-import {execFile,spawn} from 'node:child_process'
+import {execFile,fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {lstat,opendir,realpath} from 'node:fs/promises'
 import {homedir} from 'node:os'
@@ -54,7 +54,7 @@ ulimit -c 0 && ulimit -f 65536 || exit 126
 python3(){ ${python}/Versions/Current/Resources/Python.app/Contents/MacOS/Python "$@"; }
 `
 
-function launch(directory:string,command:string){
+export function sandboxLaunch(directory:string,command:string){
   const env={
     PATH:dirname(process.execPath)+':/bin:/usr/bin',HOME:directory,TMPDIR:directory,LANG:'en_US.UTF-8',
     PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1',OPENSSL_CONF:'/dev/null',
@@ -62,12 +62,12 @@ function launch(directory:string,command:string){
   }
   const args=['-D','DIR='+directory,'-D','PARENT='+dirname(directory),'-D','NODE='+process.execPath,
     '-p',profile,'/bin/sh','-c',setup+command]
-  return {env,args}
+  return {sandbox,env,args}
 }
 
 export async function runnerAvailable():Promise<boolean>{
   if(process.platform!=='darwin')return false
-  const {env,args}=launch('/private/tmp/.nexus-'+randomUUID(),'printf ready')
+  const {env,args}=sandboxLaunch('/private/tmp/.nexus-'+randomUUID(),'printf ready')
   try{
     const {stdout}=await promisify(execFile)(sandbox,args,{cwd:'/',env,timeout:3000,killSignal:'SIGKILL'})
     return stdout==='ready'
@@ -105,24 +105,21 @@ export async function runLocalCommand(directory:string,command:string,signal:Abo
   if(signal.aborted)return {code:null,reason:'stopped'}
   const cwd=await workspace(directory,signal)
   if(signal.aborted)return {code:null,reason:'stopped'}
-  const {env,args}=launch(cwd,command)
   return new Promise<Result>((resolve,reject)=>{
-    const child=spawn(sandbox,args,{cwd,env,detached:true,stdio:['ignore','pipe','pipe']})
+    // A private IPC channel also closes if the service is killed without
+    // running its shutdown hooks. Keep the guard separate from the service
+    // process group so it survives a signal to the whole service.
+    const child=fork(new URL('./runner-guard.ts',import.meta.url),[],{
+      cwd:'/',detached:true,execArgv:[],env:{},stdio:['ignore','pipe','pipe','ipc']
+    })
     let reason:Result['reason']='exited',failure:Error|undefined
-    let remaining=limit,display=limit,killed=false
-    function killGroup(){
-      if(!child.pid)return
-      try{process.kill(-child.pid,'SIGKILL');killed=true}
-      catch(error){
-        // A second signal can encounter an empty group or only zombies.
-        const code=(error as NodeJS.ErrnoException).code
-        if(code!=='ESRCH'&&!(killed&&code==='EPERM'))failure=Error('无法停止命令。')
-      }
-    }
+    let remaining=limit,display=limit,exit:number|null|undefined
     function stop(cause:Result['reason']){
       if(reason!=='exited')return
       reason=cause
-      killGroup()
+      // Keep normal cancellation on the channel until the guard exits.
+      // If it closed first, the close event below still settles this run.
+      if(child.connected)child.send('stop',()=>{})
     }
     const cancel=()=>stop('stopped')
     signal.addEventListener('abort',cancel,{once:true})
@@ -137,7 +134,7 @@ export async function runLocalCommand(directory:string,command:string,signal:Abo
       catch{failure=Error('无法传递命令输出。');stop('stopped')}
       if(display<0)stop('output_limit')
     }
-    for(const stream of [child.stdout,child.stderr]){
+    for(const stream of [child.stdout!,child.stderr!]){
       const decoder=new StringDecoder()
       stream.on('data',(chunk:Buffer)=>{
         if(reason!=='exited')return
@@ -148,15 +145,21 @@ export async function runLocalCommand(directory:string,command:string,signal:Abo
       stream.once('end',()=>emit(decoder.end()))
       stream.once('error',error=>{failure=error;stop('stopped')})
     }
-    child.once('error',error=>{failure=error;stop('stopped')})
-    // Sweep again after the leader exits. A fork in progress can miss the
-    // first signal, and a successful shell can leave background jobs behind.
-    child.once('exit',killGroup)
+    child.on('error',error=>{failure=error;stop('stopped')})
+    child.once('message',ready=>{
+      if(ready!=='ready'||reason!=='exited'||!child.connected)return
+      child.once('message',result=>{
+        if(result&&typeof result==='object'&&'code' in result&&(typeof result.code==='number'||result.code===null))
+          exit=result.code
+      })
+      child.send({cwd,command})
+    })
     child.once('close',code=>{
       clearTimeout(timer)
       signal.removeEventListener('abort',cancel)
       if(failure)reject(failure)
-      else resolve({code:reason==='exited'?code:null,reason})
+      else if(code!==0||reason==='exited'&&exit===undefined)reject(Error('无法核对命令退出状态。'))
+      else resolve({code:reason==='exited'?exit??null:null,reason})
     })
   })
 }

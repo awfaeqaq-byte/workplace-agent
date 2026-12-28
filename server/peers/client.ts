@@ -2,11 +2,14 @@ import {randomBytes,createHash} from 'node:crypto'
 import {lstat,readFile,rename,unlink,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {z} from 'zod'
+import type {PeerTasks} from '../../shared/peer-work.ts'
 import {label,asMember,workActions,workFields,workRuntime,type Investigate} from './work.ts'
 import {sensitive} from '../chat/content.ts'
 import {fail,type Context} from '../store.ts'
 import {inviteCode,peerAdmin,peerInvite} from './admin.ts'
 import {publicPeerFetch,publicPeerOrigin} from './transport.ts'
+import {afterSync,firstArrival,grantDuration,grantWindow} from './arrivals.ts'
+import {checkSubmission,expireSubmissions,recordSubmission,submissions,submitted} from './submissions.ts'
 
 // A local deployment can pin the group endpoint, including a loopback test hub.
 export function peerOrigin(input:string){
@@ -24,7 +27,7 @@ export const peerAction=z.discriminatedUnion('op',[
   z.strictObject({...asMember,op:z.literal('ask'),to:label,id:z.uuid(),question}),
   z.strictObject({...asMember,op:z.literal('reply'),id:z.uuid(),answer}),
   z.strictObject({...asMember,op:z.literal('cancel'),id:z.uuid()}),
-  z.strictObject({...asMember,op:z.literal('permit'),from:label,question,answer}),
+  z.strictObject({...asMember,...submitted,op:z.literal('permit'),from:label,question,answer}),
   z.strictObject({...asMember,op:z.literal('revoke')}),
   z.strictObject({...asMember,op:z.literal('leave')}),
 ])
@@ -33,7 +36,8 @@ const time=z.number().int().nonnegative()
 const ticket=z.strictObject({
   id:z.uuid(),from:label,to:label,question:z.string().max(300),answer:z.string().max(600).optional(),
   status:z.enum(['pending','answered','cancelled']),created:time,expires:time,
-})
+}).transform(t=>t.status==='cancelled'?{...t,question:'',answer:undefined}:t)
+  .refine(t=>t.status==='answered'?!!t.answer?.trim():t.answer===undefined)
 const mailbox=z.strictObject({name:label,peers:z.array(label),tickets:z.array(ticket).max(200),now:time})
 type Ticket=z.infer<typeof ticket>
 type Contact={
@@ -62,22 +66,24 @@ function contactList({name,now,peers,tickets}:z.infer<typeof mailbox>){
     (b.lastAt??-1)-(a.lastAt??-1)||a.name.localeCompare(b.name))
 }
 const permission=z.strictObject({
-  from:label,question,answer,after:time,until:time,expires:time,revision:time,id:z.uuid().optional(),
+  from:label,question,answer,...grantWindow,expires:time,revision:time,id:z.uuid().optional(),
 })
 const binding=z.strictObject({
   origin:z.string(),tenant:z.string(),actor:z.enum(['lin','director']),token:z.string().regex(/^[a-f0-9]{64}$/),
-  pending:z.string().optional(),name:label.optional(),permit:permission.optional(),...workFields,
+  pending:z.string().optional(),name:label.optional(),permit:permission.optional(),submissions,...workFields,
 })
 type Binding=z.infer<typeof binding>
-type Rule=Pick<z.infer<typeof permission>,'id'|'from'|'question'|'after'|'until'>
-export function matchPermit(rule:Rule,name:string,tickets:Ticket[],now:number){
-  if(now>=rule.until)return
-  return tickets.filter(t=>t.to===name&&t.from===rule.from&&t.status==='pending'&&
-    (!rule.id||t.id===rule.id)&&t.question===rule.question&&t.created>rule.after&&t.expires>now)
-    .sort((a,b)=>a.created-b.created||a.id.localeCompare(b.id))[0]
+type Rule=Pick<z.infer<typeof permission>,'id'|'from'|'question'|'after'|'until'|'seen'>
+export function matchPermit(rule:Rule,name:string,tickets:Ticket[],now:number,options:{includeHandled?:boolean}={}){
+  // Withdrawal erases the question. Until a specific ticket is bound, an
+  // earlier withdrawal from this sender could be the one allowed question.
+  const first=firstArrival(rule,name,tickets,now,t=>
+    (!rule.id||t.id===rule.id)&&(t.status==='cancelled'||t.question===rule.question))
+  return first?.status==='pending'||options.includeHandled?first:undefined
 }
 
 const unavailable='暂时无法核对中继状态，请先刷新确认送达结果。'
+const acknowledgement=z.strictObject({ok:z.literal(true)})
 class Offline extends Error{}
 async function request(transport:typeof publicPeerFetch,origin:string,op:string,payload:object,token:string|undefined,stop:AbortSignal){
   try{
@@ -86,7 +92,7 @@ async function request(transport:typeof publicPeerFetch,origin:string,op:string,
       body:JSON.stringify(payload),signal:AbortSignal.any([stop,AbortSignal.timeout(5500)]),redirect:'error',
     })
     if(!response.ok){await response.body?.cancel();return {status:response.status}}
-    if(!response.body)throw Error()
+    if(response.status!==200||!response.body){await response.body?.cancel();throw Error()}
     const reader=response.body.getReader()
     const chunks:Buffer[]=[]
     let size=0
@@ -97,7 +103,9 @@ async function request(transport:typeof publicPeerFetch,origin:string,op:string,
       if(size>1_500_000){await reader.cancel();throw Error()}
       chunks.push(Buffer.from(part.value))
     }
-    return {status:200,value:JSON.parse(Buffer.concat(chunks).toString()) as unknown}
+    const value:unknown=JSON.parse(Buffer.concat(chunks).toString())
+    if(op!=='sync'&&op!=='join'&&!acknowledgement.safeParse(value).success)throw Error()
+    return {status:200,value}
   }catch{throw new Offline(unavailable)}
 }
 function confirmed(status:number,joining=false){
@@ -110,7 +118,9 @@ function confirmed(status:number,joining=false){
   fail(422,'中继拒绝了这次请求，请核对内容。')
 }
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex')
-const duration=8*60*60_000
+// Local view label only. Rejoining a group can reuse both the relay address
+// and member name. A new enrollment always has its own device token.
+const viewLabel=(b:Binding)=>digest(JSON.stringify(['nexus-peer-view-v1',b.tenant,b.actor,b.origin,b.name,b.token]))
 
 // One connector per private desktop profile. Keep the credential outside the
 // browser, the team database, prompts and exports. Serialize UI and timer work.
@@ -124,6 +134,7 @@ export function peerClient(root:string,endpoint:string|undefined,
   const stop=new AbortController()
   let tail=Promise.resolve()
   let waiting=0
+  let background:Promise<void>|undefined
   function serial<T>(work:()=>Promise<T>,internal=false){
     if(!internal&&waiting>6)fail(429,'小组管家正在更新，请稍后重试。')
     waiting++
@@ -144,7 +155,7 @@ export function peerClient(root:string,endpoint:string|undefined,
   async function save(b:Binding){
     const tmp=file+'.'+randomBytes(8).toString('hex')
     try{
-      await writeFile(tmp,JSON.stringify(b),{mode:0o600,flag:'wx'})
+      await writeFile(tmp,JSON.stringify(b),{mode:0o600,flag:'wx',flush:true})
       await rename(tmp,file)
     }finally{await unlink(tmp).catch(()=>{})}
   }
@@ -152,11 +163,21 @@ export function peerClient(root:string,endpoint:string|undefined,
   function parseMailbox(b:Binding,value:unknown){
     const parsed=mailbox.safeParse(value)
     if(!parsed.success||parsed.data.name!==b.name||
+       new Set(parsed.data.tickets.map(t=>t.id)).size!==parsed.data.tickets.length||
        parsed.data.tickets.some(t=>t.to!==b.name&&t.from!==b.name))return
     return parsed.data
   }
   async function sync(b:Binding){
     const data=await send('sync',{},b)
+    // Only an explicit credential refusal ends the binding's local work.
+    // Read-only polls use send directly and cannot touch device state.
+    if(data.status===401){
+      runtime.stop()
+      delete b.work
+      delete b.delegate
+      delete b.permit
+      await save(b)
+    }else if(data.status!==200)throw new Offline(unavailable)
     confirmed(data.status)
     const box=parseMailbox(b,data.value)
     if(!box)throw new Offline(unavailable)
@@ -169,33 +190,32 @@ export function peerClient(root:string,endpoint:string|undefined,
   const empty={enabled:true,origin:fixed,tickets:[],peers:[]}
   const summary=(b:Binding)=>b.permit&&{question:b.permit.question,from:b.permit.from,expires:b.permit.expires}
   async function view(b:Binding){
+    const local={...empty,origin:b.origin,peerBinding:viewLabel(b)}
     try{
       const box=await sync(b)
       if(runtime.reconcile(b,box))await save(b)
       const {name,peers,tickets}=box
-      return {...empty,origin:b.origin,name,peers,tickets,canInvite:await admin.allowed(b),permit:summary(b),...runtime.snapshot(b)}
+      return {...local,name,peers,tickets,canInvite:await admin.allowed(b),permit:summary(b),...runtime.snapshot(b)}
     }catch(e){
       if((e as {statusCode?:number}).statusCode===422){
-        runtime.stop()
-        delete b.work
-        delete b.delegate
-        delete b.permit
-        await save(b)
-        return {...empty,origin:b.origin,name:b.name,revoked:true,offline:true}
+        return {...local,name:b.name,revoked:true,offline:true}
       }
-      if(e instanceof Offline)return {...empty,origin:b.origin,name:b.name,offline:true,...runtime.snapshot(b,true),
+      if(e instanceof Offline)return {...local,name:b.name,offline:true,...runtime.snapshot(b,true),
         permit:b.permit&&{from:b.permit.from,expires:b.permit.expires,question:''}}
       throw e
     }
   }
-  async function owned(s:Context){
+  async function owned(s:Context,expected?:string){
     const b=await read()
     if(s.device||s.actor!=='lin'&&s.actor!=='director'||b&&(s.tenant!==b.tenant||s.actor!==b.actor))
       fail(403,'请回到已配对的原个人工作区。')
+    // Check under the same queue as leave/join, before any relay I/O, local
+    // cancellation or automatic grant. A name alone cannot identify a group.
+    if(expected!==undefined&&(!b||expected!==viewLabel(b)))fail(409,'本机小组绑定已变化，请刷新页面并重新核对。')
     return {device:b,actor:s.actor}
   }
-  async function operate(s:Context,cmd?:Action){
-    const owner=await owned(s)
+  async function operate(s:Context,cmd?:Action,expected?:string){
+    const owner=await owned(s,expected)
     let b=owner.device
     if(cmd&&cmd.op!=='join'&&cmd.as&&b?.name!==cmd.as)fail(409,'本机管家已更换，请重新确认。')
     if(cmd?.op==='leave'){
@@ -208,9 +228,13 @@ export function peerClient(root:string,endpoint:string|undefined,
       const origin=fixed||b?.origin||publicPeerOrigin(cmd.origin??'')
       if(cmd.origin!==undefined&&publicPeerOrigin(cmd.origin)!==origin)
         fail(409,'邀请中的中继与本机当前地址不同，未发送邀请码。')
-      // Preserve the same token across a lost join response; never save the code.
-      if(!b||b.pending!==digest(cmd.code)){
-        b={origin,tenant:s.tenant,actor:owner.actor,token:randomBytes(32).toString('hex'),pending:digest(cmd.code)}
+      // A first join may lose its response before the browser gets the
+      // binding. Only a retry of that very invitation can reuse it unpinned.
+      const pending=digest(cmd.code)
+      if(b&&b.pending!==pending&&expected===undefined)
+        fail(409,'本机待确认的邀请已变化，请刷新页面核对中继地址后重新加入。')
+      if(!b||b.pending!==pending){
+        b={origin,tenant:s.tenant,actor:owner.actor,token:randomBytes(32).toString('hex'),pending}
         await save(b)
       }
       const result=await send('join',{code:cmd.code,token:b.token},b)
@@ -225,25 +249,15 @@ export function peerClient(root:string,endpoint:string|undefined,
     }
     if(!b?.name){
       if(cmd)fail(409,'请先加入小组。')
-      return b?.pending?{...empty,origin:b.origin,pending:true}:empty
+      return b?.pending?{...empty,origin:b.origin,pending:true,peerBinding:viewLabel(b)}:empty
     }
-    if(runtime.expire(b,s.rev))await save(b)
+    let changed=runtime.expire(b,s.rev)
+    if(b.permit&&(b.permit.revision!==s.rev||b.permit.expires<=Date.now()||b.permit.expires>Date.now()+grantDuration)){
+      delete b.permit;changed=true
+    }
+    if(expireSubmissions(b)||changed)await save(b)
     if(!cmd)return view(b)
-    if(cmd.op==='investigate'||cmd.op==='discard'||cmd.op==='delegate'||cmd.op==='undelegate'){
-      if(cmd.op==='delegate'&&b.permit&&b.permit.expires>Date.now())fail(409,'请先撤销固定答复授权。')
-      await runtime.manage(b,s.rev,cmd)
-    }else if(cmd.op==='revoke'){
-      delete b.permit
-      await save(b)
-    }else if(cmd.op==='permit'){
-      if(b.delegate)fail(409,'请先撤销后台调查授权。')
-      const current=await sync(b)
-      if(!current.peers.includes(cmd.from))fail(422,'请选择小组中的其他管家。')
-      if(b.permit&&b.permit.expires>Date.now())fail(409,'请先撤销原有的自动答复授权。')
-      b.permit={from:cmd.from,question:cmd.question,answer:cmd.answer,after:current.now,
-        until:current.now+duration,expires:Date.now()+duration,revision:s.rev}
-      await save(b)
-    }else{
+    if(cmd.op==='ask'||cmd.op==='reply'||cmd.op==='cancel'){
       const {op,as:_member,...fields}=cmd
       const result=await send(op,fields,b)
       confirmed(result.status)
@@ -251,22 +265,40 @@ export function peerClient(root:string,endpoint:string|undefined,
         runtime.drop(b,cmd.id)
         await save(b)
       }
+      return view(b)
     }
+    const receipt=cmd.op==='investigate'||cmd.op==='delegate'||cmd.op==='permit'?checkSubmission(b,s.rev,cmd):undefined
+    if(receipt==='replayed')return {...await view(b),replayed:true}
+    if(cmd.op==='revoke'){
+      delete b.permit
+    }else if(cmd.op==='permit'){
+      if(b.delegate)fail(409,'请先撤销后台调查授权。')
+      const current=await sync(b)
+      if(!await authorized(b.tenant,b.actor,s.rev))fail(409,'身份已更新，请刷新后重试。')
+      if(!current.peers.includes(cmd.from))fail(422,'请选择小组中的其他管家。')
+      if(b.permit&&b.permit.expires>Date.now())fail(409,'请先撤销原有的自动答复授权。')
+      b.permit={from:cmd.from,question:cmd.question,answer:cmd.answer,revision:s.rev,
+        ...afterSync(current,cmd.from,cmd.attempt?.issuedAt)}
+    }else{
+      if(cmd.op==='delegate'&&b.permit&&b.permit.expires>Date.now())fail(409,'请先撤销固定答复授权。')
+      await runtime.manage(b,s.rev,cmd)
+    }
+    recordSubmission(b,receipt)
+    await save(b)
     return view(b)
   }
-  async function automatic(){
-    const b=await read()
-    const p=b?.permit
-    if(!p||!b?.name)return
-    const active=async()=>p.expires>Date.now()&&p.expires-duration<=Date.now()&&
-      await authorized(b.tenant,b.actor,p.revision)
+  async function automatic(b:Binding){
+    const p=b.permit
+    if(!p||!b.name)return
+    const active=async()=>await authorized(b.tenant,b.actor,p.revision)&&
+      p.expires>Date.now()&&p.expires-grantDuration<=Date.now()
     const clear=async()=>{delete b.permit;await save(b)}
     if(!await active())return clear()
     try{
       const box=await sync(b)
       if(box.now>=p.until||!box.peers.includes(p.from))return clear()
-      const match=matchPermit(p,b.name,box.tickets,box.now)
-      if(!match){if(p.id)await clear();return}
+      const match=matchPermit(p,b.name,box.tickets,box.now,{includeHandled:true})
+      if(match?.status!=='pending'){if(p.id||match)await clear();return}
       // Bind before dispatch. A lost receipt may only retry this exact ticket.
       if(!p.id){p.id=match.id;await save(b)}
       if(!await active())return clear()
@@ -278,25 +310,37 @@ export function peerClient(root:string,endpoint:string|undefined,
       else throw e
     }
   }
+  // Polling must not run view()/operate(): those paths can reconcile work,
+  // expire permissions or clear local state on an authorization error.
+  async function poll(s:Context){
+    const current=()=>authorized(s.tenant,s.actor,s.rev)
+    if(!await current())fail(409,'身份已更新，请刷新后重试。')
+    const {device}=await owned(s)
+    if(!device?.name)return
+    const data=await send('sync',{},device).catch(error=>{
+      if(!(error instanceof Offline))throw error
+    })
+    if(!await current())fail(409,'身份已更新，请刷新后重试。')
+    const box=data?.status===200?parseMailbox(device,data.value):undefined
+    return {device,box,revoked:data?.status===401}
+  }
   return {
-    // Sidebar polling must not run view()/operate(): those paths can reconcile
-    // work, expire permissions or clear local state on an authorization error.
     contacts:(s:Context)=>serial(async()=>{
-      const current=()=>authorized(s.tenant,s.actor,s.rev)
-      if(!await current())fail(409,'身份已更新，请刷新后重试。')
-      const {device:b}=await owned(s)
-      if(!b?.name)return {enabled:true,contacts:[]}
-      const data=await send('sync',{},b).catch(error=>{
-        if(!(error instanceof Offline))throw error
-      })
-      if(!await current())fail(409,'身份已更新，请刷新后重试。')
-      const box=data?.status===200?parseMailbox(b,data.value):undefined
-      if(!box)return {enabled:true,name:b.name,offline:true,revoked:data?.status===401,contacts:[]}
-      return {enabled:true,name:b.name,contacts:contactList(box)}
+      const result=await poll(s)
+      if(!result)return {enabled:true,contacts:[]}
+      const {device,box,revoked}=result
+      if(!box)return {enabled:true,name:device.name,offline:true,revoked,contacts:[]}
+      return {enabled:true,name:device.name,peerBinding:viewLabel(device),contacts:contactList(box)}
     }),
-    invite:(s:Context,input:unknown)=>serial(async()=>{
+    tasks:(s:Context)=>serial<PeerTasks>(async()=>{
+      const result=await poll(s)
+      if(!result)return {items:[]}
+      if(!result.box)return {items:[],offline:true}
+      return {items:runtime.tasks(result.device,result.box,s.rev)}
+    }),
+    invite:(s:Context,input:unknown,expected?:string)=>serial(async()=>{
       const cmd=peerInvite.parse(input)
-      const {device:b}=await owned(s)
+      const {device:b}=await owned(s,expected)
       if(!b?.name||b.name!==cmd.as||!await admin.allowed(b))fail(403,'仅已授权的本机管理员可以邀请队友。')
       const current=()=>authorized(s.tenant,s.actor,s.rev)
       if(!await current())fail(409,'身份已更新，请刷新后重试。')
@@ -307,24 +351,31 @@ export function peerClient(root:string,endpoint:string|undefined,
       if(!await current())fail(409,'身份已更新，已隐藏邀请。请等 15 分钟后再试。')
       return invitation
     }),
-    invoke:(s:Context,cmd?:Action)=>serial(async()=>{
-      if(!await authorized(s.tenant,s.actor,s.rev))fail(409,'身份已更新，请刷新后重试。')
-      try{return await operate(s,cmd)}catch(e){if(e instanceof Offline)fail(422,unavailable);throw e}
+    invoke:(s:Context,cmd?:Action,expected?:string)=>serial(async()=>{
+      const current=()=>authorized(s.tenant,s.actor,s.rev)
+      if(!await current())fail(409,'身份已更新，请刷新后重试。')
+      try{
+        const result=await operate(s,cmd,expected)
+        if(!await current())fail(409,'身份已更新，请刷新后重试。')
+        return result
+      }catch(e){if(e instanceof Offline)fail(422,unavailable);throw e}
     }),
-    tick:()=>waiting?Promise.resolve():serial(async()=>{
-      await automatic()
-      if(!investigate)return
+    // A slow sidebar/task poll can cover every timer slot. Queue one turn
+    // behind the current reader, coalescing overlapping timer and UI wakes.
+    tick:()=>background??=serial(async()=>{
       const b=await read()
       if(!b?.name)return
+      // A fixed reply can itself be waiting for the network. Local retention
+      // and interrupted-run checks must not depend on that request succeeding.
+      const changed=runtime.expire(b)
+      if(expireSubmissions(b)||changed)await save(b)
+      await automatic(b)
+      if(!investigate)return
       try{await runtime.pump(b)}
       catch(e){
         if((e as {statusCode?:number}).statusCode!==422)throw e
-        runtime.stop()
-        delete b.delegate
-        delete b.work
-        await save(b)
       }
-    }),
+    },true).finally(()=>{background=undefined}),
     close:async()=>{stop.abort();await tail;await runtime.wait()},
   }
 }

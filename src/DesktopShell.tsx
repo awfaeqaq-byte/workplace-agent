@@ -24,10 +24,10 @@ type Props={
   requestId:string;owner:string;state?:DesktopState;app?:DesktopApp;select:(app?:DesktopApp)=>void
   close:()=>void;refresh:()=>void;preview:(name:string)=>void;busy:boolean
   minimize:()=>void
-  issue:ReactNode;children:ReactNode
+  issue:ReactNode;children:ReactNode;progress?:ReactNode
 }
 
-export function DesktopShell({requestId,owner,state,app,select,close,refresh,preview,busy,issue,children,minimize}:Props){
+export function DesktopShell({requestId,owner,state,app,select,close,refresh,preview,busy,issue,children,minimize,progress}:Props){
   const [expanded,setExpanded]=useState(false)
   const [minimized,setMinimized]=useState(false)
   const running=state?.job?.reason==='running'
@@ -44,6 +44,7 @@ export function DesktopShell({requestId,owner,state,app,select,close,refresh,pre
       <button title="刷新" aria-label="刷新云电脑状态" disabled={busy} onClick={refresh}><RefreshCw size={15}/></button>
       <button title="收起云电脑，任务会继续" aria-label="收起云电脑" onClick={close}><PanelRightClose size={17}/></button>
     </div>
+    {progress}
     <div className="ld-display" onKeyDown={e=>{
       if(e.key==='Escape'&&!e.nativeEvent.isComposing&&e.target===e.currentTarget)close()
     }}>

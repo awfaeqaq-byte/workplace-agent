@@ -6,7 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {serviceOwner} from './service-identity.mjs'
-import {serviceHealth,serviceShutdown,temporaryServiceError} from './service-http.mjs'
+import {serviceReadiness,schedulerLabel,serviceHealth,serviceShutdown,temporaryServiceError} from './service-http.mjs'
 
 export const root=fileURLToPath(new URL('../',import.meta.url))
 const profile=resolve(root,process.env.NEXUS_DATA_DIR || '.local/dev')
@@ -66,7 +66,7 @@ async function current(){
   try{
     const data=await serviceHealth(run.port,{timeout:1500})
     if(data.instance===run.instance)
-      return {...run,workers:data.workers,href:url(run.port)}
+      return {...run,workers:data.workers,runtime:data.runtime,href:url(run.port)}
   }catch(error){if(!temporaryServiceError(error))throw error}
 }
 async function available(){
@@ -144,16 +144,16 @@ async function main(){
   if(computer&&process.platform==='win32')await checkComputer()
   if(process.argv.includes('--status')){
     const run=await current()
-    console.log(run?`${entryUrl(run)}  PostgreSQL  Worker × ${run.workers}`:'当前未运行')
-    if(!run)process.exitCode=1
+    console.log(run?`${entryUrl(run)}  PostgreSQL  Worker × ${run.workers}  ${schedulerLabel(run.runtime)}`:'当前未运行')
+    if(!run||serviceReadiness(run)!=='READY')process.exitCode=1
     return
   }
   await gate()
   try{
     if(process.argv.includes('--stop'))return await stop()
     console.log('正在启动 Nexus，首次初始化本地数据库可能需要一些时间…')
-    const href=entryUrl(await start())
-    console.log('Nexus 就绪  '+href+'  ·  两个后台进程在线')
+    const run=await start(),href=entryUrl(run)
+    console.log('Nexus 已启动  '+href+'  ·  两个后台进程在线  ·  '+schedulerLabel(run.runtime))
     if(!process.argv.includes('--no-open')&&['win32','darwin'].includes(process.platform)){
       const openBrowser=spawn(process.platform==='darwin'?'open':'explorer.exe',[href],{windowsHide:true,stdio:'ignore',detached:true})
       openBrowser.on('error',()=>console.log('请在浏览器中打开 '+href))

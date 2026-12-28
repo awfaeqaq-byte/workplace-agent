@@ -1,3 +1,4 @@
+import {emptyNotices} from './fixtures/empty-notices.mjs'
 // Exercise the production shell and all three destinations entirely in memory.
 // No service, model, workspace, external page or persistent browser profile.
 import assert from 'node:assert/strict'
@@ -35,6 +36,7 @@ async function handle(route){
   if(path==='/app.js')return route.fulfill({contentType:'text/javascript',body:js})
   if(path==='/app.css')return route.fulfill({contentType:'text/css',body:css})
   if(path==='/nexus.svg')return route.fulfill({contentType:'image/svg+xml',body:readFileSync('public/nexus.svg')})
+  if(path==='/v1/chat/notices')return json(emptyNotices(r))
   if(!body){
     if(path==='/v1/session')return json(session)
     if(path==='/v1/live/badges')return json([])

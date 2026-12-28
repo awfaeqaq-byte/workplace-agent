@@ -76,7 +76,8 @@ function observer(){
 
 const result=(state:FeedResult['state'],changed=false):FeedResult=>({state,changed})
 
-export async function controlFeed(page:Page,action:'inspect'|'next'|'previous'):Promise<FeedResult>{
+export async function controlFeed(page:Page,action:'inspect'|'next'|'previous',signal?:AbortSignal):Promise<FeedResult>{
+  signal?.throwIfAborted()
   if(!['inspect','next','previous'].includes(action))return result('unavailable')
   const session=await page.context().newCDPSession(page)
   try{
@@ -95,7 +96,7 @@ export async function controlFeed(page:Page,action:'inspect'|'next'|'previous'):
     // advance, by contrast, must already have an identifiable starting item.
     const startup=Date.now()+4000
     while((first.state==='loading'||first.state==='unavailable')&&action==='inspect'&&Date.now()<startup){
-      await wait(160)
+      await wait(160,undefined,{signal})
       first=await sample()
     }
     if(first.state!=='video')return result(first.state)
@@ -104,16 +105,18 @@ export async function controlFeed(page:Page,action:'inspect'|'next'|'previous'):
       if(!first.ready)return result('loading')
       // Never activate a hidden tab. The user may be typing the command in
       // Nexus, so foreground this already-visible player before checking again.
+      signal?.throwIfAborted()
       if(!first.focused)await page.bringToFront()
       const target=await sample()
       if(target.state!=='video')return result(target.state)
       if(!target.focused||!target.ready||target.id!==first.id)return result('unavailable')
+      signal?.throwIfAborted()
       await session.send('Input.dispatchMouseEvent',{type:'mouseWheel',x:target.x,y:target.y,deltaX:0,deltaY:action==='next'?120:-120})
     }
     const deadline=Date.now()+(moving?3000:1100)
     let last:Observation=first
     do{
-      await wait(160)
+      await wait(160,undefined,{signal})
       const current=await sample()
       if(current.state!=='video'){
         if(current.state!=='loading')return result(current.state)

@@ -6,7 +6,7 @@ import {open,lstat,mkdir,access,realpath} from 'node:fs/promises'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {serviceOwner} from './service-identity.mjs'
-import {serviceHealth,serviceHome,serviceShutdown,temporaryServiceError} from './service-http.mjs'
+import {serviceReadiness,serviceHealth,serviceHome,serviceShutdown,temporaryServiceError} from './service-http.mjs'
 import {classify,config,createLog,definition,errorFor,labels,root} from './service-config.mjs'
 
 function print(key,info=''){
@@ -53,16 +53,17 @@ async function probe(cfg){
     throw error
   })
   if(result.instance!==data.instance)throw errorFor('MISMATCH')
-  return {data,workers:result.workers}
+  return {data,workers:result.workers,runtime:result.runtime}
 }
 async function check(cfg){
-  const {workers}=await probe(cfg)
-  if(workers!==2)throw errorFor('WORKERS')
+  const status=await probe(cfg)
+  const code=serviceReadiness(status)
+  if(code!=='READY')throw errorFor(code)
   await serviceHome(cfg.port).catch(error=>{
     if(temporaryServiceError(error)||error.code==='ERR_NEXUS_RESPONSE')throw errorFor('BUILD')
     throw error
   })
-  print('READY',url(cfg.port)+' · PostgreSQL · 2/2')
+  print('READY',url(cfg.port)+' · PostgreSQL · 2/2'+(status.runtime?' · 后台调度正常':''))
 }
 async function stop(cfg){
   const {data}=await probe(cfg)
@@ -127,8 +128,8 @@ async function run(cfg){
       if(done||status.data.pid!==child.pid)return
       started=true
       if(closing){forward();return}
-      const key=status.workers===2?'READY':'WORKERS'
-      if(key==='WORKERS'&&process.uptime()<12)setTimeout(()=>void inspect(),250).unref()
+      const key=serviceReadiness(status)
+      if(key!=='READY'&&process.uptime()<12)setTimeout(()=>void inspect(),250).unref()
       if(last!==key){event(key);last=key}
     }catch(e){
       const key=classify(e)

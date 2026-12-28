@@ -28,7 +28,7 @@ type Props = {
   taskPanel?:(task:WorkspaceTask)=>ReactNode
 }
 type Request = (route:string,body?:object,signal?:AbortSignal)=>Promise<Response>
-type Input = (input:HumanInput)=>Promise<boolean>
+type Input = (input:HumanInput,frame?:string)=>Promise<boolean>
 type Control = 'take'|'release'|'stop'|'close'
 const panels = [
   ['web','浏览器',Globe2],['form','表单',FileText],['files','文件',FolderOpen],['terminal','终端',Terminal],['steps','过程',ListChecks],
@@ -65,11 +65,13 @@ export function Workspace(props:Props){
 function useWebDraft(s?:ComputerState){
   const [address,setAddress]=useState<string>()
   const [typing,setTyping]=useState('')
+  const typedOn=useRef<string|undefined>(undefined)
   useLayoutEffect(()=>{
     setAddress(undefined)
     setTyping('')
+    typedOn.current=undefined
   },[s?.id,s?.epoch,s?.state,s?.owner,s?.mine,s?.activeTab,s?.tabs?.length,s?.url,s?.fileOnly])
-  return {address,setAddress,typing,setTyping}
+  return {address,setAddress,typing,setTyping,typedOn}
 }
 function Session({sessionRev,client,openLocal,onClose,onStop,onChange,onUnavailable,onOffline,ref,taskPanel}:Props){
   const [s,setState]=useState<ComputerState>()
@@ -100,6 +102,7 @@ function Session({sessionRev,client,openLocal,onClose,onStop,onChange,onUnavaila
   const locked=useRef(false)
   const sending=useRef(false)
   const queue=useRef(Promise.resolve())
+  const inputConflict=useRef<string|undefined>(undefined)
   const clientRequest:Request=useCallback(async(path,body,signal)=>{
     const response=await workspaceFetch('/v1/workspace/'+path,{
       method:body===undefined?'GET':'POST',body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',
@@ -194,7 +197,7 @@ function Session({sessionRev,client,openLocal,onClose,onStop,onChange,onUnavaila
     window.addEventListener('keydown',esc)
     return ()=>window.removeEventListener('keydown',esc)
   },[full])
-  const input:Input=useCallback(input=>{
+  const input:Input=useCallback((input,frame)=>{
     const scope=state.current
     if(!scope||!owns(scope)||locked.current)return Promise.resolve(false)
     if(input.type==='navigate'&&privateWebInput(input.url)||input.type==='text'&&privateWebInput(input.text)){
@@ -206,10 +209,25 @@ function Session({sessionRev,client,openLocal,onClose,onStop,onChange,onUnavaila
       if(!active||!equalScope(active,scope)||!owns(active)||locked.current||lifetime.current.signal.aborted)return false
       if(active.activeTab!==scope.activeTab||active.url!==scope.url||active.tabs.length!==scope.tabs.length)return false
       sending.current=true
-      try{return await update('input',{id:scope.id,epoch:scope.epoch,input})}
+      try{
+        const ok=await update('input',{id:scope.id,epoch:scope.epoch,input,frame})
+        // A hover is not a deliberate retry. Clear only the warning from
+        // the previous rejected input once the user acts successfully.
+        const previous=inputConflict.current
+        if(ok&&previous&&input.type!=='move'){
+          inputConflict.current=undefined
+          setError(old=>old===previous?'':old)
+        }
+        return ok
+      }
       catch(e){
         if(!lifetime.current.signal.aborted){
-          setError(message(e))
+          const conflict=e instanceof Error&&'status' in e&&e.status===409
+          if(!conflict||input.type!=='move'){
+            const reason=message(e)
+            inputConflict.current=conflict?reason:undefined
+            setError(reason)
+          }
           sending.current=false
           await refresh()
         }
@@ -332,14 +350,15 @@ function Session({sessionRev,client,openLocal,onClose,onStop,onChange,onUnavaila
 }
 
 const keys=new Set(['Enter','Tab','Escape','Backspace','Delete','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End'])
-type PointerStart={x:number;y:number;id:number;touch:boolean}
+type PointerStart={x:number;y:number;id:number;touch:boolean;frame?:string}
 function Viewer({s,draft,enabled,input,request,visible,frames}:{
   draft:ReturnType<typeof useWebDraft>
   s:WorkspaceState;enabled:boolean;input:Input;request:Request;visible:boolean;frames:AbortSignal
 }){
   const frame=useRef<HTMLCanvasElement>(null)
+  const viewed=useRef<string|undefined>(undefined)
   const down=useRef<PointerStart|undefined>(undefined)
-  const {address,setAddress,typing,setTyping}=draft
+  const {address,setAddress,typing,setTyping,typedOn}=draft
   const [frameStatus,setFrameStatus]=useState<'loading'|'ready'|'error'>('loading')
   const [sending,setSending]=useState(false)
   const [zoom,setZoom]=useState(false)
@@ -368,6 +387,9 @@ function Viewer({s,draft,enabled,input,request,visible,frames}:{
           if(el.height!==bitmap.height)el.height=bitmap.height
           const ctx=el.getContext('2d',{alpha:false})!
           ctx.drawImage(bitmap,0,0)
+          // Keep the receipt of the pixels actually drawn. A later poll,
+          // pointer-up or queued request must not relabel an old gesture.
+          viewed.current=response.headers.get('x-nexus-frame')??undefined
           // The box belongs to this exact frame and lease. It is supplied by
           // the browser from the inspected DOM element before a click or fill.
           const bounds=response.headers.get('x-nexus-target')?.split(',').map(Number)
@@ -417,9 +439,10 @@ function Viewer({s,draft,enabled,input,request,visible,frames}:{
       e.preventDefault()
       delta+=wheelPixels(e,geometry.current.height)
       if(timer!==undefined)return
+      const code=viewed.current
       timer=window.setTimeout(()=>{
         const deltaY=Math.round(Math.max(-1000,Math.min(1000,delta)))
-        if(deltaY)void input({type:'wheel',...p,deltaY})
+        if(deltaY)void input({type:'wheel',...p,deltaY},code)
         delta=0
         timer=undefined
       },75)
@@ -432,7 +455,7 @@ function Viewer({s,draft,enabled,input,request,visible,frames}:{
     const p=point(e.currentTarget,e,s)
     if(!p)return
     clearTimeout(hover.current)
-    down.current={...p,id:e.pointerId,touch:e.pointerType==='touch'}
+    down.current={...p,id:e.pointerId,touch:e.pointerType==='touch',frame:viewed.current}
     e.currentTarget.setPointerCapture(e.pointerId)
     e.currentTarget.focus({preventScroll:true})
   }
@@ -440,7 +463,8 @@ function Viewer({s,draft,enabled,input,request,visible,frames}:{
     if(!allow||down.current||e.pointerType!=='mouse')return
     const p=point(e.currentTarget,e,s)
     clearTimeout(hover.current)
-    if(p)hover.current=window.setTimeout(()=>void input({type:'move',...p}),140)
+    const code=viewed.current
+    if(p)hover.current=window.setTimeout(()=>void input({type:'move',...p},code),140)
   }
   function pointerUp(e:PointerEvent<HTMLCanvasElement>){
     const origin=down.current
@@ -449,9 +473,9 @@ function Viewer({s,draft,enabled,input,request,visible,frames}:{
     if(!allow||!origin||origin.id!==e.pointerId||!p)return
     const {x,y,touch}=origin
     const threshold=(touch?8:4)*s.width/e.currentTarget.getBoundingClientRect().width
-    if(Math.hypot(p.x-x,p.y-y)<threshold)void input({type:'click',x,y})
-    else if(touch&&Math.abs(y-p.y)>Math.abs(x-p.x))void input({type:'wheel',x,y,deltaY:Math.max(-1000,Math.min(1000,y-p.y))})
-    else void input({type:'drag',x,y,toX:p.x,toY:p.y})
+    if(Math.hypot(p.x-x,p.y-y)<threshold)void input({type:'click',x,y},origin.frame)
+    else if(touch&&Math.abs(y-p.y)>Math.abs(x-p.x))void input({type:'wheel',x,y,deltaY:Math.max(-1000,Math.min(1000,y-p.y))},origin.frame)
+    else void input({type:'drag',x,y,toX:p.x,toY:p.y},origin.frame)
   }
   function keyDown(e:KeyboardEvent<HTMLCanvasElement>){
     if(!allow||e.nativeEvent.isComposing||e.metaKey||e.altKey)return
@@ -463,24 +487,26 @@ function Viewer({s,draft,enabled,input,request,visible,frames}:{
     else return
     e.preventDefault()
     if(e.key==='Escape')e.stopPropagation()
-    void input(action)
+    void input(action,viewed.current)
   }
   async function type(){
     if(!typing||!enabled||sending)return
     setSending(true)
-    if(await input({type:'text',text:typing}))setTyping(old=>old===typing?'':old)
+    const code=typedOn.current??viewed.current
+    if(await input({type:'text',text:typing},code))setTyping(old=>old===typing?'':old)
+    if(typedOn.current===code)typedOn.current=undefined
     setSending(false)
   }
   function key(key:string){
-    void input({type:'key',key})
+    void input({type:'key',key},viewed.current)
   }
   return <div className="ws-viewer">
     {s.tabs.length>1&&<div className="ws-tabs">
       {s.tabs.map((t,i)=><div className={i===s.activeTab?'active':''} key={i}>
         <button className="ws-site" disabled={!enabled} title={t.url} aria-pressed={s.activeTab===i}
-          onClick={()=>void input({type:'tab',index:i})}>{t.title||t.url||'新标签'}</button>
+          onClick={()=>void input({type:'tab',index:i},allow?viewed.current:undefined)}>{t.title||t.url||'新标签'}</button>
         {mine&&<button className="icon" disabled={!enabled} aria-label={'关闭标签 '+(i+1)} title="关闭标签"
-          onClick={()=>void input({type:'closeTab',index:i})}><X size={13}/></button>}
+          onClick={()=>void input({type:'closeTab',index:i},allow?viewed.current:undefined)}><X size={13}/></button>}
       </div>)}
     </div>}
     <form className="ws-address" onSubmit={e=>{
@@ -515,7 +541,10 @@ function Viewer({s,draft,enabled,input,request,visible,frames}:{
     {mine?<div className="ws-entry">
       <form onSubmit={e=>{e.preventDefault();void type()}}>
         <label><Keyboard size={16}/><input aria-label="网页输入文字" value={typing} placeholder="先点网页输入框，再在这里打字"
-          autoComplete="off" maxLength={1600} onChange={e=>setTyping(e.target.value)}/></label>
+          autoComplete="off" maxLength={1600} onChange={e=>{
+            if(!typing||!e.target.value)typedOn.current=viewed.current
+            setTyping(e.target.value)
+          }}/></label>
         <button className="btn primary" type="submit" disabled={!allow||!typing||sending}>输入</button>
         <button className="btn" type="button" title="向网页发送回车" disabled={!allow} onClick={()=>key('Enter')}><CornerDownLeft size={15}/>回车</button>
       </form>

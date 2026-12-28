@@ -1,0 +1,48 @@
+.nx-actions .nt-bell{position:relative;padding:5px;min-width:32px}
+.nt-bell span{position:absolute;top:0;right:-2px;padding:0 4px;min-width:15px;border-radius:9px;color:white;background:#ae491b;font-size:10px;line-height:15px}
+.nt-slot:empty{display:none}
+.nt-center{color:var(--ink);font-size:14px;line-height:1.55}
+.nt-center p{font-size:13px;color:var(--muted,#51635f);margin:10px 0}
+.nt-center p[role=alert]{color:#963918}
+.nt-center a,.nt-center button,.nt-message footer :is(button,a){display:inline-flex;align-items:center;gap:4px;font-weight:600;color:#08604f}
+.nt-center button,.nt-message button,.nt-message a{padding:5px 7px;border-radius:7px;font-size:13px}
+.nt-center button:hover,.nt-message footer :is(button,a):hover{background:#e5f2ec}
+.nt-center button:disabled,.nt-message button:disabled,.nt-message a[aria-disabled=true]{opacity:.55;cursor:default}
+.nt-summary,.nt-settings summary,.nt-channel>div,.nt-channel form>div,.nt-line,.nt-message footer{display:flex;align-items:center;gap:8px}
+.nt-summary,.nt-settings summary{justify-content:space-between}
+.nt-pages{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:2px;background:var(--surface,#fff);border-block:1px solid var(--rule);padding-block:4px}
+.nt-pages span{font-size:13px;text-align:center;line-height:1.4;color:var(--muted,#51635f);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.nt-pages button{justify-content:center;min-height:36px;min-width:32px}
+.nt-pages button:disabled{cursor:default;color:var(--muted,#51635f)}
+.nt-center:has(.nt-pages) .nt-message{scroll-margin-top:52px}
+.nt-settings{margin:12px 0;border:1px solid #d6e4df;padding:12px 14px;border-radius:15px}
+.nt-settings summary{font-weight:650;cursor:pointer}
+.nt-settings summary:after{content:'＋';color:#08604f}
+.nt-settings[open] summary:after{content:'−'}
+.nt-settings summary span{margin-left:auto;font-size:12px;color:#547069;font-weight:500}
+.nt-channel{border-top:1px solid #dde9e5;padding-top:12px;margin-top:12px}
+.nt-channel>div>span{display:flex;flex-direction:column;flex:1;min-width:0}
+.nt-channel small,.nt-message small{color:#5a706b;font-size:12px}
+.nt-channel form>div{justify-content:flex-end;margin-top:10px}
+.nt-channel input{display:block;width:100%;min-width:0;padding:10px 12px;border:1px solid #a6c5bb;border-radius:9px;margin:6px 0}
+.nt-channel button.nt-yes{background:#075f4e;color:white;padding:8px 12px}
+.nt-message{background:#f4f9f6;border:1px solid #d8e9e1;border-radius:14px;padding:12px 15px 8px;margin-top:10px;min-width:0}
+.nt-message.nt-inline{margin:0 0 12px;text-align:left}
+.nt-message.nt-read{background:transparent}
+.nt-line{font-size:12px;color:#516b65;gap:7px}
+.nt-line b{font-size:13px;color:#20483e}
+.nt-line time{margin-left:auto}
+.nt-message p{margin:6px 0 4px;color:#234039;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.nt-message p strong{font-weight:550}
+.nt-inline p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.nt-message footer{gap:2px;flex-wrap:wrap;margin-inline:-6px}
+.nt-message footer>:last-child{margin-left:auto}
+.nt-none{display:flex;align-items:center;justify-content:center;gap:10px;color:#59736c;padding:30px 0}
+@container (max-width:510px){
+  .nx-actions .nt-bell{min-width:26px;padding:3px}
+  .nx-chat .nx-actions{gap:3px}
+  .nt-line time{display:none}
+  .nt-message.nt-inline{padding:9px 11px 5px}
+  .nt-message footer :is(button,a){font-size:12px;padding-inline:5px}
+}
+@media(max-height:590px){.nx-chat:not(.nx-empty) .nt-slot{display:none}}

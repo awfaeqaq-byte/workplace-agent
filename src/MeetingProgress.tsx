@@ -3,6 +3,7 @@ import {ArrowUpRight,ClipboardCheck,RefreshCw,UsersRound} from 'lucide-react'
 import {people} from '../shared/flows.ts'
 import type {MeetingProgressItem as Item,MeetingProgressView as View,MeetingTicket} from '../shared/meeting-progress.ts'
 import {meetingRequest} from './meeting-audio.ts'
+import {RecoveryNotice} from './RecoveryNotice.tsx'
 import {reviewLink} from './review-link.ts'
 import {Overlay} from './ui.tsx'
 import {workspaceOwner} from './workspace-intent.ts'
@@ -92,6 +93,7 @@ function Receipt({row,team}:{row:Item;team:boolean}){
       {row.closedAt?<span>办结 {stamp(row.closedAt)}</span>:row.reviewAt&&
         <span>{active?'约定核查':'暂停前约定'} {stamp(row.reviewAt)}</span>}
     </div>
+    {row.recovery&&<RecoveryNotice job={row.recovery}/>}
     <div className="mprog-actions">
       <a className="text-button" href={'#/live?job='+id}>{active&&row.state!=='checking'&&row.state!=='failed'?'查看职责与登记凭证':'查看原职责'}<ArrowUpRight size={14}/></a>
       {row.checkedAt&&<a className="text-button" href={reviewLink({area:'live',id:row.id,at:row.checkedAt})}>查看到点复查记录<ArrowUpRight size={14}/></a>}

@@ -23,7 +23,10 @@ export async function initBridge(pool:Pool){
         note text NOT NULL DEFAULT '',expires timestamptz NOT NULL DEFAULT clock_timestamp()+interval '10 minutes',
         updated timestamptz NOT NULL DEFAULT clock_timestamp(),next_at timestamptz);
       CREATE INDEX IF NOT EXISTS bridge_recovery ON bridge_out(next_at) WHERE next_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS bridge_actions_recent ON bridge_out(tenant,scope,updated DESC,id);
       ALTER TABLE bridge_out ADD COLUMN IF NOT EXISTS report jsonb;
+      ALTER TABLE bridge_out ADD COLUMN IF NOT EXISTS claimed_by uuid,
+        ADD COLUMN IF NOT EXISTS check_device uuid,ADD COLUMN IF NOT EXISTS check_rev int;
       CREATE UNIQUE INDEX IF NOT EXISTS bridge_once ON bridge_out(tenant,scope,endpoint,digest)
         WHERE status NOT IN ('cancelled','rejected');
       CREATE TABLE IF NOT EXISTS bridge_audit(
@@ -49,6 +52,7 @@ export async function initBridge(pool:Pool){
           DELETE FROM bridge_keys WHERE job=OLD.id;
           DELETE FROM bridge_events WHERE job=OLD.id;
           UPDATE bridge_out SET message='',report=NULL,note='原职责已撤权或删除，停止后续请求。',next_at=NULL,
+            claimed_by=NULL,check_device=NULL,check_rev=NULL,
             status=CASE WHEN status='preview' THEN 'cancelled' WHEN status='sending' THEN 'unknown' ELSE status END,
             rev=rev+1,updated=clock_timestamp() WHERE job=OLD.id;
           RETURN OLD;

@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {PlugZap,RefreshCw} from 'lucide-react'
 import {people,type Actor} from '../shared/flows.ts'
 import type {BridgeState} from '../shared/bridge.ts'
+import {onTaskChange} from './runtime-changes.ts'
 import {workspaceFetch} from './workspace-intent.ts'
 import {BridgeEvents,type AccessCommand} from './BridgeEvents.tsx'
 import {Approval,approvable,Audit,Receipts,type ReceiptCommand} from './BridgeReceipts.tsx'
@@ -101,10 +102,11 @@ function Session({actor,sessionRev}:Props){
       if(!actionId)edit(initial())
     }
     void load()
+    const unsubscribe=onTaskChange('work',refresh,()=>reading.current||locked.current)
     const interval=setInterval(refresh,5000)
     window.addEventListener('hashchange',changing)
     document.addEventListener('visibilitychange',refresh)
-    return ()=>{serial.current++;clearInterval(interval);window.removeEventListener('hashchange',changing);document.removeEventListener('visibilitychange',refresh)}
+    return ()=>{unsubscribe();serial.current++;clearInterval(interval);window.removeEventListener('hashchange',changing);document.removeEventListener('visibilitychange',refresh)}
   },[])
   useEffect(()=>{
     if(!state)return

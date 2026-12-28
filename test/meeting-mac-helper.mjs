@@ -19,6 +19,7 @@ if (mode === 'idle') {
     const offset=wav.indexOf('data')+8
     speech=wav.subarray(offset,offset+wav.readUInt32LE(offset-4))
   }else for (let i = 0; i < speech.length; i+=2) speech.writeInt16LE(Math.round(5000*Math.sin(i/14)), i)
+  if(mode==='slow-tail')await wait(210)
   process.stderr.write('approved\n')
   await new Promise(resolve=>process.stdin.on('data',chunk=>{if(String(chunk).includes('begin'))resolve()}))
   process.stderr.write('listening\n')
@@ -33,7 +34,7 @@ if (mode === 'idle') {
   await wait(15)
   process.stdout.write(speech.subarray(0,123))
   process.stdout.write(speech.subarray(123))
-  if (mode !== 'tail') process.stdout.write(Buffer.alloc(32000))
+  if (mode !== 'tail' && mode !== 'slow-tail') process.stdout.write(Buffer.alloc(32000))
   process.stdin.on('data', chunk => {
     if (String(chunk).includes('finish')) process.exit(0)
   })

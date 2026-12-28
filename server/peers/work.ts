@@ -1,33 +1,36 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {z} from 'zod'
-import {peerModes,peerSources,peerStatuses,type PeerCommand,type PeerWork,type PeerDelegate} from '../../shared/peer-work.ts'
+import {peerModes,peerSources,peerStatuses,type PeerCommand,type PeerWork,type PeerDelegate,type PeerTask} from '../../shared/peer-work.ts'
 import {fail,type Context} from '../store.ts'
 import {sensitive} from '../chat/content.ts'
 import {validReceipt,type Investigation} from './investigate.ts'
+import {afterSync,firstArrival,grantDuration,grantWindow} from './arrivals.ts'
+import {submitted} from './submissions.ts'
 
 export const label=z.string().regex(/^[a-z][a-z0-9_-]{1,31}$/)
 export const asMember={as:label.optional()}
 export const workActions=[
-  z.strictObject({op:z.literal('investigate'),...asMember,id:z.uuid(),source:z.enum(peerSources)}),
+  z.strictObject({op:z.literal('investigate'),...asMember,...submitted,id:z.uuid(),source:z.enum(peerSources)}),
   z.strictObject({op:z.literal('discard'),...asMember,id:z.uuid()}),
-  z.strictObject({op:z.literal('delegate'),...asMember,from:label,source:z.enum(peerSources),mode:z.enum(peerModes)})
+  z.strictObject({op:z.literal('delegate'),...asMember,...submitted,from:label,source:z.enum(peerSources),mode:z.enum(peerModes)})
     .refine(c=>c.mode!=='receipt'||c.source!=='question'),
   z.strictObject({op:z.literal('undelegate'),id:z.uuid(),...asMember}),
 ] as const
 const time=z.number().int().nonnegative()
 const limit=12
-const duration=8*60*60_000
 const age=24*60*60_000
+const withdrawalCheck=60_000
 const base={source:z.enum(peerSources),mode:z.enum(peerModes),expires:time,revision:time}
 const clean=(max:number)=>z.string().trim().min(1).max(max).refine(x=>x.isWellFormed()&&!sensitive(x))
 const result=z.strictObject({draft:clean(600),findings:clean(800),refs:z.array(clean(160)).max(8),
   followup:clean(240).optional(),receipt:clean(300).optional()})
-const workItem=z.strictObject({...base,...result.partial().shape,
+const workItem=z.strictObject({...base,...result.partial().shape,prepared:result.optional(),
   id:z.uuid(),run:z.uuid(),grant:z.uuid().optional(),until:time.optional(),status:z.enum(peerStatuses),updated:time,error:z.string().max(200).optional(),
   automatic:z.boolean(),fingerprint:z.string().length(64),review:z.string().length(64).optional()})
+  .refine(w=>(w.status==='confirming')===!!w.prepared)
 export const workFields={
   work:z.array(workItem).max(limit).optional(),
-  delegate:z.strictObject({...base,id:z.uuid(),from:label,after:time,until:time}).optional(),
+  delegate:z.strictObject({...base,id:z.uuid(),from:label,...grantWindow}).optional(),
 }
 type Item=z.infer<typeof workItem>
 type Owner={tenant:string;actor:Context['actor'];name?:string;work?:Item[];delegate?:z.infer<typeof workFields.delegate>}
@@ -46,19 +49,40 @@ const fingerprint=(t:Ticket)=>digest(JSON.stringify([t.from,t.to,t.created,t.exp
 const terminal=(w:Item)=>w.status==='ready'||w.status==='sent'||w.status==='failed'
 function valid(t:Ticket,box:Mail,b:Owner){
   return t.expires>box.now&&t.created<=box.now&&t.status!=='cancelled'&&t.to!==t.from&&
-    box.peers.includes(t.from===b.name?t.to:t.from)
+    (t.from===b.name||t.to===b.name)&&box.peers.includes(t.from===b.name?t.to:t.from)
 }
 function pending(t:Ticket,w:Item,b:Owner){
   return t.from===b.name?(!w.review||t.status==='answered'&&!!t.answer&&w.review===digest(t.answer)):
     t.status==='pending'||(w.status==='sending'||w.status==='sent')&&!!w.receipt&&t.answer===w.receipt
+}
+function matches(t:Ticket,w:Item,b:Owner,box:Mail){
+  return fingerprint(t)===w.fingerprint&&pending(t,w,b)&&
+    (!w.automatic||!!w.until&&box.now<w.until&&!!w.grant)
+}
+function expired(w:Item,rev:number,now:number){
+  return w.revision!==rev||w.expires<=now||w.expires>now+(w.automatic?grantDuration:age)
+}
+function nextStep(sent:boolean,answered:boolean,w?:Item):Pick<PeerTask,'state'|'detail'>{
+  if(!sent&&answered)return {state:'done',detail:'中继已收到答复，请回到工单查看'}
+  if(sent&&!answered)return {state:'waiting',detail:w?.status==='waiting'?
+    '已委托队友，收到答复后由本机复核':'中继已接收，等待队友答复'}
+  switch(w?.status){
+    case 'waiting':return {state:'waiting',detail:'已收到答复，等待本机开始复核'}
+    case 'queued':return {state:'running',detail:sent?'已收到答复，本机复核已排队':'本机调查已排队'}
+    case 'running':return {state:'running',detail:sent?'正在本机复核队友的答复':'正在本机调查队友的问题'}
+    case 'confirming':return {state:'waiting',detail:sent?'复核已完成，等待中继核对工单':'调查已完成，等待中继核对工单'}
+    case 'ready':return {state:'review',detail:sent?'复核已完成，请核对依据和下一步':'草稿已生成，请核对后再答复'}
+    case 'failed':return {state:'failed',detail:'本机调查未完成，请查看原因后重试'}
+    case 'sending':return {state:'waiting',detail:'等待中继确认统计回执，请勿重复发送'}
+    default:return {state:'review',detail:sent?'队友已答复，请核对原问题与依据':'队友发来问题，请核对后答复'}
+  }
 }
 function firstRequest(b:Owner,box:Mail){
   const g=b.delegate
   if(!g)return
   // A manual answer or withdrawal still consumes the first slot. Never
   // silently move an existing authorization to the next message.
-  return box.tickets.filter(t=>t.from===g.from&&t.to===b.name&&t.created>g.after&&t.created<g.until)
-    .sort((a,c)=>a.created-c.created||a.id.localeCompare(c.id))[0]
+  return firstArrival(g,b.name,box.tickets,box.now)
 }
 function publicWork(w:Item):PeerWork{
   const {id,source,status,updated,mode,automatic,draft,findings,refs,followup,receipt,error}=w
@@ -84,24 +108,43 @@ function publishable(w:Item){
   return w.mode==='receipt'&&w.automatic&&!!w.receipt&&validReceipt(w.receipt,w.source)
 }
 
+// A prepared result is private to the device. Only a fresh mailbox match can
+// move it to the visible fields or enable delivery of a host-computed receipt.
+function releaseResult(w:Item){
+  Object.assign(w,w.prepared)
+  delete w.prepared
+  if(w.mode==='receipt'&&!publishable(w)){
+    delete w.receipt
+    change(w,'ready','没有可核实的统计，未自动发送。请检查本机草稿。')
+  }else change(w,w.mode==='receipt'?'sending':'ready')
+}
+
 // All durable transitions run under the device lock. A model call never holds
 // that lock. Its run id is a single-use claim, checked again after cancellation,
 // a device change, a new session revision, a withdrawal or a fresh investigation.
 export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
   let active:{run:string;controller:AbortController;done:Promise<void>}|undefined
+  let lastSync:number|undefined
   const stop=(run?:string)=>{if(active&&(!run||active.run===run))active.controller.abort()}
+  async function current(b:B,revision:number){
+    if(await io.authorized(b.tenant,b.actor,revision))return true
+    stop();delete b.work;delete b.delegate
+    await io.save(b)
+    return false
+  }
   function drop(b:B,id:string){
     const old=b.work?.find(w=>w.id===id)
     if(old){stop(old.run);b.work=b.work?.filter(w=>w.id!==id)}
   }
-  function expire(b:B,rev:number){
+  function expire(b:B,rev=b.delegate?.revision??b.work?.[0]?.revision){
+    if(rev===undefined)return false
     const now=Date.now()
     let dirty=false
-    if(b.delegate&&(b.delegate.expires<=now||b.delegate.expires>now+duration||b.delegate.revision!==rev)){
+    if(b.delegate&&(b.delegate.expires<=now||b.delegate.expires>now+grantDuration||b.delegate.revision!==rev)){
       delete b.delegate;dirty=true
     }
     for(const w of b.work??[]){
-      if(w.revision!==rev||w.expires<=now||w.expires>now+age){
+      if(expired(w,rev,now)){
         drop(b,w.id);dirty=true
       }else if(w.status==='running'&&w.run!==active?.run){
         change(w,'failed','上次调查被中断，请重新发起。');dirty=true
@@ -110,6 +153,7 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
     return dirty
   }
   function reconcile(b:B,box:Mail){
+    lastSync=Date.now()
     let dirty=false
     const next=firstRequest(b,box)
     if(b.delegate&&(!box.peers.includes(b.delegate.from)||box.now>=b.delegate.until||
@@ -118,9 +162,10 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
     }
     for(const w of b.work??[]){
       const t=box.tickets.find(t=>t.id===w.id)
-      if(!t||!valid(t,box,b)||fingerprint(t)!==w.fingerprint||!pending(t,w,b)||
-          w.automatic&&(!w.until||box.now>=w.until||!w.grant)){
+      if(expired(w,w.revision,lastSync)||!t||!valid(t,box,b)||!matches(t,w,b,box)){
         drop(b,w.id);dirty=true
+      }else if(w.status==='confirming'){
+        releaseResult(w);dirty=true
       }else if(w.status==='waiting'&&t.status==='answered'&&t.answer){
         w.review=digest(t.answer);change(w,'queued');dirty=true
       }else if(w.status==='sending'&&t.status==='answered'){
@@ -128,6 +173,23 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
       }
     }
     return dirty
+  }
+  // A read must never queue work, claim a delegation or persist a change.
+  // The relay has no reply timestamp. Only use a known local update or the
+  // original request time; never replace either with the polling time.
+  function tasks(b:B,box:Mail,rev:number):PeerTask[]{
+    const items:PeerTask[]=[]
+    const now=Date.now()
+    for(const t of box.tickets){
+      if(!valid(t,box,b)||!t.question.trim()||(t.status==='answered')!==!!t.answer?.trim())continue
+      const sent=t.from===b.name
+      const work=b.work?.find(w=>w.id===t.id&&!expired(w,rev,now)&&matches(t,w,b,box))
+      const step=work?.status==='running'&&work.run!==active?.run?
+        {state:'failed' as const,detail:'上次调查已中断，请重新发起'}:nextStep(sent,t.status==='answered',work)
+      items.push({id:'peer:'+t.id,source:'peer',title:(sent?'向队友提问':'队友来信')+' · '+t.id.slice(0,6),
+        href:'#/handoff?peers=1&ticket='+t.id,updatedAt:work?.updated??t.created,expiresAt:t.expires,...step})
+    }
+    return items
   }
   function snapshot(b:B,offline=false):{work?:PeerWork[];delegate?:PeerDelegate}{
     const d=b.delegate
@@ -137,6 +199,7 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
       ({id,source,status,updated,mode})):b.work?.map(publicWork)
     return {work,delegate:d&&{id:d.id,source:d.source,from:d.from,mode:d.mode,expires:d.expires}}
   }
+  // The caller commits this change together with its local retry receipt.
   async function manage(b:B,revision:number,cmd:PeerCommand){
     if(cmd.op==='discard')drop(b,cmd.id)
     else if(cmd.op==='undelegate'){
@@ -149,14 +212,15 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
     }else{
       if(!investigate)fail(409,'本机尚未启用 Codex 调查。')
       const box=await io.sync(b)
+      if(!await current(b,revision))fail(409,'身份已更新，请刷新后重试。')
       reconcile(b,box)
       if(cmd.op==='delegate'){
         if(b.delegate)fail(409,'请先撤销上一次调查授权。')
         if(!box.peers.includes(cmd.from))fail(422,'请指定一位小组成员。')
         if(cmd.mode==='receipt'&&cmd.source==='question')fail(422,'仅阅读问答时无法自动返回统计。')
         if((b.work?.length??0)>=limit)fail(409,'本机最多保留 12 项调查，请先清除旧结果。')
-        b.delegate={id:randomUUID(),from:cmd.from,source:cmd.source,mode:cmd.mode,after:box.now,until:box.now+duration,
-          expires:Date.now()+duration,revision}
+        b.delegate={id:randomUUID(),from:cmd.from,source:cmd.source,mode:cmd.mode,revision,
+          ...afterSync(box,cmd.from,cmd.attempt?.issuedAt)}
       }else{
         const t=box.tickets.find(t=>t.id===cmd.id)
         if(!t||!valid(t,box,b)||t.to===b.name&&t.status!=='pending')fail(409,'当前问题已失效或已答复。')
@@ -168,10 +232,9 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
         b.work=[...b.work??[],task(t,box,b,revision,cmd.source)]
       }
     }
-    await io.save(b)
   }
   async function dispatch(b:B,w:Item){
-    if(!publishable(w)||!w.receipt||!await io.authorized(b.tenant,b.actor,w.revision)||w.expires<=Date.now())return
+    if(!publishable(w)||!w.receipt||!await current(b,w.revision)||w.expires<=Date.now())return
     try{
       await io.reply(b,w.id,w.receipt)
       change(w,'sent')
@@ -187,39 +250,35 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
     const b=await io.read()
     const w=b?.work?.find(item=>item.run===run&&item.status==='running')
     if(!b||!w)return
-    if(w.expires<=Date.now()||!await io.authorized(b.tenant,b.actor,w.revision)){
+    if(!await current(b,w.revision))return
+    if(expired(w,w.revision,Date.now())){
       drop(b,w.id);await io.save(b);return
-    }
-    try{
-      const box=await io.sync(b)
-      if(reconcile(b,box))await io.save(b)
-      if(!b.work?.includes(w)||w.expires<=Date.now())return
-    }catch{
-      change(w,'failed','无法确认工单仍有效，未保存调查结果。请重新调查。')
-      await io.save(b);return
     }
     const parsed=result.safeParse(output)
     if(!parsed.success){
       change(w,'failed','Codex 未完成调查。请检查登录、占用或资料范围后重试。')
-    }else{
-      Object.assign(w,parsed.data)
-      if(w.mode==='receipt'&&!publishable(w)){
-        delete w.receipt
-        change(w,'ready','没有可核实的统计，未自动发送。请检查本机草稿。')
-      }else change(w,w.mode==='receipt'?'sending':'ready')
+      await io.save(b);return
     }
+    // Persist before touching the network. A disconnect or restart now
+    // resumes verification of this run, never the model call itself.
+    w.prepared=parsed.data
+    change(w,'confirming')
     await io.save(b)
-    if(w.status==='sending')await dispatch(b,w)
+    const box=await io.sync(b)
+    if(!await current(b,w.revision))return
+    if(reconcile(b,box))await io.save(b)
+    if(b.work?.includes(w)&&w.status==='sending')await dispatch(b,w)
   }
   async function pump(b:B){
     if(!b.name||!investigate||!b.delegate&&!b.work?.length)return
     const rev=b.delegate?.revision??b.work![0].revision
-    if(!await io.authorized(b.tenant,b.actor,rev)){
-      stop();delete b.work;delete b.delegate;await io.save(b);return
-    }
-    if(expire(b,rev))await io.save(b)
-    if(!b.delegate&&!b.work?.some(w=>!terminal(w)))return
+    if(!await current(b,rev))return
+    // A closed browser would otherwise retain withdrawn results until local
+    // expiry. Check at most once a minute while only completed work remains.
+    const elapsed=lastSync===undefined?Infinity:Date.now()-lastSync
+    if(!b.delegate&&b.work?.every(terminal)&&elapsed>=0&&elapsed<withdrawalCheck)return
     const box=await io.sync(b)
+    if(!await current(b,rev))return
     let dirty=reconcile(b,box)
     const grant=b.delegate
     if(grant){
@@ -251,9 +310,9 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
     const perform=investigate
     const done=Promise.resolve().then(()=>perform(ctx,input,signal)).catch(()=>undefined)
       .then(output=>io.exclusive(()=>finish(run,signal.aborted?undefined:output)))
-      .catch(()=>{/* An interrupted claim is shown as failed on the next tick. */})
+      .catch(()=>{/* A persisted result resumes on the next tick. Unfinished calls fail closed. */})
       .finally(()=>{if(active?.run===run)active=undefined})
     active={run,controller,done}
   }
-  return {manage,pump,snapshot,expire,reconcile,drop,stop,wait:()=>active?.done}
+  return {manage,pump,snapshot,tasks,expire,reconcile,drop,stop,wait:()=>active?.done}
 }

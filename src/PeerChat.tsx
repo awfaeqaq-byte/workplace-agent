@@ -7,7 +7,7 @@ import {containsPrivateGoal} from './workbench-intent.ts'
 import './peer-chat.css'
 
 type Ask={op:'ask';id:string;as:string;to:string;question:string}
-type Directory={name:string;origin:string;peers:string[]}
+type Directory={name:string;origin:string;peers:string[];peerBinding?:string}
 type State=Directory&{enabled:boolean;offline?:boolean;revoked?:boolean
   tickets:{id:string;from:string;to:string;question:string;status:string}[]}
 type Props={onGroup?:()=>void;intent:PeerIntent;owner:object;sessionRev:number;open:boolean
@@ -17,14 +17,17 @@ const link='#/handoff?peers=1'
 const issue='暂时无法核对结果。请到小组查看，或用原编号重试。'
 const different='本机身份或小组已变更，请返回对话重新核对。'
 
-async function mailbox(owner:object,rev:number,signal:AbortSignal,cmd?:Ask):Promise<State>{
+class Recheck extends Error{}
+async function mailbox(owner:object,rev:number,signal:AbortSignal,peerBinding?:string,cmd?:Ask):Promise<State>{
   if(workspaceOwner()!==owner)throw Error(different)
   const res=await workspaceFetch('/v1/chat/peers',{method:cmd?'POST':'GET',cache:'no-store',
-    headers:{'x-session-revision':String(rev),...(cmd?{'content-type':'application/json'}:{})},
+    headers:{'x-session-revision':String(rev),...(cmd?{'content-type':'application/json'}:{}),
+      ...(peerBinding?{'x-peer-binding':peerBinding}:{})},
     body:cmd?JSON.stringify(cmd):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])})
   if(res.status===401||res.status===403)throw Error('请使用已配对的个人工作区。')
   const result=await res.json()
   if(workspaceOwner()!==owner)throw Error(different)
+  if(res.status===409)throw new Recheck(result.message||different)
   if(!res.ok)throw Error(result.message||'小组请求未完成。')
   if(!result.enabled)throw Error('当前工作区尚未启用跨电脑小组。')
   if(!result.name||result.revoked)throw Error('请先打开「小组管家」，粘贴邀请并加入小组。')
@@ -46,7 +49,7 @@ export function PeerChat({onGroup,intent,sessionRev,owner,open,close,normal,sent
   const [to,setTo]=useState('')
   const [body,setBody]=useState(intent.body)
   const [sending,setSending]=useState(false)
-  const initial=useRef<Pick<Directory,'name'|'origin'>|undefined>(undefined)
+  const initial=useRef<Pick<Directory,'name'|'origin'|'peerBinding'>|undefined>(undefined)
   const attempt=useRef<Ask|undefined>(undefined)
   const posting=useRef<AbortController|undefined>(undefined)
   const onSent=useRef(sent)
@@ -56,15 +59,15 @@ export function PeerChat({onGroup,intent,sessionRev,owner,open,close,normal,sent
     const controller=new AbortController()
     setError('')
     setDirectory(undefined)
-    void mailbox(owner,sessionRev,controller.signal).then(data=>{
+    void mailbox(owner,sessionRev,controller.signal,initial.current?.peerBinding).then(data=>{
       if(controller.signal.aborted)return
-      const {name,origin,peers}=data
-      if(initial.current&&(initial.current.name!==name||initial.current.origin!==origin))throw Error(different)
+      const {name,origin,peers,peerBinding}=data
+      if(initial.current&&(initial.current.name!==name||initial.current.origin!==origin||initial.current.peerBinding!==peerBinding))throw Error(different)
       if(attempt.current&&receipt(data,attempt.current))return onSent.current(attempt.current.to)
       if(!peers.length)throw Error('小组中暂无其他管家。请等队友加入后再试。')
       if(!initial.current)setTo(peerRecipient(intent,peers))
-      initial.current={name,origin}
-      setDirectory({name,origin,peers})
+      initial.current={name,origin,peerBinding}
+      setDirectory({name,origin,peers,peerBinding})
     }).catch(e=>{
       if(!controller.signal.aborted)setError(e instanceof Error&&e.name==='Error'?e.message:'暂时无法读取小组成员。')
     })
@@ -85,11 +88,12 @@ export function PeerChat({onGroup,intent,sessionRev,owner,open,close,normal,sent
     posting.current=controller
     setSending(true);setError('')
     try{
-      const data=await mailbox(owner,sessionRev,controller.signal,cmd)
+      const data=await mailbox(owner,sessionRev,controller.signal,directory.peerBinding,cmd)
       if(controller.signal.aborted)return
       if(!receipt(data,cmd))throw Error(issue)
       sent(cmd.to)
     }catch(e){
+      if(!controller.signal.aborted&&e instanceof Recheck)setDirectory(undefined)
       if(!controller.signal.aborted)setError(e instanceof Error&&e.name==='Error'?e.message:issue)
     }finally{
       posting.current=undefined

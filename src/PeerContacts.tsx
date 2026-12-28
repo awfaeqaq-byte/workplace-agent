@@ -4,10 +4,10 @@ import {PeerAvatar} from './PeerAvatar.tsx'
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import './peer-contacts.css'
 
-export type PeerTarget={self:string;name:string}
+export type PeerTarget={self:string;name:string;peerBinding?:string}
 const statusText={sent:'等对方答复',received:'收到提问',answered:'对方已答复',replied:'已答复',cancelled:'已撤回'}
 type Contact={name:string;lastAt?:number;pending:number;last?:keyof typeof statusText}
-type Directory={enabled:boolean;name?:string;revoked?:boolean;offline?:boolean;contacts:Contact[]}
+type Directory={enabled:boolean;name?:string;peerBinding?:string;revoked?:boolean;offline?:boolean;contacts:Contact[]}
 type Status='loading'|'pair'|'role'|'empty'|'offline'|'expired'|'ready'|'disabled'
 type Props={
   revision:number;compact:boolean;active?:PeerTarget;choose:(target:PeerTarget)=>void
@@ -93,7 +93,7 @@ export function PeerContacts({revision,compact,active,choose,close,changeIdentit
   const {status,data}=state
   const list=data?.contacts??[]
   const self=data?.name
-  const selected=self===active?.self?active?.name:undefined
+  const selected=self===active?.self&&active?.peerBinding===data?.peerBinding?active?.name:undefined
   const rows=expanded?list.filter(t=>t.name.includes(filter.trim().toLowerCase())):list.slice(0,3)
   const pinned=list.find(item=>item.name===selected)
   if(!expanded&&pinned&&!rows.includes(pinned))rows[2]=pinned
@@ -115,7 +115,8 @@ export function PeerContacts({revision,compact,active,choose,close,changeIdentit
       maxLength={32} value={filter} onChange={e=>search(e.target.value)}
       onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();toggle()}}}/>}
     {list.length&&self?<div className="pr-list">
-      {rows.map(item=><ContactRow key={item.name} selected={item.name===selected} item={item} open={()=>choose({self,name:item.name})}/>)}
+      {rows.map(item=><ContactRow key={item.name} selected={item.name===selected} item={item}
+        open={()=>choose({self,name:item.name,peerBinding:data?.peerBinding})}/>)}
       {!rows.length&&<small className="pr-none">没有匹配的管家</small>}
       {list.length>3&&<button type="button" aria-expanded={expanded} onClick={toggle}
         aria-label={expanded?'收起管家':'全部管家'} className="pr-more">

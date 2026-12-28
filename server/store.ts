@@ -1,4 +1,4 @@
-import {validateTeamSession} from './team/session.ts'
+import {assertTeamDeadline,validateTeamSession} from './team/session.ts'
 import type { Pool, PoolClient } from 'pg'
 import { readFile } from 'node:fs/promises'
 import type { Actor } from '../shared/flows.ts'
@@ -38,9 +38,11 @@ export async function checkSession(c:Client,session:Context){
 }
 export async function scoped<T>(pool:Pool,session:Context,scope:string,fn:(c:Client)=>Promise<T>):Promise<T>{
   return tx(pool,async c=>{
-    await checkSession(c,session)
+    const deadline=await checkSession(c,session)
     await setScope(c,session.tenant,scope)
-    return fn(c)
+    const result=await fn(c)
+    if(deadline)await assertTeamDeadline(c,deadline)
+    return result
   })
 }
 export async function record(c:Client,tenant:string,scope:string,generation:string|null,at:number|null,kind:string,title:string,detail:string,extra:object={}) {

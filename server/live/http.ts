@@ -1,3 +1,4 @@
+import type {RuntimeHealth} from '../runtime/health.ts'
 import type {FastifyInstance,FastifyRequest} from 'fastify'
 import type {Pool} from 'pg'
 import {z} from 'zod'
@@ -5,7 +6,7 @@ import type {LiveCommand} from '../../shared/live.ts'
 import {type Context,fail} from '../store.ts'
 import {home,readOnlyAddress} from '../agent/network.ts'
 import {sensitive} from '../chat/content.ts'
-import {applyLive,initLiveStore,liveBadges,readLive,wakeForFile,monitoredFiles,refreshWorkFiles} from './store.ts'
+import {applyLive,initLiveStore,liveBadges,readLive,wakeForFile,monitoredFeeds,refreshWorkFiles} from './store.ts'
 import {startLiveRuntime} from './runtime.ts'
 import {registerHandoff} from './handoff.ts'
 import {reviewNextHandoff} from './handoff-review.ts'
@@ -103,7 +104,7 @@ export function parseLive(raw:unknown):LiveCommand{
   return cmd
 }
 
-export async function registerLive(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>){
+export async function registerLive(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,health?:RuntimeHealth){
   await initLiveStore(pool)
   await registerHandoff(app,pool,auth)
   // A recovered job can finish immediately and touch the bridge/event tables.
@@ -115,12 +116,12 @@ export async function registerLive(app:FastifyInstance,pool:Pool,auth:(req:Fasti
     runtime=startLiveRuntime(pool,investigateLive,async(db,signal)=>{
       const delivered=await relayNext(db,signal)
       return await reviewNextHandoff(db,signal)||delivered
-    })
-    stopWatching=watchFeedChanges(()=>monitoredFiles(pool),async(id,since)=>{
+    },health)
+    stopWatching=watchFeedChanges(()=>monitoredFeeds(pool),async(id,since)=>{
       if(await wakeForFile(pool,id,Date.now(),since))runtime.kick()
     },async()=>{
       if(await refreshWorkFiles(pool))runtime.kick()
-    })
+    },health)
   })
   app.addHook('preClose',async()=>{
     await stopWatching?.()

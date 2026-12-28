@@ -11,7 +11,7 @@ import {draftIssue,limits,watchInput,type ChatMode} from './chat-draft.ts'
 import {watchDraft} from './watch-intent.ts'
 import {calendarLabel} from '../shared/live-calendar.ts'
 import {chatMeeting} from './meeting-intent.ts'
-import {workNames,type HomeWork} from './home-action.ts'
+import {runtimeLabels,workNames,type HomeWork,type RuntimeView} from './home-action.ts'
 import type {DesktopIntent} from '../shared/desktop.ts'
 import {PairLocal} from './PairLocal.tsx'
 
@@ -69,7 +69,7 @@ const mayNeedComputer=(text:string)=>/打开(?:网址|浏览器|网页|\s*https?
 
 type Props={
   desktopAction?:DesktopIntent;desktopShown?:boolean;browserPreview?:string
-  period?:BriefPeriod;delegation?:boolean;home?:boolean;action?:HomeWork;openWork?:(work:HomeWork)=>void
+  period?:BriefPeriod;delegation?:boolean;home?:boolean;progressQuery?:RuntimeView;action?:HomeWork;openWork?:(work:HomeWork)=>void
   text:string;source:Source;mode:ChatMode;minutes?:number;team?:boolean
   web:WebTask|null
   empty:boolean;computer:boolean;browserOnly:boolean;fileOnly?:boolean;disabled:boolean;sending:boolean
@@ -144,7 +144,7 @@ function resize(el:HTMLTextAreaElement){
 export function ChatComposer({
   desktopAction,desktopShown,browserPreview,
   text,source,mode,minutes,team,empty,computer,web,browserOnly,fileOnly,disabled,sending,engine,last,blocked,input,
-  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewAddress,reviewWeb,period,delegation,home,action,openWork,
+  update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewAddress,reviewWeb,period,delegation,home,progressQuery,action,openWork,
 }:Props){
   const composing=useRef(false)
   const [shortcuts,showShortcuts]=useState(false)
@@ -199,10 +199,10 @@ export function ChatComposer({
     <div className="nx-editor">
       {needsModel&&<ModelIssue engine={engine} retry={retry} retrying={retrying} hideLink={!!reviewAddress||!!web||!!blocked}/>}
       {action&&!disabled?<div className="nx-switch-tip nx-web-intent hm-intent" role="status">
-        <Workflow size={15}/><span>{workNames[action.kind]} · {desktopAction?{
+        <Workflow size={15}/><span>{progressQuery?runtimeLabels[progressQuery]:workNames[action.kind]} · {desktopAction?{
           open:'展开桌面',hide:'收起桌面',terminal:'打开终端',files:'查看工作文件',browser:browserPreview??'打开浏览器面板',
           status:'查看当前状态',plan:'仅发送这条指令给 Codex，确认后执行'
-        }[desktopAction]:action.kind==='watch'?'先核对资料与复查频率':action.kind==='studio'?'先核对输入与执行方式':action.kind==='meeting'?'在本机核对会议内容与授权':'仅在本机打开'}</span>
+        }[desktopAction]:progressQuery==='cooperation'?'只查协作状态，不发消息':action.kind==='watch'?'先核对资料与复查频率':action.kind==='studio'?'先核对输入与执行方式':action.kind==='meeting'?'在本机核对会议内容与授权':'仅在本机打开'}</span>
         {!computer&&!meeting?.url&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
       </div>:delegation&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
         <MessagesSquare size={16}/><span>小组委托 · 下一步核对收件管家</span>

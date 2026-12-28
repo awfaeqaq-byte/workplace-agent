@@ -12,7 +12,7 @@ import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import test from 'node:test'
-import {serviceHealth,serviceHome,serviceShutdown,temporaryServiceError} from '../scripts/service-http.mjs'
+import {serviceHealth,serviceHome,serviceReadiness,schedulerLabel,serviceShutdown,temporaryServiceError} from '../scripts/service-http.mjs'
 import {serviceOwner} from '../scripts/service-identity.mjs'
 
 async function listen(t,server){
@@ -64,7 +64,7 @@ test('启动探测 · 拒绝伪健康、无效 JSON、超长和截断响应，�
     res.end(body)
   }))
   for(body of [secret,'x'.repeat(70_000),JSON.stringify({...health,instance:''}),
-    JSON.stringify({...health,application:'other'}),JSON.stringify({...health,workers:'2'})]){
+    JSON.stringify({...health,application:'other'}),JSON.stringify({...health,workers:'2'}),JSON.stringify({...health,runtime:'simulated'})]){
     await assert.rejects(serviceHealth(port),e=>e.code==='ERR_NEXUS_RESPONSE'&&!String(e).includes(secret))
   }
   body=null
@@ -117,3 +117,14 @@ test('启动探测 · 即便同端口的服务就绪，旧实例也不能通过�
     }
     assert.deepEqual(seen,[['GET','/v1/health',false],['GET','/v1/health',false]])
   })
+
+test('工作台状态 · 区分进程、调度和未上报的旧服务',()=>{
+  assert.equal(serviceReadiness({workers:1,runtime:'ready'}),'WORKERS')
+  for(const runtime of ['starting','degraded'])assert.equal(serviceReadiness({workers:2,runtime}),'SCHEDULERS')
+  assert.equal(serviceReadiness({workers:2,runtime:'ready'}),'READY')
+  assert.equal(serviceReadiness({workers:2}),'READY')
+  assert.match(schedulerLabel('degraded'),/调度异常/)
+  assert.match(schedulerLabel('starting'),/启动中/)
+  assert.equal(schedulerLabel(undefined),'未报告调度状态')
+  assert.equal(schedulerLabel('ready'),'调度正常')
+})

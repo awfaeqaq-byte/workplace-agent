@@ -11,7 +11,12 @@ export type ActionView=BusinessAction&{
 }
 // Presentation hints only. Approval still revalidates the destination,
 // original job, report and revision in the server-side transaction.
-export type BridgeEntry=ActionView&{currentService:boolean;previewReady:boolean}
+export type BridgeEntry=ActionView&{currentService:boolean;previewReady:boolean;autoCheck?:boolean;checking?:boolean}
+export type ReceiptView={
+  entry:Omit<BridgeEntry,'digest'>
+  service?:string
+  origin?:{id:string;paused:boolean}
+}
 export type BridgeState={
   service?:{name:string;kinds:Kind[]}
   reports:boolean

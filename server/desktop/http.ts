@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {promisify,stripVTControlCharacters} from 'node:util'
 import type {FastifyInstance,FastifyRequest} from 'fastify'
 import {z} from 'zod'
-import {desktopKeys,type DesktopJob,type DesktopState,type FeedResult} from '../../shared/desktop.ts'
+import {desktopKeys,type DesktopTask,type DesktopJob,type DesktopState,type FeedResult} from '../../shared/desktop.ts'
 import {isKnownHomepage} from '../../shared/web-intent.ts'
 import type {Pool} from 'pg'
 import {WorkFiles,reportSource} from '../agent/files.ts'
@@ -14,14 +14,17 @@ import {sensitive} from '../chat/content.ts'
 import {localRoot} from '../postgres.ts'
 import {fail,type Context} from '../store.ts'
 import {LocalDesktopBrowser} from './browser.ts'
-import {desktopAssist} from './assist.ts'
+import {RuntimeTurns} from '../runtime/turns.ts'
+import {directRound,pageRound,submission,terminalTurn,trackedRound} from './turn.ts'
 import {listDesktopFiles,readDesktopFile,writeDesktopFile} from './files.ts'
 import {desktopPlan,visibleCommand} from './plan.ts'
 import {runLocalCommand,runnerAvailable} from './runner.ts'
 
 const endpoint='/v1/chat/desktop'
 const confirm={ticket:z.uuid(),confirmed:z.literal(true)}
-const onView={...confirm,view:z.uuid()}
+const taskId=z.uuid().toLowerCase()
+const operation={...confirm,operationId:taskId.optional()}
+const onView={...operation,view:z.uuid()}
 const pageRequest=(limit:number)=>z.string().trim().min(1).max(limit).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).refine(value=>!sensitive(value))
 const coordinate=z.number().min(0).max(1)
 const point={x:coordinate,y:coordinate}
@@ -35,26 +38,30 @@ const userInput=z.discriminatedUnion('kind',[
 ])
 const input=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('state')}),
+  z.strictObject({op:z.literal('tasks')}),
+  z.strictObject({op:z.literal('task'),id:taskId}),
+  z.strictObject({op:z.literal('cancel'),id:taskId}),
   z.strictObject({op:z.literal('frame'),view:z.uuid().optional(),seq:z.int().nonnegative().optional()}),
   z.strictObject({op:z.literal('input'),view:z.uuid(),input:userInput}),
   z.strictObject({op:z.literal('observe'),...onView,target:pageRequest(120).optional()}),
   z.strictObject({op:z.literal('assist'),...onView,goal:pageRequest(2000)}),
   z.strictObject({op:z.literal('plan'),goal:z.string().trim().min(1).max(12000)}),
-  z.strictObject({op:z.literal('run'),...confirm,command:z.string().refine(visibleCommand)}),
-  z.strictObject({op:z.literal('stop'),id:z.uuid()}),
+  z.strictObject({op:z.literal('run'),...operation,command:z.string().refine(visibleCommand)}),
+  z.strictObject({op:z.literal('stop'),id:taskId}),
   z.strictObject({op:z.literal('import'),path:z.string().max(255),base64:z.string().max(11184812).refine(v=>!v||z.base64().safeParse(v).success)}),
   z.strictObject({op:z.literal('file'),path:z.string().max(4096)}),
   z.strictObject({op:z.literal('saved')}),
   reportSource.extend({op:z.literal('copy'),confirmed:z.literal(true)}),
   z.strictObject({op:z.literal('copyToWeb'),path:z.string().max(140),digest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}),
   z.strictObject({op:z.literal('reveal')}),
-  z.strictObject({op:z.literal('open'),...confirm,url:z.string().trim().max(4096)}),
-  z.strictObject({op:z.literal('site'),...confirm,url:z.string().max(128).refine(isKnownHomepage)}),
-  z.strictObject({op:z.literal('feed'),...confirm,action:z.enum(['inspect','next','previous'])}),
+  z.strictObject({op:z.literal('open'),...operation,url:z.string().trim().max(4096)}),
+  z.strictObject({op:z.literal('site'),...operation,url:z.string().max(128).refine(isKnownHomepage)}),
+  z.strictObject({op:z.literal('feed'),...operation,action:z.enum(['inspect','next','previous'])}),
   z.strictObject({op:z.literal('read')}),
   z.strictObject({op:z.literal('close')}),
 ])
 type Request=z.infer<typeof input>
+type ReadTask=()=>Promise<DesktopTask|undefined>
 
 async function childFolder(parent:string,name:string){
   const path=join(parent,name)
@@ -67,13 +74,14 @@ async function childFolder(parent:string,name:string){
 class Desktop {
   root:string
   browser:LocalDesktopBrowser
-  files:DesktopState['files']=[]
+  files:DesktopState['files']|undefined=[]
   job:DesktopJob|null=null
   ticket:string=randomUUID()
   life=new AbortController()
-  worker?:{abort:AbortController;done:Promise<void>}
+  worker?:{abort:AbortController;done:Promise<void>;rev?:number}
   busy?:Promise<unknown>
   takeover?:AbortController
+  pending?:{id:string;rev:number;abort:AbortController;accepted:ReturnType<RuntimeTurns<DesktopTask>['accept']>}
   inputBusy=false
   reading=false
   available?:Promise<boolean>
@@ -91,25 +99,44 @@ class Desktop {
     await this.browser.close()
   }
 
-  async start(directory:string,command:string){
+  async start(directory:string,command:string,recheck:()=>Promise<void>,turn?:ReturnType<typeof terminalTurn>){
     if(!await runnerAvailable())fail(409,'云电脑命令隔离不可用，执行已关闭。')
+    const abort=turn?.abort??new AbortController()
+    await turn?.prepare()
+    await recheck()
     this.life.signal.throwIfAborted()
-    const job:DesktopJob={id:randomUUID(),started:Date.now(),command,output:'',code:null,reason:'running'}
+    abort.signal.throwIfAborted()
+    const job:DesktopJob={id:turn?.id??randomUUID(),started:Date.now(),command,output:'',code:null,reason:'running'}
     this.job=job
-    const abort=new AbortController()
     const done=runLocalCommand(directory,command,abort.signal,text=>{
       job.output+=stripVTControlCharacters(text)
-    }).then(result=>{Object.assign(job,result)}).catch(()=>{
-      job.reason='failed'
+    }).catch(()=>{
       job.output+='\n未能启动或继续云电脑命令，请检查终端环境。'
-    }).finally(()=>{
-      job.ended=Date.now()
-      this.worker=undefined
-    })
-    this.worker={abort,done}
+      return {code:null,reason:'failed' as const}
+    }).then(async result=>{
+      const ended=Date.now()
+      // Keep exclusive ownership until the process group has exited and
+      // the same validated file scope has been scanned. Publish the files
+      // and exit together, before a terminal receipt can stop client polls.
+      this.files=await childFolder(this.root,'工作文件').then(listDesktopFiles).catch(()=>undefined)
+      Object.assign(job,result,{ended})
+      await turn?.finish(job)
+    }).finally(()=>{this.worker=undefined})
+    this.worker={abort,done,rev:turn?.rev}
   }
 
-  async perform(data:Exclude<Request,{op:'plan'|'frame'|'input'}>,files:WorkFiles,signal:AbortSignal,recheck:()=>Promise<void>){
+  async snapshot(readTask?:ReadTask):Promise<DesktopState>{
+    const available=await (this.available??=runnerAvailable())
+    // A command can finish during the database read. Copy the job after it,
+    // so its mutable status cannot advance past the returned list of files.
+    const task=await readTask?.()
+    if(!this.files)fail(422,'命令已结束，暂时无法核对专属文件。请刷新云电脑状态。')
+    return {ticket:this.ticket,files:this.files,job:this.job?{...this.job}:null,task,available,connected:this.browser.connected,
+      feedSupported:true,screenSupported:true,observationSupported:true,taskSupported:true,
+      operationsSupported:true,terminalTaskSupported:true}
+  }
+
+  async perform(data:Exclude<Request,{op:'plan'|'frame'|'input'|'task'|'tasks'|'cancel'}>,files:WorkFiles,signal:AbortSignal,recheck:()=>Promise<void>,readTask?:ReadTask){
     const directory=await childFolder(this.root,'工作文件')
     signal.throwIfAborted()
     if(this.worker&&data.op!=='state'&&data.op!=='stop')fail(409,'请先等当前命令结束或停止任务。')
@@ -121,20 +148,11 @@ class Desktop {
     let result:Pick<DesktopState,'observation'|'reply'>|undefined
     switch(data.op){
       case 'observe':
-        result={observation:await this.browser.observe(data.view,data.target,signal)}
+      case 'assist':
+        result=await pageRound(this.browser,data,signal,recheck)
         break
-      case 'assist':{
-        // A model turn can take much longer than a change of user. Recheck
-        // before every tool call as well as before releasing the response.
-        const scoped:Pick<LocalDesktopBrowser,'observe'|'follow'>={
-          observe:async()=>{await recheck();return this.browser.observe(data.view,undefined,signal)},
-          follow:async(_,ref)=>{await recheck();return this.browser.follow(data.view,ref,signal)}
-        }
-        result=await desktopAssist(data.goal,scoped,data.view,signal)
-        break
-      }
       case 'run':
-        await this.start(directory,data.command)
+        await this.start(directory,data.command,recheck)
         break
       case 'stop':
         if(!this.worker||this.job?.id!==data.id)fail(409,'任务已结束或发生变化，请刷新查看。')
@@ -142,7 +160,7 @@ class Desktop {
         await this.worker.done
         break
       case 'import':
-        await writeDesktopFile(directory,data.path,Buffer.from(data.base64,'base64'))
+        await writeDesktopFile(directory,data.path,Buffer.from(data.base64,'base64'),signal)
         this.ticket=randomUUID()
         break
       case 'file':{
@@ -154,7 +172,7 @@ class Desktop {
       case 'copy':{
         const bytes=await files.get(data.name,data.version)
         this.life.signal.throwIfAborted()
-        await writeDesktopFile(directory,data.name,bytes)
+        await writeDesktopFile(directory,data.name,bytes,signal)
         this.ticket=randomUUID()
         break
       }
@@ -171,12 +189,8 @@ class Desktop {
         break
       case 'open':
       case 'site':
-        await this.browser.open(data.url,{reuse:true})
-        this.life.signal.throwIfAborted()
-        if(data.op==='site'&&data.url==='https://www.douyin.com/')feed=await this.browser.feed('inspect')
-        break
       case 'feed':
-        feed=await this.browser.feed(data.action)
+        feed=await directRound(this.browser,data,signal,recheck)
         break
       case 'read':
         return this.browser.read()
@@ -184,16 +198,15 @@ class Desktop {
         await this.browser.close()
         break
     }
-    const available=await (this.available??=runnerAvailable())
     if(!this.worker)this.files=await listDesktopFiles(directory)
-    return {ticket:this.ticket,files:this.files,job:this.job,available,connected:this.browser.connected,
-      feedSupported:true,screenSupported:true,observationSupported:true,...(feed?{feed}:{}),...result} satisfies DesktopState
+    return {...await this.snapshot(readTask),...(feed?{feed}:{}),...result} satisfies DesktopState
   }
 }
 
 export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean,instance?:string){
   if(process.platform!=='darwin'||!instance||!codexEnabled())return
   const desktops=new Map<string,Promise<Desktop>>()
+  const turns=new RuntimeTurns<DesktopTask>(pool,'desktop')
   let closing=false
   const key=(s:Context)=>createHash('sha256').update(JSON.stringify([s.tenant,s.actor])).digest('hex')
   async function expire(s:Context){
@@ -218,8 +231,17 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
     const s=await auth(req)
     if(s.device||!['director','lin'].includes(s.actor))fail(403,'当前身份没有云电脑。')
     const data=input.parse(req.body)
+    reply.header('Cache-Control','private, no-store')
     const id=key(s)
     if(closing)fail(409)
+    if(data.op==='tasks'){
+      // Listing history must not allocate a desktop or probe the terminal.
+      const pending=(await desktops.get(id))?.pending
+      if(pending?.rev===s.rev)await pending.accepted.catch(()=>{})
+      const tasks=await turns.recent(s)
+      if(closing||!paired(req)||req.signal.aborted)fail(409,'管家身份已更新。')
+      return {tasks}
+    }
     if((data.op==='frame'||data.op==='input')&&!desktops.has(id))fail(404)
     if(!desktops.has(id)){
       const task=realpath(localRoot).then(path=>childFolder(path,'desktops')).then(path=>childFolder(path,id)).then(path=>new Desktop(path))
@@ -227,68 +249,144 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
       task.catch(()=>desktops.delete(id))
     }
     const desk=await desktops.get(id)!
+    const stopped=()=>{
+      // A role switch invalidates the old tab. Ordinary cancellation and
+      // service shutdown must not invalidate the user's workspace.
+      if(desk.life.signal.aborted&&!closing)reply.header('x-nexus-session-stale','1')
+      fail(409,'云电脑协助已停止，请核对当前画面。')
+    }
+    // Reads can finish after the role has changed. Validate the response too,
+    // including a state read shared with another tab. A tracked operation can
+    // outlive its HTTP connection, but never its desktop or session.
+    const authorize=async(signal:AbortSignal)=>{
+      const current=await auth(req)
+      if(closing||desk.life.signal.aborted||signal.aborted||!paired(req)||current.device||current.rev!==s.rev||key(current)!==id)stopped()
+    }
+    const deliver=async<T>(pending:Promise<T>)=>{
+      const result=await pending
+      await authorize(req.signal)
+      return result
+    }
     // Frames may arrive while navigation is still in flight. Keep them out of
     // the file list, operation tickets, model prompts and conversation log.
     if(data.op==='frame'){
       if(closing||desk.life.signal.aborted||req.signal.aborted)fail(409)
       const frame=await desk.browser.frame().catch(()=>undefined)
+      if(desk.life.signal.aborted)stopped()
       if(!frame)fail(404)
-      await auth(req)
-      if(closing||desk.life.signal.aborted||req.signal.aborted||!paired(req))fail(409)
+      await authorize(req.signal)
       if(data.view===frame.view&&data.seq===frame.seq)return reply.code(204).send()
       return reply.type('image/jpeg').headers({
         'Cross-Origin-Resource-Policy':'same-origin','Cache-Control':'private, no-store',
         'x-desktop-view':frame.view,'x-desktop-seq':String(frame.seq),'x-desktop-host':frame.host
       }).send(frame.jpeg)
     }
-    await auth(req)
-    if(closing||desk.life.signal.aborted||req.signal.aborted)fail(409,'管家身份已更新。')
+    await authorize(req.signal)
     if(data.op==='input'){
       if(desk.inputBusy||desk.busy&&!desk.reading&&!desk.takeover||desk.worker)fail(409,'上一项操作尚未结束。')
       // Hover is incidental. A deliberate gesture takes priority over a
       // pending model choice. The browser serializes the actual input.
-      if(data.input.kind!=='move')desk.takeover?.abort()
+      if(data.input.kind!=='move'&&desk.browser.hasFrame(data.view))desk.takeover?.abort()
       desk.inputBusy=true
       try{
-        await desk.browser.input(data.view,data.input)
+        const signal=AbortSignal.any([desk.life.signal,req.signal])
+        await desk.browser.input(data.view,data.input,signal)
+        signal.throwIfAborted()
         return reply.code(204).send()
-      }catch{fail(409,'画面已变化或操作未完成，请核对当前网页。')}
+      }catch{
+        if(desk.life.signal.aborted)stopped()
+        fail(409,'画面已变化或操作未完成，请核对当前网页。')
+      }
       finally{desk.inputBusy=false}
     }
     if(data.op==='plan'){
       const signal=AbortSignal.any([desk.life.signal,req.signal])
-      try{return await desktopPlan(data.goal,signal)}
-      catch{fail(422,'暂时无法生成方案，请检查 Codex 登录及网络，去掉凭据或受限内容后重试。')}
+      let plan
+      try{plan=await desktopPlan(data.goal,signal)}
+      catch{
+        if(signal.aborted)stopped()
+        fail(422,'暂时无法生成方案，请检查 Codex 登录及网络，去掉凭据或受限内容后重试。')
+      }
+      await authorize(signal)
+      return plan
+    }
+    // Progress and stop requests must not wait behind a model call. A replay
+    // never releases a previous screen, question or generated answer.
+    if(data.op==='task'||data.op==='cancel'){
+      if(data.op==='cancel'){
+        const {worker,pending}=desk
+        if(worker?.rev===s.rev&&desk.job?.id===data.id){
+          worker.abort.abort()
+          await worker.done
+        }else if(pending?.id===data.id&&pending.rev===s.rev){
+          pending.abort.abort()
+          await desk.busy?.catch(()=>{})
+        }else fail(409,'这轮协助已结束，请查看最新进度。')
+      }else if(desk.pending?.id===data.id)await desk.pending.accepted
+      const task=await turns.get(s,data.id)
+      if(!task)fail(404)
+      return {task}
+    }
+    if(data.op==='state'&&desk.pending){
+      await desk.pending.accepted
+      return deliver(desk.snapshot(()=>turns.get(s)))
     }
     // Serialize disk access and process starts. State polling never reads
     // the mutable directory while an untrusted child can change it.
     // A refresh in another tab must not block the stop button.
     while(desk.busy&&desk.reading){
-      if(data.op==='state')return desk.busy
+      if(data.op==='state')return deliver(desk.busy)
       await desk.busy.catch(()=>{})
-      if(closing||desk.life.signal.aborted||req.signal.aborted)fail(409,'管家身份已更新。')
+      await authorize(req.signal)
+    }
+    const submitted='operationId' in data?data:undefined
+    const tracked=submitted?.operationId?submission(submitted.operationId,submitted):undefined
+    if(tracked&&('ticket' in data)&&(desk.busy||desk.worker||data.ticket!==desk.ticket)){
+      if(desk.pending?.id===tracked.id)await desk.pending.accepted
+      const prior=await turns.get(s,tracked.id,tracked)
+      if(prior)return {task:prior,replayed:true}
+      fail(409,'云电脑已变化或正在工作，请核对后再试。')
     }
     if(desk.busy||desk.inputBusy&&data.op!=='state')fail(409,'云电脑操作尚未结束，请稍后再试。')
-    const turn=data.op==='assist'||data.op==='observe'?new AbortController():undefined
+    const turn=tracked||data.op==='assist'||data.op==='observe'?new AbortController():undefined
     const cancel=()=>turn?.abort()
-    const signal=turn?AbortSignal.any([desk.life.signal,req.signal,turn.signal,AbortSignal.timeout(130_000)]):desk.life.signal
-    const recheck=async()=>{
-      const current=await auth(req)
-      if(closing||signal.aborted||!paired(req)||current.device||key(current)!==id)fail(409,'云电脑协助已停止，请核对当前画面。')
-    }
+    const signal=turn?AbortSignal.any([desk.life.signal,...(tracked?[]:[req.signal]),turn.signal,AbortSignal.timeout(130_000)]):desk.life.signal
+    const recheck=()=>authorize(signal)
     try{
       if(turn){
-        reply.header('Cache-Control','private, no-store')
-        reply.raw.once('close',cancel)
-        desk.takeover=turn
+        if(!tracked)reply.raw.once('close',cancel)
+        if(data.op!=='run')desk.takeover=turn
       }
       desk.reading=data.op==='state'
-      desk.busy=desk.perform(data,new WorkFiles(pool,s),signal,recheck)
+      if(tracked&&turn&&submitted){
+        if(desk.worker)fail(409,'请先等当前命令结束或停止任务。')
+        const accepted=turns.accept(s,tracked)
+        desk.pending={id:tracked.id,rev:s.rev,abort:turn,accepted}
+        desk.busy=accepted.then(async receipt=>{
+          if(receipt.replayed)return receipt
+          desk.ticket=randomUUID()
+          if(submitted.op==='run'){
+            const terminal=terminalTurn(turns,s,tracked.id,turn,desk.life.signal)
+            try{
+              const directory=await childFolder(desk.root,'工作文件')
+              await desk.start(directory,submitted.command,recheck,terminal)
+            }catch(error){
+              await terminal.finish()
+              throw error
+            }
+            return desk.snapshot(()=>turns.get(s,tracked.id))
+          }
+          const output=await trackedRound(turns,s,tracked.id,desk.browser,submitted,signal,recheck,turn.signal)
+          return {...await desk.snapshot(),...output}
+        })
+      }else{
+        desk.busy=desk.perform(data,new WorkFiles(pool,s),signal,recheck,data.op==='state'?()=>turns.get(s):undefined)
+      }
       const result=await desk.busy
-      if(turn)await recheck()
+      await recheck()
       return result
     }catch(e){
-      if(turn&&signal.aborted)fail(409,'云电脑协助已停止，请核对当前画面。')
+      if(signal.aborted)stopped()
       if(e instanceof Error&&'statusCode' in e)throw e
       if(data.op==='assist')fail(422,'未能完成当前网页的分析，请核对画面和 Codex 连接。')
       if(e instanceof Error&&!('code' in e)&&/^[\u4e00-\u9fff]/u.test(e.message)&&e.message.length<128)fail(422,e.message)
@@ -296,6 +394,7 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
     }finally{
       if(turn)reply.raw.off('close',cancel)
       desk.takeover=undefined
+      desk.pending=undefined
       desk.busy=undefined
     }
   })

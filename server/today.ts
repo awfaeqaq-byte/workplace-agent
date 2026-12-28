@@ -6,12 +6,13 @@ import {fail,scoped,setScope,type Context} from './store.ts'
 import {snapshot} from './companion/store.ts'
 import {inQuiet} from './companion/derive.ts'
 import {isCompanionPending,isCompanionScheduled} from '../shared/companion.ts'
+import {receiptProgress,receiptStatus,type ReceiptProgress} from './bridge/progress.ts'
 import {reusableMethods} from './kernel/reuse.ts'
 import type {Mission} from '../shared/live.ts'
 
 // A reader in the current role. No "manager" bypass. SQL projections exclude
 // worksheets, model responses, source excerpts, approval parameters and PII.
-export async function today(pool:Pool,s:Context):Promise<Snapshot>{
+export async function today(pool:Pool,s:Context,noticeVersions?:Map<string,string>,receipts:ReceiptProgress=receiptProgress()):Promise<Snapshot>{
   if(!canRun(s.actor))fail(403,'这个身份不能读取个人工作台。')
   return scoped(pool,s,'live-'+s.actor,async c=>{
     const date=new Date(),at=date.toISOString()
@@ -49,11 +50,18 @@ export async function today(pool:Pool,s:Context):Promise<Snapshot>{
       for(const m of cases)if(m.state==='tracking'&&m.followAt&&m.followAt>at)next.push({kind:'到期核实',href,busy:false,title:m.title,at:m.followAt})
       const reason=r.status==='failed'?'调查未完成，请检查来源':r.due||overdue.length?'约定期限已到，待核实':
         pending.length?pending.length+' 项后续建议待确认':r.flag?'有新提醒，请核对依据':''
-      const data={id:r.id,area:'live' as const,title:r.title,href,at:r.due??r.flag??r.checked??at}
+      const data={id:r.id,area:'live' as const,title:r.title,href,at:r.due??r.flag??r.checked??r.created}
       if(busy)running.push({...data,at:r.checked??r.created,reason:r.status==='queued'?'已排队，等候调查':'管家正在核对来源',level:'info'})
       if(reason){
         const level=r.due||overdue.length||r.status==='failed'?'verify':'reply'
         const readStamp=level==='reply'&&!pending.length&&r.flag?r.flag:undefined
+        // Keep an internal event identity separate from the last polling time.
+        // Never include case keys or the new notification state in /v1/today.
+        if(noticeVersions&&r.status!=='failed'&&(r.due||overdue.length||pending.length)){
+          noticeVersions.set(href,JSON.stringify([r.due,
+            overdue.map(m=>[m.key,m.followAt]).sort(),
+            pending.map(m=>[m.key,m.proposedAt]).sort()]))
+        }
         focus.push({...data,reason,level,readStamp})
       }
       if(r.checked){
@@ -73,14 +81,16 @@ export async function today(pool:Pool,s:Context):Promise<Snapshot>{
       else if(['pending','accepted'].includes(v.status))waiting.push({...data,title:'请'+role+'核查',reason:v.status==='pending'?'等待对方受理':'已受理，等待对方回复',level:'info'})
       else history.push({...data,title:role+'更新了协作状态',reason:v.status==='answered'?'已答复':v.status==='declined'?'已拒绝':'已收回答复',level:'info'})
     }
-    const actions=await c.query<{id:string;status:string;updated:Date;expires:Date}>(`SELECT id,status,updated,expires FROM bridge_out
-      WHERE message<>'' AND status NOT IN ('cancelled','rejected') ORDER BY updated DESC`)
-    for(const v of actions.rows){
-      const data={id:v.id,area:'bridge' as const,href:'#/bridge?action='+v.id,at:v.updated.toISOString()}
-      if(v.status==='unknown')focus.push({...data,title:'一项企业操作尚未核实',reason:'先查原动作号，避免重复办理',level:'verify'})
-      else if(v.status==='preview'&&v.expires>date)focus.push({...data,title:'有一份业务预览待批准',reason:'核对对象和发送内容',level:'reply'})
-      else if(v.status==='confirmed')history.push({...data,title:'企业端返回匹配的回执',reason:'请另行核实业务办结条件',level:'info'})
-      else if(['sending','pending'].includes(v.status))waiting.push({...data,title:'等待企业端回执',reason:v.status==='sending'?'正在提交，暂勿重复操作':'已受理，等待匹配凭证',level:'info'})
+    for(const v of await receipts(c,s)){
+      if(!v.shown)continue
+      const {state,detail:reason}=receiptStatus(v,date.getTime())
+      const data={id:v.id,area:'bridge' as const,href:'#/bridge?action='+v.id,at:v.updated.toISOString(),reason}
+      if(state==='review'){
+        if(v.status==='preview')focus.push({...data,title:'有一份业务预览待批准',level:'reply'})
+        else focus.push({...data,title:'一项企业操作尚未核实',level:'verify'})
+      }else if(state==='done')history.push({...data,title:'企业端返回匹配的回执',level:'info'})
+      else if(state==='failed')history.push({...data,title:'企业端拒绝提交',level:'info'})
+      else if(state==='running'||state==='waiting')waiting.push({...data,title:'等待企业端回执',level:'info'})
     }
     await setScope(c,s.tenant,'studio-'+s.actor)
     metrics.tools=+(await c.query("SELECT count(*) FROM studio_skills WHERE body->>'enabled'='true'")).rows[0].count
@@ -101,13 +111,15 @@ export async function today(pool:Pool,s:Context):Promise<Snapshot>{
     if(runs.rows.length>1)view.reuse=await reusableMethods(c,date)
     const watches=await c.query<{
       id:string;status:string;title:string;next:string|null;updated:string;unread:boolean;checked:number;quiet:number
-      observed:string|null;trigger:string|null;changed:boolean
+      observed:string|null;trigger:string|null;changed:boolean;version:string
     }>(`SELECT id,body->>'status' status,
+      concat(body->>'changed','/',body->>'dueChecked') AS version,
       coalesce((body->>'checked')::int,0) checked,coalesce((body->>'quiet')::int,0) quiet,
       body#>>'{history,0,at}' observed,body#>>'{history,0,trigger}' trigger,(body#>>'{history,0,changed}')::boolean changed,
       body->>'skillName' title,body->>'next' next,body->>'updated' updated,(body->>'unread')::boolean unread FROM studio_watches`)
     for(const v of watches.rows){
       const href='#/studio?watch='+v.id
+      if(v.unread)noticeVersions?.set(href,v.version)
       metrics.checks+=v.checked
       metrics.silent+=v.quiet
       if(v.status==='running')running.push({id:v.id,area:'studio',level:'info',href,title:v.title,at:v.updated,reason:'正在复算已授权的工作文件'})

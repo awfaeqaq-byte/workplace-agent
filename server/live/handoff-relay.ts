@@ -58,10 +58,13 @@ export const relaySchema=`
 export const shareableProgress=`body->>'status'='active' AND NOT (body ? 'bindingLost' OR body ? 'workFile')
   AND body#>>'{runs,0,goal}'=body->>'goal' AND body#>>'{runs,0,receipt}' IN ('initial','quiet','notice')`
 async function progressReply(c:Client,id:string,rev?:number){
+  // A user configuring a card can retry a busy selection. During delivery a
+  // lock must leave the original ticket and permission intact for the next poll.
+  const lock=rev===undefined?'NOWAIT':'SKIP LOCKED'
   const {rows:[r]}=await c.query<{at:string;receipt:string}>(`SELECT body#>>'{runs,0,at}' AS at,
       body#>>'{runs,0,receipt}' AS receipt FROM live_jobs
     WHERE id=$1 AND ${shareableProgress} AND ($2::int IS NULL OR (body->>'rev')::int=$2)
-    FOR SHARE SKIP LOCKED`,[id,rev])
+    FOR SHARE ${lock}`,[id,rev])
   if(!r||!Number.isFinite(Date.parse(r.at)))return
   const label=r.receipt==='notice'?'本轮有新提醒':r.receipt==='quiet'?'本轮未新增提醒':
     r.receipt==='initial'?'已完成首次检查':undefined
@@ -98,23 +101,38 @@ export async function listOffers(c:Client,s:Context,devices?:MemberDevice[]){
   })
 }
 
-// Claim, consume and reply in one short transaction. No network, model, or
-// access to underlying materials. A crash before commit leaves the inbox pending.
+type Candidate={id:string;tenant:string;recipient:Actor}
+
+// Only routing keys cross the queue scan. Use a fresh scope per attempt and
+// let another inbox progress while the first device, grant or source is busy.
 export async function relayNext(pool:Pool,signal:AbortSignal){
   if(signal.aborted)return false
+  const {rows}=await pool.query<Candidate>(`
+    SELECT id,tenant,recipient FROM live_handoffs
+    WHERE status='pending' AND offer IS NOT NULL AND expires>clock_timestamp()
+    ORDER BY updated,id LIMIT 8`)
+  for(const key of rows){
+    if(signal.aborted)return false
+    try{
+      if(await relayOne(pool,key,signal))return true
+    }catch(e){
+      if((e as {code?:string})?.code!=='55P03')throw e // lock_not_available
+    }
+  }
+  return false
+}
+
+// Claim, consume and reply in one short transaction. No network, model, or
+// access to underlying materials. A crash before commit leaves the inbox pending.
+function relayOne(pool:Pool,key:Candidate,signal:AbortSignal){
   return tx(pool,async c=>{
-    const {rows:[key]}=await c.query<{id:string;tenant:string;recipient:Actor}>(`
-      SELECT id,tenant,recipient FROM live_handoffs
-      WHERE status='pending' AND offer IS NOT NULL AND expires>clock_timestamp()
-      ORDER BY updated,id LIMIT 1`)
-    if(!key)return false
     const team=key.tenant.startsWith('team-')
-    if(team)await c.query('SELECT tenant FROM team_spaces WHERE tenant=$1 FOR SHARE',[key.tenant])
+    if(team)await c.query('SELECT tenant FROM team_spaces WHERE tenant=$1 FOR SHARE NOWAIT',[key.tenant])
     // Device metadata only, before switching to recipient RLS. Never substitute
     // a different device on the same role for the one that gave permission.
     const devices=team?(await c.query<{id:string;actor:string;expires:Date}>(`
       SELECT id,actor,expires_at AS expires FROM team_devices
-      WHERE tenant=$1 AND ended_at IS NULL AND expires_at>clock_timestamp() FOR SHARE`,[key.tenant])).rows:[]
+      WHERE tenant=$1 AND ended_at IS NULL AND expires_at>clock_timestamp() FOR SHARE NOWAIT`,[key.tenant])).rows:[]
     await setScope(c,key.tenant,'live-'+key.recipient)
     const {rows:[ticket]}=await c.query<{offer:string;asked_by:string|null;sender:string;question:string}>(`
       SELECT offer,asked_by,sender,question FROM live_handoffs
@@ -124,20 +142,20 @@ export async function relayNext(pool:Pool,signal:AbortSignal){
     const {rows:[offer]}=await c.query<{device:string|null;expires:Date;reply:string;progress_job:string|null}>(`
       SELECT o.device,o.expires,a.reply,a.progress_job FROM live_handoff_offers o
       JOIN live_handoff_answers a ON a.id=o.id WHERE o.id=$1 AND o.owner=$2 AND o.asker=$3
-      AND o.question=$4 AND o.expires>clock_timestamp() FOR UPDATE OF o`,
+      AND o.question=$4 AND o.expires>clock_timestamp() FOR UPDATE OF o NOWAIT`,
       [ticket.offer,key.recipient,ticket.sender,ticket.question])
-    const valid=(id:string|null,actor:string)=>devices.some(d=>d.id===id&&d.actor===actor&&d.expires.getTime()>Date.now())
+    const expires=(id:string|null,actor:string)=>devices.find(d=>d.id===id&&d.actor===actor)?.expires.getTime()??0
     signal.throwIfAborted()
-    const authorized=offer&&offer.expires.getTime()>Date.now()&&
-      (!team||valid(offer.device,key.recipient)&&valid(ticket.asked_by,ticket.sender))
-    const reply=authorized&&(offer.progress_job?await progressReply(c,offer.progress_job):offer.reply)
+    const until=offer&&team?Math.min(offer.expires.getTime(),expires(offer.device,key.recipient),
+      expires(ticket.asked_by,ticket.sender)):offer?.expires.getTime()??0
+    const reply=until>Date.now()&&(offer.progress_job?await progressReply(c,offer.progress_job):offer.reply)
     if(!reply){
       await c.query('UPDATE live_handoffs SET offer=NULL,asked_by=NULL WHERE id=$1',[key.id])
       return true
     }
     const done=await c.query(`UPDATE live_handoffs SET status='answered',reply=$2,rev=rev+1,
       updated=clock_timestamp(),review='{"state":"pending"}',asked_by=NULL
-      WHERE id=$1 AND expires>clock_timestamp() AND $3::timestamptz>clock_timestamp()`,[key.id,reply,offer.expires])
+      WHERE id=$1 AND expires>clock_timestamp() AND $3::timestamptz>clock_timestamp()`,[key.id,reply,new Date(until)])
     if(done.rowCount)await c.query('DELETE FROM live_handoff_offers WHERE id=$1',[ticket.offer])
     return true
   })

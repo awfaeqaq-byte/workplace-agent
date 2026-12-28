@@ -11,7 +11,7 @@ import {decide,availableFiles,commandChoices,directUrl,namedOutputs,positiveClau
 import {Workspace,localMessage,plain} from './workspace.ts'
 import {home} from './network.ts'
 import {nativeSearchSite,webIntent,webTask,type WebTask} from '../../shared/web-intent.ts'
-import {browserChoice,browserMenu,forbidsLookup} from './browser-choice.ts'
+import {asksAboutBrowsing,browserChoice,browserMenu,browsingAnswer,forbidsLookup} from './browser-choice.ts'
 import {browseLocal,pageIssue} from './local-web.ts'
 import {work,localIntent} from './work.ts'
 
@@ -271,6 +271,7 @@ export async function respondComputer(pool:Pool,session:Context,thread:ThreadDat
   const verify=()=>checkPins(pool,session,thread.pins)
   const engine=engineStatus()
   const codex=engine.provider==='codex'&&!session.device
+  const capability=!autoPlan&&asksAboutBrowsing(task)
   let automatic=!!autoPlan
   let navigation=codex?autoPlan??webTask(task,thread.turns.at(-1)):null
   const key=randomUUID()
@@ -293,13 +294,14 @@ export async function respondComputer(pool:Pool,session:Context,thread:ThreadDat
     emit({type:'step',step:recorded})
   }
   const previous=thread.turns.filter(t=>t.workspace===desk.id&&(!engine.provider||t.model===engine.model)).map(t=>({text:t.text,output:t.output}))
-  step({title:'查看独立工作区',detail:automatic?'Codex 已选择核对公开网页。':navigation?(!navigation.summarize?'本机浏览器逐步核对网页，结果仅在工作区处理。':'本机浏览器核对成功后，才将标题和可见资料交给 Codex 整理。'):
+  if(capability)step({title:'核对工作区浏览权限',detail:'未访问网站'})
+  else step({title:'查看独立工作区',detail:automatic?'Codex 已选择核对公开网页。':navigation?(!navigation.summarize?'本机浏览器逐步核对网页，结果仅在工作区处理。':'本机浏览器核对成功后，才将标题和可见资料交给 Codex 整理。'):
     engine.provider==='codex'?'Codex 根据工具返回的结果规划下一步，工作区逐步检查权限。':'本机模型将根据每一步的实际结果选择下一步'})
   const result=await desk.run(signal,step,async s=>{
     // Explicit local commands keep their original no-model route. For
     // unstructured questions let Codex choose a public lookup without
     // first collecting the contents of an unrelated page or file.
-    const selecting=!!(codex&&!navigation&&!localIntent(desk,task)&&!commandChoices(task,[]).specified.length&&browserMenu(task))
+    const selecting=!!(!capability&&codex&&!navigation&&!localIntent(desk,task)&&!commandChoices(task,[]).specified.length&&browserMenu(task))
     if(selecting){
       const lease=await desk.acquire(s)
       await verify()
@@ -317,7 +319,7 @@ export async function respondComputer(pool:Pool,session:Context,thread:ThreadDat
       const term=intent.kind==='open'?new URL(intent.target).searchParams.get('keyword'):intent.target
       step({title:'按需浏览公开网页',detail:site&&term?'在'+site+'搜索「'+term+'」':'核对 '+new URL(intent.target).hostname+' 的公开内容'})
     }
-    const answer=navigation?await browseLocal(desk,navigation,s,verify,
+    const answer=capability?{text:browsingAnswer(desk.canBrowse?'enabled':'files'),refs:[]}:navigation?await browseLocal(desk,navigation,s,verify,
       {id:thread.id,previous:thread.turns.at(-1)?.key,turn:key},
       async(evidence,signal)=>{
         summary='requested'
@@ -338,7 +340,7 @@ export async function respondComputer(pool:Pool,session:Context,thread:ThreadDat
     // prevented the summary. An explicit local command may have used none.
     const local=!automatic&&navigation&&(!summary||summary==='skipped')
     const turn:Turn={key,text:task,output:answer.text,workspace:desk.id,desk:'general',kind:'answer',title:'',
-      refs:answer.refs,steps,elapsed:Date.now()-started,model:local?'本机浏览器':engine.model,created:new Date().toISOString()}
+      refs:answer.refs,steps,elapsed:Date.now()-started,model:capability?'本机工作区':local?'本机浏览器':engine.model,created:new Date().toISOString()}
     return storeThread(pool,session,thread,{id:thread.id,pins:thread.pins,turns:[...thread.turns,turn]})
   })
   return result

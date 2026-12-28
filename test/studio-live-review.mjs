@@ -8,7 +8,6 @@ import {productionSample} from '../src/workspace-samples.ts'
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
 const peer=await launchPeer()
 peer.setMode('evidence')
-process.env.NEXUS_INTEGRATIONS=peer.path
 try{await withTestWorkbench(async({p,ctx,session,root,api,btn,settled,browser,clip,out})=>{
   const writes=[]
   p.on('request',r=>{
@@ -202,4 +201,4 @@ try{await withTestWorkbench(async({p,ctx,session,root,api,btn,settled,browser,cl
   assert.equal(peer.prompts.length,1)
   assert.equal(writes.length,1)
   console.log('PASS · scoped investigation → excerpt → explicit confirmation → review → original evidence, stale versions and drafts')
-})}finally{await peer.close()}
+},{studioPeer:peer})}finally{await peer.close()}

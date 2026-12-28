@@ -13,7 +13,7 @@ import {checkParticipantJob,type Room} from './room.ts'
 
 type Invitation={
   id:string;rev:number;request:string;recipient:TeamRole;devices:string[];acceptedBy?:string;checkedJob?:string
-  count:number;excerpts:string[];expires:number;state:GuestStatus
+  count:number;excerpts:string[];offeredAt:number;expires:number;state:GuestStatus
 }
 export type Sharing={host:Context;lines:Passage[];sent:Invitation[]}
 type Hosted=Room&{sharing:Sharing}
@@ -41,8 +41,41 @@ const valid=(r:Room,s:Context,devices:Device[],now:number):r is Hosted=>{
 function close(g:Invitation,state:GuestStatus){
   g.rev++;g.state=state;g.excerpts=[];delete g.checkedJob
 }
-export function expireInvitations(sharing:Sharing,now:number){
-  for(const g of sharing.sent)if(active(g)&&now>=g.expires)close(g,'expired')
+export type GuestWake=(tenant:string,devices:ReadonlySet<string>)=>void
+const audience=(g:Invitation)=>g.acceptedBy?[g.acceptedBy]:g.devices
+
+// Wake only the devices that could see a changed card. An acceptance also
+// removes the offer from the other original devices. A check is private.
+export function guestsChanged(before:Sharing|undefined,after:Sharing|undefined,wake?:GuestWake){
+  const host=before?.host??after?.host
+  if(!wake||!host?.device)return
+  const devices=new Set<string>()
+  const previous=new Map(before?.sent.map(g=>[g.id,g]))
+  const next=new Map(after?.sent.map(g=>[g.id,g]))
+  for(const id of new Set([...previous.keys(),...next.keys()])){
+    const old=previous.get(id),current=next.get(id)
+    if(old?.state===current?.state){
+      if(old?.checkedJob!==current?.checkedJob&&current?.acceptedBy)devices.add(current.acceptedBy)
+      continue
+    }
+    const visible=old&&active(old)?old:current&&active(current)?current:undefined
+    if(!visible)continue
+    devices.add(host.device)
+    for(const device of audience(visible))devices.add(device)
+  }
+  if(devices.size)wake(host.tenant,devices)
+}
+
+export function expireInvitations(sharing:Sharing,now:number,wake?:GuestWake){
+  const devices=new Set<string>()
+  for(const g of sharing.sent)if(active(g)&&now>=g.expires){
+    for(const device of audience(g))devices.add(device)
+    close(g,'expired')
+  }
+  if(devices.size&&sharing.host.device){
+    devices.add(sharing.host.device)
+    wake?.(sharing.host.tenant,devices)
+  }
 }
 
 // Store only complete, short statements from final captions, never the
@@ -67,7 +100,7 @@ function offer(r:Hosted,s:Context,cmd:Extract<GuestCommand,{op:'offer'}>,devices
   if(sharing.sent.length>=guestLimits.offers)fail(422,'已达本场邀请上限。')
   if(sharing.sent.some(g=>g.recipient===cmd.role&&active(g)))fail(409,'这个岗位已有邀请。请先撤回，再确认新的分享范围。')
   sharing.sent.unshift({id:randomUUID(),request:cmd.request,rev:1,state:'offered',recipient:cmd.role,devices:candidates,
-    count:excerpts.length,excerpts,expires:Math.min(now+cmd.minutes*60000,Date.parse(r.view.expires))})
+    count:excerpts.length,excerpts,offeredAt:now,expires:Math.min(now+cmd.minutes*60000,Date.parse(r.view.expires))})
 }
 
 function card(g:Invitation,peer:TeamRole,sender:boolean):GuestCard{
@@ -79,13 +112,13 @@ function card(g:Invitation,peer:TeamRole,sender:boolean):GuestCard{
 }
 
 export function registerGuests(app:FastifyInstance,pool:Pool,identity:(req:FastifyRequest)=>Promise<Context>,
-  rooms:Map<string,Room>,busy:Set<string>,sweep:()=>void){
+  rooms:Map<string,Room>,busy:Set<string>,sweep:()=>void,wake?:GuestWake){
   // The membership lock and device rows fence a concurrent revoke against a
   // check. Switch to the recipient's RLS role before reading a single job.
   async function withRoster<T>(s:Context,fn:(c:Client,devices:Device[])=>Promise<T>){
     return withTeamRoster(pool,s,fn)
   }
-  async function view(s:Context):Promise<GuestView>{
+  async function view(s:Context,invitation?:string):Promise<GuestView>{
     sweep()
     const result:GuestView={enabled:!!s.device,now:iso(Date.now()),roles:[],incoming:[],outgoing:[]}
     if(!s.device)return result
@@ -95,6 +128,7 @@ export function registerGuests(app:FastifyInstance,pool:Pool,identity:(req:Fasti
       for(const r of rooms.values()){
         if(!valid(r,s,devices,now))continue
         if(self(r,s)){
+          if(invitation)continue
           result.roles=otherTeamRoles(devices,s,now)
           result.stage={id:r.view.id,rev:r.view.rev,expires:r.view.expires,lines:r.sharing.lines.map(l=>({...l}))}
           result.outgoing=r.sharing.sent.map(g=>{
@@ -102,6 +136,7 @@ export function registerGuests(app:FastifyInstance,pool:Pool,identity:(req:Fasti
             return card({...g,state:status},g.recipient,true)
           })
         }else for(const g of r.sharing.sent){
+          if(invitation&&invitation!==g.id)continue
           if(!invited(g,s)||g.expires<=now||!active(g))continue
           result.incoming.push(card(g,r.sharing.host.actor as TeamRole,false))
         }
@@ -162,26 +197,44 @@ export function registerGuests(app:FastifyInstance,pool:Pool,identity:(req:Fasti
         }
         fail(409,'请核对当前参会状态。每份邀请仅可复查一次。')
       })
+      if(rooms.get(key)!==original)fail(409,'本次会议已失效。')
       rooms.set(key,copy)
+      guestsChanged(original.sharing,copy.sharing,wake)
     }finally{busy.delete(key)}
   }
-  app.get('/v1/meetings/guests',async req=>view(await identity(req)))
-  app.post('/v1/meetings/guests',{bodyLimit:2048},async req=>{
+  const selection=z.strictObject({invitation:z.uuid().optional()})
+  function selected(req:FastifyRequest){
+    const query=selection.safeParse(req.query)
+    if(!query.success)fail(422,'请选择一份会议邀请。')
+    if(query.data.invitation&&!req.headers['x-workspace-scope'])fail(409,'请确认本设备的工作区。')
+    return query.data.invitation
+  }
+  app.get('/v1/meetings/guests',async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store')
+    return view(await identity(req),selected(req))
+  })
+  app.post('/v1/meetings/guests',{bodyLimit:2048},async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store')
     const parsed=schema.safeParse(req.body)
     if(!parsed.success)fail(422,'请确认接收岗位、选段范围和有效期。')
     const s=await identity(req)
+    const invitation=selected(req)
+    if(invitation&&(parsed.data.id!==invitation||parsed.data.op==='offer'||parsed.data.op==='revoke'))
+      fail(422,'请仅处理当前收到的邀请。')
     await act(s,parsed.data)
-    return view(s)
+    return view(s,invitation)
   })
-  return {count:async(s:Context)=>{
-    if(!s.device||!rooms.size)return 0
+  async function pending(s:Context){
+    if(!s.device||!rooms.size)return []
     sweep()
     return withRoster(s,async(_c,devices)=>{
-      let result=0
+      const result:{id:string;at:string}[]=[]
       const now=Date.now()
       for(const r of rooms.values())if(valid(r,s,devices,now))
-        for(const g of r.sharing.sent)if(g.state==='offered'&&g.expires>now&&invited(g,s))result++
+        for(const g of r.sharing.sent)if(g.state==='offered'&&g.expires>now&&invited(g,s))
+          result.push({id:g.id,at:iso(g.offeredAt)})
       return result
     })
-  }}
+  }
+  return {pending,count:async(s:Context)=>(await pending(s)).length}
 }

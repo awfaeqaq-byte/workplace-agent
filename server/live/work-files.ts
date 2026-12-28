@@ -9,6 +9,9 @@ type Selection=NonNullable<LiveInput['workFile']>
 // team export. A version changes at every edit, a file ID only on recreation.
 export type WorkGrant={owner:Context;bindingId:string;seen:string}
 export type WorkSnapshot={text:string;version:string}
+// The deadline comes from the exact device locked in this transaction. It is
+// never saved with a grant or reused for a later run.
+type WorkAccess={grant:WorkGrant;deadline?:string}
 type FileRow={id:string;version:string;data?:Buffer}
 
 function safeText(data?:Buffer){
@@ -19,13 +22,16 @@ function safeText(data?:Buffer){
   }catch{/* Invalid UTF-8 is not a usable source. */}
 }
 
-async function file(c:Client,owner:Context,name:string,requested:{version:string}|{bindingId:string},read:boolean){
+async function file(c:Client,owner:Context,name:string,requested:{version:string}|{bindingId:string},read:boolean,deadline='infinity'){
   await setScope(c,owner.tenant,'computer-'+owner.actor)
   const byVersion='version' in requested
-  const {rows:[row]}=await c.query<FileRow>(`
-    SELECT live_file_id AS id, version${read?',data':''}
-    FROM work_files WHERE key=$1 AND name=$2 AND ${byVersion?'version':'live_file_id'}=$3
-    FOR SHARE`,[name.normalize('NFC').toLowerCase(),name,byVersion?requested.version:requested.bindingId])
+  // A file edit can hold the row past device expiry. Apply the time check
+  // after taking the share lock, before bytes or version leave PostgreSQL.
+  const {rows:[row]}=await c.query<FileRow>(`WITH held AS MATERIALIZED (
+      SELECT live_file_id AS id, version${read?',data':''}
+      FROM work_files WHERE key=$1 AND name=$2 AND ${byVersion?'version':'live_file_id'}=$3 FOR SHARE
+    ) SELECT * FROM held WHERE $4::timestamptz>clock_timestamp()`,
+    [name.normalize('NFC').toLowerCase(),name,byVersion?requested.version:requested.bindingId,deadline])
   await setScope(c,owner.tenant,'live-'+owner.actor)
   return row
 }
@@ -42,23 +48,22 @@ export async function bindWorkFile(c:Client,s:Context,selection:Selection):Promi
 
 // Run before narrowing to the row-level-security scope. Invalid credentials
 // are an expected reason to pause. Storage failures must roll back normally.
-export async function sourceAuthority(c:Client,tenant:string,scope:string,grant?:WorkGrant|null){
-  if(!grant||grant.owner.tenant!==tenant||'live-'+grant.owner.actor!==scope)return false
+export async function sourceAuthority(c:Client,tenant:string,scope:string,grant?:WorkGrant|null):Promise<WorkAccess|undefined>{
+  if(!grant||grant.owner.tenant!==tenant||'live-'+grant.owner.actor!==scope)return
   try{
-    await checkSession(c,grant.owner)
-    return true
+    return {grant,deadline:await checkSession(c,grant.owner)}
   }catch(e){
-    if([401,403,409].includes((e as {statusCode?:number}).statusCode??0))return false
+    if([401,403,409].includes((e as {statusCode?:number}).statusCode??0))return
     throw e
   }
 }
-export async function workSnapshot(c:Client,selection:Selection,grant:WorkGrant):Promise<WorkSnapshot|undefined>{
-  const current=await file(c,grant.owner,selection.name,grant,true)
+export async function workSnapshot(c:Client,selection:Selection,{grant,deadline}:WorkAccess):Promise<WorkSnapshot|undefined>{
+  const current=await file(c,grant.owner,selection.name,grant,true,deadline)
   const text=safeText(current?.data)
   if(text)return {text,version:current.version}
 }
-export async function workVersion(c:Client,selection:Selection,grant:WorkGrant){
-  return (await file(c,grant.owner,selection.name,grant,false))?.version
+export async function workVersion(c:Client,selection:Selection,{grant,deadline}:WorkAccess){
+  return (await file(c,grant.owner,selection.name,grant,false,deadline))?.version
 }
 export async function saveGrant(c:Client,id:string,value:WorkGrant|null){
   await c.query('UPDATE live_jobs SET work_binding=$1 WHERE id=$2',[value,id])

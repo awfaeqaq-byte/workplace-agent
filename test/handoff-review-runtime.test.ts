@@ -16,6 +16,7 @@ import {initHandoffs} from '../server/live/handoff.ts'
 import {replyCheck,reviewNextHandoff} from '../server/live/handoff-review.ts'
 import {recheckLocalSource} from '../server/live/investigate.ts'
 import {startLiveRuntime} from '../server/live/runtime.ts'
+import {crossDeadline} from './fixtures/live-deadline.ts'
 
 const dir=await mkdtemp(join(tmpdir(),'nexus-reply-runtime-'))
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_'))delete process.env[key]
@@ -127,6 +128,57 @@ test('已授权的工作文件 · 新设备接替原岗位不能继承已失效�
   assert.equal(calls,0)
   assert.deepEqual(await read(id),{state:'blocked'})
 })
+
+for(const phase of ['取证','交付'] as const){
+  test('已授权的工作文件 · 复核'+phase+'等锁时原设备到期，另一台同岗设备不能接力',async()=>{
+    const [file]=await new WorkFiles(pool,owner).put('合约.txt',Buffer.from(input.notes))
+    const job=await create({...input,notes:'',workFile:{name:file.name,version:file.version,confirmed:true}})
+    const id=await enqueue(job)
+    await pool.query("INSERT INTO team_devices(id,tenant,actor,label,secure) VALUES($1,$2,'lin','另一台设备',false)",
+      [randomUUID(),owner.tenant])
+    let calls=0
+    await crossDeadline(pool,['device',owner.device!],['file',file.name],async lock=>{
+      if(phase==='取证')await lock()
+      return reviewNextHandoff(pool,signal,async(j,s)=>{
+        calls++
+        const run=await recheckLocalSource(j,s)
+        if(phase==='交付')await lock()
+        return run
+      })
+    })
+    assert.equal(calls,phase==='取证'?0:1)
+    assert.deepEqual(await read(id),{state:'blocked'})
+    const {rows:[row]}=await pool.query('SELECT body FROM live_jobs WHERE id=$1',[job.id])
+    assert.equal(row.body.rev,job.rev)
+    assert.equal(row.body.book.checks,1)
+  })
+}
+
+for(const target of ['工单','约定时刻','对方设备'] as const){
+  test('复核取证 · 等文件锁时跨过'+target+'期限，取消额外调查，不占用复核租约',async()=>{
+    const [file]=await new WorkFiles(pool,owner).put('条款.txt',Buffer.from(input.notes))
+    const job=await create({...input,notes:'',workFile:{name:file.name,version:file.version,confirmed:true}})
+    const id=await enqueue(job)
+    const {rows:[legal]}=await pool.query("SELECT id FROM team_devices WHERE actor='legal'")
+    let calls=0
+    await crossDeadline(pool,target==='工单'?['ticket',id]:target==='约定时刻'?['job',job.id]:['device',legal.id],
+      ['file',file.name],async lock=>{
+        await lock()
+        return reviewNextHandoff(pool,signal,async(j,s)=>{calls++;return recheckLocalSource(j,s)})
+      })
+    assert.equal(calls,0)
+    assert.deepEqual(await current(),job)
+    const {rows:[ticket]}=await pool.query('SELECT review_token,review_until FROM live_handoffs WHERE id=$1',[id])
+    assert.deepEqual(ticket,{review_token:null,review_until:null})
+    if(target==='对方设备')assert.deepEqual(await read(id),{state:'blocked'})
+    if(target==='约定时刻'){
+      const regular=await runRegular()
+      assert.equal(await review(),true)
+      assert.equal((await read(id) as {mode:string}).mode,'merged')
+      assert.deepEqual(await current(),regular)
+    }
+  })
+}
 
 test('答复只选择核对事项，时长、价格或指令均不作为执行依据',()=>{
   assert.equal(replyCheck(input.notes,'核对账期',reply),'credit')
@@ -241,6 +293,92 @@ test('复核中恰逢原职责到期，先正常调查，再用新结果合并�
   assert.equal(saved?.state,'done')
   assert.equal(saved.mode,'merged')
 })
+
+for(const target of ['职责','工单'] as const){
+  const lock=target==='职责'?'SELECT pg_backend_pid() AS pid FROM live_jobs WHERE id=$1 FOR UPDATE':
+    'SELECT pg_backend_pid() AS pid FROM live_handoffs WHERE id=$1 FOR UPDATE'
+
+  test('复核领取 · 队首'+target+'暂被锁定，先核另一项，解锁后仍各自只核一次',async()=>{
+    const a=await create(),first=await enqueue(a)
+    const b=await create({...input,goal:'确认另一份合同的账期'}),second=await enqueue(b)
+    const blocker=await pool.connect()
+    try{
+      await blocker.query('BEGIN')
+      await blocker.query(lock,[target==='职责'?a.id:first])
+      const pending=review()
+      try{
+        assert.equal(await Promise.race([pending,wait(1200,'阻塞',{ref:false})]),true)
+        assert.equal((await read(first))?.state,'pending')
+        assert.equal((await read(second))?.state,'done')
+      }finally{
+        await blocker.query('ROLLBACK')
+        await pending
+      }
+    }finally{blocker.release()}
+    assert.equal(await review(),true)
+    assert.equal((await read(first))?.state,'done')
+    assert.equal(await review(),false)
+    const {jobs}=await readLive(pool,owner)
+    assert.deepEqual(jobs.map(j=>j.book?.checks),[2,2])
+  })
+
+  test('复核交付 · 等待'+target+'锁时跨过原约定时刻，放弃在途报告并合并到到期调查',async()=>{
+    const job=await create(),id=await enqueue(job)
+    await crossDeadline(pool,['job',job.id],target==='职责'?['job',job.id]:['ticket',id],acquire=>
+      reviewNextHandoff(pool,signal,async(j,s)=>{
+        const result=await recheckLocalSource(j,s)
+        await acquire()
+        return result
+      }))
+    assert.equal((await read(id))?.state,'pending')
+    assert.deepEqual(await current(),job)
+    const regular=await runRegular()
+    assert.equal(await review(),true)
+    assert.equal((await read(id) as {mode:string}).mode,'merged')
+    assert.deepEqual(await current(),regular)
+    assert.equal(regular.book?.checks,2)
+  })
+}
+
+for(const target of ['原约定','工单','租约','对方设备'] as const){
+  test('复核交付 · 批次入库途中'+target+'到期，全部答复与报告一起回滚',async()=>{
+    const job=await create(),first=await enqueue(job),second=await enqueue(job)
+    // The first completed row waits past the deadline. Checking the clock
+    // only before its UPDATE would leave the first half of the batch applied.
+    await pool.query(`
+      CREATE FUNCTION hold_review() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          PERFORM pg_sleep(0.55);
+          RETURN NEW;
+        END $$;
+      CREATE TRIGGER hold_review BEFORE UPDATE OF review ON live_handoffs
+        FOR EACH ROW WHEN (NEW.review->>'state'='done') EXECUTE FUNCTION hold_review();
+    `)
+    const limit={
+      原约定:"UPDATE live_jobs SET ready_at=clock_timestamp()+interval '400 milliseconds' WHERE id=$1",
+      工单:"UPDATE live_handoffs SET expires=clock_timestamp()+interval '400 milliseconds' WHERE job=$1",
+      租约:"UPDATE live_handoffs SET review_until=clock_timestamp()+interval '400 milliseconds' WHERE job=$1",
+      对方设备:"UPDATE team_devices SET expires_at=clock_timestamp()+interval '400 milliseconds' WHERE actor='legal' AND tenant=$1"
+    }
+    try{
+      await reviewNextHandoff(pool,signal,async(j,s)=>{
+        const result=await recheckLocalSource(j,s)
+        await pool.query(limit[target],[target==='对方设备'?owner.tenant:j.id])
+        return result
+      })
+    }finally{await pool.query('DROP TRIGGER hold_review ON live_handoffs; DROP FUNCTION hold_review()')}
+    assert.deepEqual(await current(),job)
+    for(const id of [first,second])assert.equal((await read(id))?.state,target==='对方设备'?'blocked':'pending')
+    if(target==='工单'||target==='对方设备')assert.equal(await review(),false)
+    else{
+      const regular=target==='原约定'?await runRegular():undefined
+      assert.equal(await review(),true)
+      for(const id of [first,second])assert.equal((await read(id) as {mode:string}).mode,regular?'merged':'local')
+      if(regular)assert.deepEqual(await current(),regular)
+      assert.equal((await current()).book?.checks,2)
+    }
+  })
+}
 
 test('领取中途重启，租约过期后只有新实例能提交；主动关闭则立即释放租约',async()=>{
   const job=await create(),id=await enqueue(job)

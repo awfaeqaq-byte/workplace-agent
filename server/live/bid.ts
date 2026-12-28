@@ -2,7 +2,7 @@ import {z} from 'zod'
 import type {LiveJob,LiveRun} from '../../shared/live.ts'
 import {bidColumns,bidPhase,receiptFields,type BidGrant,type BidRecord,type BidRevision,type BidReport} from '../../shared/bid.ts'
 import {runRules} from '../../shared/monitor.mjs'
-import {readFeed} from './feed.ts'
+import {localInput} from './feed.ts'
 import {sensitive} from '../chat/content.ts'
 import {decideFollowUp} from './decisions.ts'
 import {hash,looksInjected} from './research-review.ts'
@@ -179,7 +179,7 @@ export async function investigateBid(job:LiveJob,signal:AbortSignal):Promise<Liv
   if(job.policy||job.crm||job.query||job.urls.length||job.research||job.onSignal)throw Error('投标职责只查本人授权的本机公告档案。')
   const target=bidScope(b)
   const at=new Date().toISOString(),today=iso(Date.parse(at)+8*3600000)
-  const raw=job.feed?await readFeed(job.id):job.notes
+  const {text:raw,feedVersion}=await localInput(job,signal)
   signal.throwIfAborted()
   if(!raw||raw.length>30000||sensitive(raw))throw Error('请检查公告档案是否完整、可读且不含敏感凭据。')
   const prev=job.runs[0],old=prev?.bid?.target===target?prev.bid:undefined
@@ -201,7 +201,7 @@ export async function investigateBid(job:LiveJob,signal:AbortSignal):Promise<Liv
   const evidence=[b.receipt,...r.records.map(v=>v.no+' 第 '+v.version+' 版 · '+v.publisher+' · '+v.date+'\n'+v.text)]
     .map((excerpt,i)=>({url:'',title:i?b.archive+' · '+r.records[i-1].row:'本人提供的投标回执',excerpt,at,digest:hash(excerpt)}))
   const steps=['核对投标回执',old?'重读同一档案':'首轮回查存量','核实主体与标段','比对公告版本']
-  const report:LiveRun={goal:job.goal,at,bid:r,summary:'投标结果核验 · '+bidPhase[state]+'。'+reason,findings:[],next:[],changes:[],evidence,
+  const report:LiveRun={goal:job.goal,at,feedVersion,bid:r,summary:'投标结果核验 · '+bidPhase[state]+'。'+reason,findings:[],next:[],changes:[],evidence,
     metrics:[],warnings:[],steps,reused:false,trace:['仅核对导入的投标回执和公告档案。未访问采购平台、联网搜索或操作外部系统。',
       '档案共 '+r.checked+' 行，目标匹配 '+r.matched+' 行，折叠同文重复 '+r.duplicates+' 行。未将其他标段或相似企业名称作为依据。']}
   if(winner){

@@ -1,6 +1,6 @@
-import {useState} from 'react'
+import {useRef,useState} from 'react'
 import {ChevronDown,FileSearch,LockKeyhole,RotateCcw,Sparkles} from 'lucide-react'
-import type {PeerSource,PeerWork} from '../shared/peer-work.ts'
+import type {PeerAttempt,PeerSource,PeerWork} from '../shared/peer-work.ts'
 import type {Actions,Ticket} from './PeerPanel.tsx'
 import {time} from './HandoffScope.tsx'
 
@@ -11,6 +11,20 @@ export const sources={
   both:'问答 + 项目模块、Git 摘要和任务统计',
 } satisfies Record<PeerSource,string>
 
+// Retain an uncertain click only in its form. A confirmed new investigation
+// gets a fresh ID even when the user deliberately selects the same scope.
+type Submission=Extract<Parameters<Actions['send']>[0],{op:'investigate'|'delegate'|'permit'}>
+export function usePeerSubmission(send:Actions['send']){
+  const pending=useRef<{key:string;attempt:PeerAttempt}|undefined>(undefined)
+  return async(cmd:Submission)=>{
+    const key=JSON.stringify(cmd)
+    if(pending.current?.key!==key)pending.current={key,attempt:{id:crypto.randomUUID(),issuedAt:Date.now()}}
+    const ok=await send({...cmd,attempt:pending.current.attempt})
+    if(ok)pending.current=undefined
+    return ok
+  }
+}
+
 function Scope({source,change}:{source:PeerSource;change:(v:PeerSource)=>void}){
   return <label className="live-field">交给 Codex 的资料
     <select value={source} onChange={e=>change(e.target.value as PeerSource)}>
@@ -20,6 +34,7 @@ function Scope({source,change}:{source:PeerSource;change:(v:PeerSource)=>void}){
 }
 
 export function Delegate({peers,busy,send}:Actions&{peers:string[]}){
+  const submit=usePeerSubmission(send)
   const [from,setFrom]=useState('')
   const [source,setSource]=useState<PeerSource>('question')
   const [receipt,setReceipt]=useState(false)
@@ -43,7 +58,7 @@ export function Delegate({peers,busy,send}:Actions&{peers:string[]}){
       </span>
     </label>}
     <button className="btn primary" disabled={!selected}
-      onClick={()=>void send({op:'delegate',from:selected,source,mode})}>
+      onClick={()=>void submit({op:'delegate',from:selected,source,mode})}>
       <Sparkles size={15}/>{mode==='receipt'?'授权一次调查并回传统计':'授权一次调查，仅留草稿'}
     </button>
   </fieldset>
@@ -51,25 +66,28 @@ export function Delegate({peers,busy,send}:Actions&{peers:string[]}){
 
 const status={
   waiting:'等对方答复后再复核',queued:'等待 Codex 处理',running:'Codex 正在核对',
-  failed:'未能完成',ready:'本地结果',sending:'正在回传统计',sent:'已回传统计',
+  confirming:'调查已完成，等待中继核对工单',failed:'未能完成',ready:'本地结果',sending:'正在回传统计',sent:'已回传统计',
 } satisfies Record<PeerWork['status'],string>
 
 // An offline mailbox cannot confirm the original text. Keep local cancellation
 // available without displaying cached questions or model results.
 export function OfflineWork({work,send,busy}:Actions&{work:PeerWork[]}){
-  const active=work.filter(w=>['waiting','queued','running','sending'].includes(w.status))
+  const active=work.filter(w=>['waiting','queued','running','confirming','sending'].includes(w.status))
   if(!active.length)return null
   return <section className="ho-preview">
     <b>本机仍有 {active.length} 项任务</b>
+    {active.some(w=>w.status==='confirming')&&<small>结果暂存在本机。重连后会核对原工单和授权，无需重新调查。</small>}
     {active.map(w=><div key={w.id} className="ho-line">
-      <small>{status[w.status]} · {time(w.updated)} · {w.mode==='receipt'?'自动回传统计':sources[w.source]}</small>
-      <button className="text-button ho-danger" disabled={busy} onClick={()=>void send({op:'discard',id:w.id})}>取消本机任务</button>
+      <small id={'offline-work-'+w.id}>工单 {w.id.slice(0,6)} · {w.status==='sending'?'等待核对回执是否送达':status[w.status]} · {time(w.updated)} · {w.mode==='receipt'?'自动回传统计':sources[w.source]}</small>
+      <button className="text-button ho-danger" aria-describedby={'offline-work-'+w.id} disabled={busy}
+        onClick={()=>void send({op:'discard',id:w.id})}>取消本机任务</button>
     </div>)}
     <small>取消后不会继续处理或重发。已送达的内容无法收回。</small>
   </section>
 }
 
 export function Investigation({item,work,own,busy,send}:Actions&{item:Ticket;work?:PeerWork;own:boolean}){
+  const submit=usePeerSubmission(send)
   const [source,setSource]=useState<PeerSource>(work?.source??'question')
   const [choosing,setChoosing]=useState(false)
   const waiting=own&&item.status==='pending'
@@ -78,7 +96,7 @@ export function Investigation({item,work,own,busy,send}:Actions&{item:Ticket;wor
   const completed=work?.status==='ready'||work?.status==='sent'
   const canChoose=canStart&&(!work||work.status==='failed'||completed)
   async function start(){
-    if(await send({op:'investigate',id:item.id,source}))setChoosing(false)
+    if(await submit({op:'investigate',id:item.id,source}))setChoosing(false)
   }
   if(!work&&!canStart)return null
   return <div className="peer-work">

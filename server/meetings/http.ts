@@ -11,7 +11,7 @@ import {feishuApp,feishuJoin,feishuMeetings,type FeishuFactory,type FeishuLine} 
 import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
 import {registerBriefs} from './brief.ts'
 import {registerMedia} from './media-http.ts'
-import {appendPassages,expireInvitations,registerGuests} from './guests.ts'
+import {appendPassages,expireInvitations,guestsChanged,registerGuests,type GuestWake} from './guests.ts'
 import {confirmFollowup,expireConfirmations} from './followup.ts'
 import {meetingProgress} from './progress.ts'
 
@@ -26,7 +26,7 @@ const cmd=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('caption'),...event}),
   z.strictObject({op:z.literal('verify'),...event,text:event.text.max(1600).refine(x=>!/\r|\n/.test(x)),
     index:z.number().int().min(0).max(roomLimits.events-1),confirmed:z.literal(true),process:z.boolean()}),
-  z.strictObject({op:z.literal('end'),...id,deliveryId:z.uuid().optional()}),
+  z.strictObject({op:z.literal('end'),...id,deliveryId:z.uuid().toLowerCase().optional()}),
   z.strictObject({op:z.enum(['revoke','issue','disconnect']),...id})
 ])
 const push=z.strictObject({...event,ticket:z.uuid()})
@@ -39,23 +39,25 @@ const nextTicket=(r:Room,now:number)=>{
 
 // The token only narrows existing access. It does not replace the session,
 // bypass role checks, or allow the sender to read other workplace details.
-export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean=()=>false,feishuFactory?:FeishuFactory){
+export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean=()=>false,feishuFactory?:FeishuFactory,wake?:GuestWake){
   const feishu=feishuMeetings(feishuFactory)
   const rooms=new Map<string,Room>(),busy=new Set<string>()
   const closing=new Set<string>(),revoking=new Set<string>()
+  const release=(key:string,r:Room)=>{
+    rooms.delete(key)
+    guestsChanged(r.sharing,undefined,wake)
+    void feishu.stop(r.view.id)
+    revoking.delete(r.view.id)
+    closing.delete(r.view.id)
+    void stopMedia(r.view.id).catch(()=>{})
+  }
   const sweep=()=>{
     const now=Date.now()
     for(const [key,r] of rooms)if(!busy.has(key)){
-      if(Date.parse(r.view.expires)<=now){
-        rooms.delete(key)
-        void feishu.stop(r.view.id)
-        revoking.delete(r.view.id)
-        closing.delete(r.view.id)
-        void stopMedia(r.view.id).catch(()=>{})
-      }
+      if(Date.parse(r.view.expires)<=now)release(key,r)
       else{
         if(r.permit&&r.permit.expires<=now)delete r.permit
-        if(r.sharing)expireInvitations(r.sharing,now)
+        if(r.sharing)expireInvitations(r.sharing,now,wake)
       }
     }
   }
@@ -159,12 +161,19 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
           else delete room.deliveryId
           await closeRoom(c,room,now,command.op==='revoke')
         }
+        // Revocation can begin while this batch is blocked on a job row.
+        // Discard both the database changes and the cloned transcript.
+        if(command.op!=='revoke'&&revoking.has(room.view.id))fail(409,'本场正在撤销授权，未提交此段。')
         if(Date.parse(room.view.expires)<=Date.now())fail(409,'会议授权已到期，未提交此段。')
         room.view.rev++
         return room
       })
+      // Device termination can dispose a room while an action is returning
+      // from its transaction. A stale copy must never recreate that room.
+      if(rooms.get(key)!==original)fail(409,'本次会议已失效。')
       rooms.set(key,current)
       if(command.op==='end'||command.op==='revoke'){
+        guestsChanged(original?.sharing,undefined,wake)
         leaving??=feishu.stop(current.view.id)
         noteClosed(s,current.view,original?.transcript)
         if(leaving&&!await Promise.race([leaving,wait(1500,false,{ref:false})]))current.view.checkFeishuRoster=true
@@ -235,5 +244,20 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
     const result=await apply(await identity(req),{op:'caption',...rest},ticket)
     return {accepted:true,rev:result.room!.rev,ticket:result.ticket}
   })
-  return registerGuests(app,pool,identity,rooms,busy,sweep)
+  function expire(s:Context){
+    const device=s.device
+    if(!device)return
+    const key=owner(s),r=rooms.get(key)
+    if(r)release(key,r)
+    // The host may need to remove a pending or a joined recipient. Do not
+    // widen a previous offer to a new device, or send why a device left.
+    const hosts=new Set<string>()
+    for(const {sharing} of rooms.values()){
+      if(!sharing?.host.device||sharing.host.tenant!==s.tenant)continue
+      if(sharing.sent.some(g=>g.state==='joined'?g.acceptedBy===device:
+        g.state==='offered'&&g.devices.length===1&&g.devices[0]===device))hosts.add(sharing.host.device)
+    }
+    if(hosts.size)wake?.(s.tenant,hosts)
+  }
+  return {...registerGuests(app,pool,identity,rooms,busy,sweep,wake),expire}
 }

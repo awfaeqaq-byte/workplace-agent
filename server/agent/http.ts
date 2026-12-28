@@ -26,7 +26,7 @@ const human=z.discriminatedUnion('type',[
 ])
 const control=stamp.extend({op:z.enum(['take','release','stop','close'])})
 const upload=stamp.extend({name:z.string().min(1).max(140),base64:z.base64().max(550000)})
-const input=stamp.extend({input:human})
+const input=stamp.extend({input:human,frame:z.string().regex(/^[0-9a-f-]{36}\.[1-9][0-9]{0,11}$/).optional()})
 const command=stamp.extend({command:z.string().min(1).max(480)})
 const task=stamp.extend({goal:z.string().trim().min(2).max(1200)})
 const work=z.union([task,stamp.extend({program:z.record(z.string(),z.unknown()),output:z.string().min(1).max(140).optional()})])
@@ -101,11 +101,13 @@ export function registerWorkspaces(app:FastifyInstance,auth:(req:FastifyRequest)
   })
   app.get('/v1/workspace/frame',async(req,res)=>{
     const {id}=peek.parse(req.query)
-    const {desk}=await scope(req)
+    const {desk,client}=await scope(req)
     const epoch=desk.version
     const box=desk.focusBox
     const jpg=await guarded(()=>desk.frame(id))
     if(desk.closed||desk.version!==epoch)fail(409)
+    const frame=desk.frameCode(client,jpg)
+    if(frame)res.header('X-Nexus-Frame',frame)
     if(box&&box===desk.focusBox)res.header('X-Nexus-Target',[box.x,box.y,box.width,box.height].map(Math.round).join(','))
     return res.type('image/jpeg').header('Cross-Origin-Resource-Policy','same-origin').send(jpg)
   })
@@ -125,7 +127,7 @@ export function registerWorkspaces(app:FastifyInstance,auth:(req:FastifyRequest)
   app.post('/v1/workspace/input',async req=>{
     const data=input.parse(req.body)
     const {desk,client}=await scope(req)
-    await guarded(()=>desk.input(client,data,data.input))
+    await guarded(()=>desk.input(client,data,data.input,data.frame))
     return desk.view(client)
   })
   app.post('/v1/workspace/command',async req=>{

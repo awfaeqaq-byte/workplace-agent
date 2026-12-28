@@ -1,5 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
 import {statements,dayAt} from '../shared/meeting-room.ts'
 import {ingest,openRoom,recordSpeech,verifySpeech} from '../server/meetings/room.ts'
 import type {Client,Context} from '../server/store.ts'
@@ -57,11 +58,30 @@ test('入会 · 改期解析采用新时间，二选一的日期不自动建立�
   assert.equal(parse('许宁：我明天或后天下午三点核对合同。')[0].kind,'ask')
 })
 
+test('入会 · 重传已人工核对的同一段声音不会追加旧转写，也不能改内容',async()=>{
+  const now=Date.parse(stamp),eventId=randomUUID()
+  const c={query:()=>assert.fail('未核对的声音不能触发职责写入')} as unknown as Client
+  const s:Context={tenant:'fixture',actor:'director',rev:1}
+  const room=await openRoom(c,{consent:true,auto:true,minutes:true},now)
+  const raw={at:0,source:'mic' as const,text:'许宁：我明天下午三点核对合同。'}
+  assert.equal(recordSpeech(room,eventId,raw),true)
+  const text='许宁：明天下午三点能核对合同吗？'
+  await verifySpeech(c,s,room,{eventId:randomUUID(),index:0,text,process:false},now+1000)
+  assert.equal(recordSpeech(room,eventId.toUpperCase(),raw),false)
+  assert.throws(()=>recordSpeech(room,eventId.toUpperCase(),{...raw,text}),/同一字幕编号/)
+  assert.equal(room.view.created,0)
+  assert.equal(room.view.batches,1)
+  assert.deepEqual(room.transcript,[{at:0,source:'caption',reviewed:true,text}])
+})
+
 test('入会 · 同人异单不能改期，补改旧语音也不能覆盖较新的提醒',async()=>{
   const now=Date.parse(stamp)
   const db=new Map<string,LiveJob>()
   const s:Context={tenant:'fixture',actor:'director',rev:1}
   const c={query:async(sql:string,args:unknown[])=>{
+    if(sql.startsWith('SELECT pg_advisory_xact_lock'))return {rows:[]}
+    if(sql.includes("SELECT id,body->>'notes' notes,body->>'status' status FROM live_jobs"))
+      return {rows:[...db.values()].map(({id,notes,status})=>({id,notes,status}))}
     if(sql.startsWith('SELECT body FROM live_jobs'))return {rows:[{body:structuredClone(db.get(String(args[0])))}]}
     if(sql.startsWith('INSERT INTO live_jobs'))db.set(String(args[0]),structuredClone(args[4]) as LiveJob)
     else if(sql.startsWith('UPDATE live_jobs'))db.set(String(args[2]),structuredClone(args[1]) as LiveJob)

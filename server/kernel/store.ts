@@ -12,6 +12,7 @@ import {canRun,catalog,cleanResponse,hash,publicModels,publicServices,requireSer
 import {listRemote,matchRemote} from './mcp.ts'
 import {previousTrial,reusableMethods} from './reuse.ts'
 import {equipmentRecap} from './report-recap.ts'
+import {priorRequest,registerRequest} from './request-keys.ts'
 
 export const scope=(s:Context)=>'studio-'+s.actor
 export const enterprise=(s:Context)=>s.device?s.tenant:undefined
@@ -24,7 +25,8 @@ export const now=()=>new Date().toISOString()
 export type Row={id:string;body:Run;input:Intent|null;identity:Context;attempted:boolean;key:string;digest:string;lease:string|null;examples:SkillExample[];ref:Intent['source']|null}
 export const event=(run:Run,v:Omit<TraceEntry,'at'>)=>{
   run.trace.push({...v,at:now()})
-  if(run.trace.length>64)run.trace.splice(1,run.trace.length-64)
+  // Preserve the original commission and the single crash recovery marker.
+  if(run.trace.length>64)run.trace.splice(run.trace[1].tool==='recover'?2:1,run.trace.length-64)
 }
 export async function initStudio(pool:Pool){
   await tx(pool,async c=>{
@@ -48,14 +50,25 @@ export async function initStudio(pool:Pool){
       );
       CREATE INDEX IF NOT EXISTS studio_watch_due ON studio_watches(next_at) WHERE next_at IS NOT NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS studio_name ON studio_skills(tenant,scope,lower(body->>'title'));
+      CREATE TABLE IF NOT EXISTS studio_request_keys(
+        tenant text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,scope text NOT NULL,
+        kind text NOT NULL CHECK(kind IN ('create','track')),request uuid NOT NULL,
+        PRIMARY KEY(tenant,scope,kind,request)
+      );
+      INSERT INTO studio_request_keys(tenant,scope,kind,request)
+        SELECT tenant,scope,'create',key FROM studio_runs
+        UNION ALL
+        SELECT tenant,scope,'track',request::uuid FROM studio_watches WHERE pg_input_is_valid(request,'uuid')
+        ON CONFLICT DO NOTHING;
     `)
-    for(const table of ['studio_runs','studio_skills','studio_watches']){
+    for(const table of ['studio_runs','studio_skills','studio_watches','studio_request_keys']){
+      const grants=table==='studio_request_keys'?'SELECT,INSERT':'SELECT,INSERT,DELETE,UPDATE'
       await c.query(`ALTER TABLE `+table+` ENABLE ROW LEVEL SECURITY;
         DROP POLICY IF EXISTS studio_owner ON `+table+`;
         CREATE POLICY studio_owner ON `+table+` TO nexus_desk
           USING(tenant=current_setting('nexus.tenant',true) AND scope=current_setting('nexus.scope',true))
           WITH CHECK(tenant=current_setting('nexus.tenant',true) AND scope=current_setting('nexus.scope',true));
-        GRANT SELECT,INSERT,DELETE,UPDATE ON `+table+` TO nexus_desk;`)
+        GRANT `+grants+` ON `+table+` TO nexus_desk;`)
     }
   })
 }
@@ -129,6 +142,10 @@ export async function checkSource(c:Client,s:Context,src:Intent['source']|null){
   if(!result.rowCount)fail(409,'资料版本有变化，已停止本次计算。请重新选择。')
 }
 export type Projection={view:'list';run?:string;tools?:'1'}
+export function currentWatchOutput(w:StudioWatch,currentFile:boolean,currentSkill:boolean){
+  return currentFile&&currentSkill&&(w.status==='running'||w.status==='waiting')?w.output:undefined
+}
+
 export async function readStudio(pool:Pool,s:Context,view?:Projection):Promise<StudioState>{
   const state=await owned(pool,s,async c=>{
     // The history list never needs old worksheets, approval parameters,
@@ -172,26 +189,22 @@ export async function readStudio(pool:Pool,s:Context,view?:Projection):Promise<S
     const prior=view?.run===r.id?state.previous:undefined
     return {...r,...(method?{repeatedVersions:method.versions}:{}),...(prior?{previousTrial:prior}:{})}
   })
-  const watches=state.tracking.map(w=>{
+  const watches=state.tracking.map(row=>{
+    const w={...row,skill:row.skill.toLowerCase()}
     const head=w.history[0]
-    if(w.output&&(!files.some(f=>f.name===w.name&&f.version===head?.version)||
-      !state.skills.some(sk=>sk.id===w.skill&&sk.rev===w.skillRev&&sk.enabled)))
-      return {...w,output:undefined}
-    return w
+    const output=currentWatchOutput(w,files.some(f=>f.name===w.name&&f.version===head?.version),
+      state.skills.some(sk=>sk.id===w.skill&&sk.rev===w.skillRev&&sk.enabled))
+    return {...w,output}
   })
   return {actor:s.actor,runs,watches,skills:state.skills,files,jobs,servers:publicServices(config),models:publicModels(config),setupIssue:config.issue}
 }
 
 const lock=async(c:Client,s:Context)=>{await c.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[s.tenant,scope(s)])}
 type Create=Extract<StudioCommand,{op:'create'}>
-async function findPrior(c:Client,cmd:Create){
-  const {rows:[prior]}=await c.query<Pick<Row,'id'|'digest'>>('SELECT id,digest FROM studio_runs WHERE key=$1',[cmd.key])
-  if(prior&&prior.digest!==hash(cmd.input))fail(409,'相同操作号不能用于不同的委托。')
-  return prior?.id
-}
 export async function enqueue(pool:Pool,s:Context,cmd:Create){
   const {input:i}=cmd
-  const existing=await owned(pool,s,c=>findPrior(c,cmd))
+  const digest=hash(i)
+  const existing=await owned(pool,s,c=>priorRequest(c,'create',cmd.key,digest))
   if(existing)return existing
   const cfg=await catalog(s.actor,enterprise(s))
   const selected=publicModels(cfg).find(m=>m.id===i.model)
@@ -215,14 +228,15 @@ export async function enqueue(pool:Pool,s:Context,cmd:Create){
   }
   return owned(pool,s,async c=>{
     await lock(c,s)
-    const prior=await findPrior(c,cmd)
+    const prior=await priorRequest(c,'create',cmd.key,digest)
     if(prior)return prior
     const quota=await c.query("SELECT count(*) AS n,count(due) AS open FROM studio_runs")
     if(+quota.rows[0].open>=6||+quota.rows[0].n>=60)fail(409,'最多同时保留 6 个未完成任务、60 条记录。请先整理历史记录。')
     await checkSkill(c,i)
     await checkSource(c,s,i.source)
+    await registerRequest(c,s.tenant,scope(s),'create',cmd.key)
     await c.query(`INSERT INTO studio_runs(id,tenant,scope,key,digest,identity,body,input,ref,examples,due)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[id,s.tenant,scope(s),cmd.key,hash(i),ref(s),r,i,
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[id,s.tenant,scope(s),cmd.key,digest,ref(s),r,i,
         i.source.kind==='note'?null:i.source,JSON.stringify(i.examples??[]),due])
     return id
   })
@@ -234,12 +248,16 @@ async function getRun(c:Client,id:string,rev:number){
   if(row.body.rev!==rev)fail(409,'任务已更新，请按最新状态操作。')
   return row
 }
-export async function writeRow(c:Client,row:Row,due:string|null=null){
+export async function writeRow(c:Client,row:Row,due:string|null=null,heldLease?:string){
   const {body:r}=row
   r.rev++;r.updated=now()
-  await c.query(`UPDATE studio_runs SET body=$2,due=$3,lease=$4,attempted=$5,
-    input=CASE WHEN $3::timestamptz IS NULL THEN NULL ELSE input END WHERE id=$1`,
-    [r.id,r,due,row.lease,row.attempted])
+  // A worker may have waited on a file or skill after locking the run.
+  // Guard the final write using the *original* lease, even when ending it.
+  const saved=await c.query(`UPDATE studio_runs SET body=$2,due=$3,lease=$4,attempted=$5,
+    input=CASE WHEN $3::timestamptz IS NULL THEN NULL ELSE input END WHERE id=$1
+    AND ($6::uuid IS NULL OR (lease=$6 AND due>clock_timestamp() AND body->>'status'='running'))`,
+    [r.id,r,due,row.lease,row.attempted,heldLease])
+  return saved.rowCount===1
 }
 type Edit=Exclude<StudioCommand,{op:'create'|'inspect'}>
 export async function change(pool:Pool,s:Context,cmd:Edit){
@@ -252,7 +270,7 @@ export async function change(pool:Pool,s:Context,cmd:Edit){
         await c.query('DELETE FROM studio_skills WHERE id=$1',[cmd.id])
       }else{
         if(!cmd.enabled){
-          const {rows}=await c.query<{body:StudioWatch}>("SELECT body FROM studio_watches WHERE body->>'skill'=$1 AND next_at IS NOT NULL FOR UPDATE",[cmd.id])
+          const {rows}=await c.query<{body:StudioWatch}>("SELECT body FROM studio_watches WHERE lower(body->>'skill')=$1 AND next_at IS NOT NULL FOR UPDATE",[skill.id.toLowerCase()])
           for(const {body:w} of rows){
             w.status='stopped';w.rev++;w.issue='工具已停用，需要重新授权。';w.updated=now();w.unread=true
             delete w.output;delete w.next

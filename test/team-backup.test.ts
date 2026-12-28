@@ -73,6 +73,21 @@ const restore=String.raw`
     const cookies=Object.fromEntries(r.cookies.map(c=>[c.name,c.value]))
     const owner=(await app.inject({url:'/v1/session',cookies})).json()
     assert.ok(owner.team.owner)
+    const fence=await query('SELECT kind,request FROM studio_request_keys ORDER BY kind')
+    assert.deepEqual(fence.map(r=>r.kind),['create','track'])
+    assert.equal(fence[0].request,fence[1].request)
+    const key=fence[0].request
+    for(const payload of [
+      {op:'create',key,input:{goal:'原委托',mode:'agent',model:'rules',source:{kind:'note',text:'样品,金额'}}},
+      {op:'track',key,name:'test.csv',version:crypto.randomUUID(),skill:crypto.randomUUID(),skillRev:1,interval:60,confirmed:true}
+    ]){
+      const retry=await app.inject({method:'POST',url:payload.op==='create'?'/v1/studio':'/v1/studio/watch',
+        cookies,headers:{'x-session-revision':String(owner.rev)},payload})
+      assert.equal(retry.statusCode,409,retry.body)
+      assert.match(retry.json().message,/已清理/)
+    }
+    assert.equal((await query('SELECT id FROM studio_runs')).length,0)
+    assert.equal((await query('SELECT id FROM studio_watches')).length,0)
     const {WorkFiles}=await import('./server/agent/files.ts')
     const context=(await query('SELECT tenant,id AS device,actor,rev FROM team_devices WHERE ended_at IS NULL'))[0]
     const files=new WorkFiles(db.pool,context)
@@ -122,7 +137,10 @@ test('密封备份 · 隔离数据库真实停机、篡改检测、禁止覆盖�
     await pool.query("INSERT INTO work_files(tenant,scope,key,name,data,version) VALUES($1,'computer-boss','notes.txt','notes.txt',$2,$3)",[tenant,Buffer.from('合成工作文件'),randomUUID()])
     await pool.query("INSERT INTO work_form_receipts(tenant,scope,id,digest,receipt) VALUES($1,'computer-boss',$2,'confirmed-form','ok-123'),($1,'computer-boss',$3,'unconfirmed-form',NULL)",[tenant,randomUUID(),randomUUID()])
     await pool.query("INSERT INTO studio_skills(id,tenant,scope,body) VALUES($1,$2,'studio-boss',$3)",[randomUUID(),tenant,{enabled:true,rev:1,title:'设备核验'}])
-    await pool.query("INSERT INTO studio_runs(id,tenant,scope,key,digest,identity,body) VALUES($1,$2,'studio-boss',$3,'x',$4,$5)",[randomUUID(),tenant,randomUUID(),{device},{goal:'private-run'}])
+    const operation=randomUUID()
+    await pool.query("INSERT INTO studio_runs(id,tenant,scope,key,digest,identity,body) VALUES($1,$2,'studio-boss',$3,'x',$4,$5)",[randomUUID(),tenant,operation,{device},{goal:'private-run'}])
+    await pool.query(`INSERT INTO studio_request_keys(tenant,scope,kind,request)
+      VALUES($1,'studio-boss','create',$2),($1,'studio-boss','track',$2),('demo','studio-director','create',$3)`,[tenant,operation,randomUUID()])
     await tool([cli,'backup','--data',source,'--out',archive,'--password-stdin'],secret,false)
   }finally{await app.close();await db.stop()}
   await writeFile(join(source,'.env'),'sensitive-file')
@@ -132,11 +150,21 @@ test('密封备份 · 隔离数据库真实停机、篡改检测、禁止覆盖�
   assert.ok(!data.includes('跟进合同变更'))
   const restoredData=JSON.stringify(await readSealed(archive,Buffer.from(secret)))
   const legacy=JSON.parse(restoredData)
+  const fences=legacy.data.studio_request_keys
+  assert.equal(fences?.length,2,'应保留团队旧请求编号，不能混入个人记录')
+  assert.ok(fences.every((row:object)=>Object.keys(row).sort().join(',')==='kind,request,scope,tenant'))
+  for(const bad of [{scope:'studio-guest'},{kind:'approve'},{request:'invalid'},{token:'private'}]){
+    const candidate=JSON.parse(restoredData)
+    Object.assign(candidate.data.studio_request_keys[0],bad)
+    assert.throws(()=>validateSnapshot(candidate),/不完整/)
+  }
+  delete legacy.data.studio_request_keys
   delete legacy.data.bridge_out[0].report
   delete legacy.data.work_form_receipts
   const migrated=validateSnapshot(legacy)
   assert.equal(migrated.data.bridge_out[0].report,null)
   assert.deepEqual(migrated.data.work_form_receipts,[])
+  assert.deepEqual(migrated.data.studio_request_keys,[])
   legacy.data.bridge_out[0].unrecognized=true
   assert.throws(()=>validateSnapshot(legacy),/不完整/)
   assert.ok(restoredData.includes('跟进合同变更'))

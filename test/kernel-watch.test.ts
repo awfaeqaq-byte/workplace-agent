@@ -8,7 +8,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 import {initSchema} from '../server/store.ts'
 import {WorkFiles,initWorkFiles} from '../server/agent/files.ts'
 import {initLiveStore} from '../server/live/store.ts'
-import {checkNextWatch,manageWatch} from '../server/kernel/watches.ts'
+import {checkNextWatch,manageWatch,watchDetail} from '../server/kernel/watches.ts'
 import {change,enqueue,initStudio,readStudio} from '../server/kernel/store.ts'
 import {claimOne,executeClaim} from '../server/kernel/runtime.ts'
 
@@ -56,10 +56,23 @@ test('持续工具 · 脱离网页、两进程竞争、同值静默、到期复�
     const watch=async()=>(await read()).watches[0]
     assert.equal((await watch()).checked,1)
     assert.equal((await watch()).unread,false)
+    const detail=()=>watchDetail(db.pool,s,saved.id)
+    const shown=await detail()
+    assert.equal(shown.output,(await watch()).output)
+    assert.equal(shown.awaitingSource,false)
+    assert.equal(shown.history.length,1)
+    assert.doesNotMatch(JSON.stringify(shown),/digest|version|request|identity/)
+    assert.ok(!JSON.stringify(shown).includes(file.version))
+    await assert.rejects(watchDetail(db.pool,other,saved.id),{statusCode:404})
+    await assert.rejects(watchDetail(db.pool,{...s,rev:2},saved.id),{statusCode:409})
+    await assert.rejects(watchDetail(db.pool,{...s,actor:'guest'},saved.id),{statusCode:403})
     const same=(await store().update(file.name,file.version,Buffer.from('货号,金额\nA,0.13\nB,0.17')))[0]
     assert.equal((await read()).runs[0].computed,undefined)
     assert.equal((await watch()).output,undefined)
+    assert.equal((await detail()).output,undefined)
+    assert.equal((await detail()).awaitingSource,true)
     assert.equal(await run(),true)
+    assert.equal((await detail()).awaitingSource,false)
     assert.equal((await watch()).quiet,1)
     assert.equal((await watch()).unread,false)
     assert.equal(await run(),false)
@@ -87,6 +100,7 @@ test('持续工具 · 脱离网页、两进程竞争、同值静默、到期复�
     assert.equal(paused.status,'paused')
     assert.equal(paused.output,undefined)
     await manageWatch(db.pool,s,{op:'forgetWatch',id:paused.id,rev:paused.rev})
+    await assert.rejects(detail(),{statusCode:404})
     const version=(await store().update(file.name,incompatible.version,Buffer.from(data)))[0].version
     await manageWatch(db.pool,s,{...track,version,key:randomUUID(),due:undefined})
     await run()

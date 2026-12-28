@@ -130,7 +130,9 @@ export async function commit(pool:Pool,t:Task,out:Outcome,worker:string){
         VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,[t.tenant,t.generation,e.id,e.version,src])
     }
     if(b.evidenceOnly){
-      delete b.evidenceOnly
+      // A technical retry (including manual recovery) continues the same
+      // chat request. It must not regain the demo's automatic draft tool.
+      if(!out.error)delete b.evidenceOnly
       delete result.draft
       if(b.access.canDraft && result.status==='review' && b.result.draft &&
         sourceSignature(b.result)===sourceSignature(result))result.draft=b.result.draft

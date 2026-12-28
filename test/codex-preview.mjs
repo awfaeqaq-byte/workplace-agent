@@ -8,6 +8,7 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
 import {chromium} from 'playwright'
+import pg from 'pg'
 import assert from 'node:assert/strict'
 import {edition} from '../scripts/codex-startup.mjs'
 import {serviceHealth} from '../scripts/service-http.mjs'
@@ -84,6 +85,44 @@ try{
   const status=run(['--status'])
   assert.equal((await status.exited)[0],0)
   assert.match(status.log,/独立预览.*后台 2\/2.*版本 [a-f0-9]{10}/)
+  assert.match(status.log,/调度正常/)
+  // Only affect this fresh, disposable preview. The health code must reflect
+  // the scheduler even when both worker processes and static assets are fine.
+  process.env.NEXUS_DATA_DIR=join(root,profile)
+  const {connection,localRoot}=await import('../server/postgres.ts')
+  assert.equal(localRoot,resolve(dir.path,profile))
+  const isolated=new pg.Client(await connection())
+  await isolated.connect()
+  async function scheduler(state){
+    const end=Date.now()+16000
+    while(Date.now()<end){
+      const result=await serviceHealth(port)
+      assert.equal(result.instance,health.instance)
+      if(result.runtime===state&&result.workers===2)return
+      await delay(120)
+    }
+    assert.fail('未观察到调度状态 '+state)
+  }
+  try{
+    await isolated.query('ALTER TABLE studio_watches RENAME COLUMN next_at TO unavailable_for_preview_test')
+    try{
+      await scheduler('degraded')
+      const bad=run(['--status'])
+      assert.equal((await bad.exited)[0],1)
+      assert.match(bad.log,/后台 2\/2.*调度异常/)
+      assert.doesNotMatch(bad.log,/unavailable_for_preview_test|studio_watches|postgres:\/\//)
+      const reuse=run([])
+      assert.equal((await reuse.exited)[0],0)
+      assert.match(reuse.log,/任务进度/)
+    }finally{
+      await isolated.query('ALTER TABLE studio_watches RENAME COLUMN unavailable_for_preview_test TO next_at')
+    }
+    await scheduler('ready')
+    const healthy=run(['--status'])
+    assert.equal((await healthy.exited)[0],0)
+    assert.match(healthy.log,/调度正常/)
+  }finally{await isolated.end()}
+  console.log('PASS 后台 2/2、复算异常时检查未通过，预览仍可用。恢复后直接通过，没有重启或自动重做任务。')
   await assert.rejects(access(join(root,'.local','codex-profile')))
   console.log('PASS 端口占用时没有构建和配对。并发启动只生成一份构建和一套服务，两个后台进程就绪，原工作区没有被创建。')
   browser=await chromium.launch().catch(()=>chromium.launch({channel:'chrome',headless:true}))

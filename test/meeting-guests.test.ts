@@ -1,8 +1,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
-import {appendPassages,expireInvitations,type Sharing} from '../server/meetings/guests.ts'
+import {appendPassages,expireInvitations,guestsChanged,type Sharing} from '../server/meetings/guests.ts'
 import {guestLimits,ownLocalJob} from '../shared/meeting-guests.ts'
+import {workspaceStamp} from '../shared/workspace-stamp.ts'
 import type {LiveJob} from '../shared/live.ts'
 const share=():Sharing=>({host:{tenant:'fixture',actor:'lin',device:randomUUID(),rev:2},lines:[],sent:[]})
 
@@ -24,7 +25,7 @@ test('参会选段 · 仅保留最近完整原话，分离未选发言，跳过�
 test('参会邀请 · 到期清除内存中的原话与接收方职责引用，不修改接收方职责',()=>{
   const s=share()
   s.sent.push({id:randomUUID(),request:randomUUID(),rev:2,state:'joined',excerpts:['拟核对合同'],count:1,
-    recipient:'legal',devices:[randomUUID()],expires:1000,checkedJob:randomUUID()})
+    recipient:'legal',devices:[randomUUID()],offeredAt:100,expires:1000,checkedJob:randomUUID()})
   expireInvitations(s,999)
   assert.equal(s.sent[0].state,'joined')
   expireInvitations(s,1000)
@@ -33,6 +34,31 @@ test('参会邀请 · 到期清除内存中的原话与接收方职责引用，�
   assert.deepEqual(s.sent[0].excerpts,[])
   expireInvitations(s,1001)
   assert.equal(s.sent[0].rev,3)
+})
+
+test('参会变动 · 接受时撤掉其他设备的入口，复查不通知主持人，过期只通知仍有资格的设备',()=>{
+  const s=share(),host=s.host.device!,first=randomUUID(),other=randomUUID()
+  const grant={id:randomUUID(),request:randomUUID(),recipient:'legal' as const,count:1,excerpts:['授权选段'],
+    offeredAt:100,expires:1000,devices:[first,other]}
+  s.sent.push({...grant,state:'offered',rev:1})
+  const calls:string[][]=[]
+  const wake=(tenant:string,devices:ReadonlySet<string>)=>{
+    assert.equal(tenant,s.host.tenant)
+    calls.push([...devices])
+  }
+  guestsChanged(undefined,s,wake)
+  guestsChanged(s,structuredClone(s),wake)
+  const accepted=structuredClone(s)
+  accepted.sent[0]={...grant,state:'joined',rev:2,acceptedBy:first}
+  guestsChanged(s,accepted,wake)
+  const checked=structuredClone(accepted)
+  checked.sent[0].checkedJob=randomUUID()
+  guestsChanged(accepted,checked,wake)
+  guestsChanged(checked,undefined,wake)
+  expireInvitations(checked,1000,wake)
+  expireInvitations(checked,1001,wake)
+  guestsChanged(checked,undefined,wake)
+  assert.deepEqual(calls,[[host,first,other],[host,first,other],[first],[host,first],[first,host]])
 })
 
 test('会议复查 · 仅允许既有的有效本岗本机职责',()=>{
@@ -69,16 +95,17 @@ test('会议身份 · 新配对设备不能补领，撤回与接受竞争，发�
     const client=async()=>{
       const cookies:Record<string,string>={}
       let rev=1
+      let scope=''
       const api=async(path:string,payload?:object,expected=[200])=>{
         const r=await app.inject({url:'/v1/'+path,method:payload?'POST':'GET',cookies,
-          headers:{'x-session-revision':String(rev)},payload})
+          headers:{'x-session-revision':String(rev),...(path==='chat/notices'||path.includes('guests?')?{'x-workspace-scope':scope}:{})},payload})
         assert.ok(expected.includes(r.statusCode),path+' '+r.statusCode)
         for(const c of r.cookies){
           if(c.value)cookies[c.name]=c.value
           else delete cookies[c.name]
         }
         const res=r.json()
-        if(path==='session')rev=res.rev
+        if(path==='session'){rev=res.rev;scope=workspaceStamp({...res,device:res.team?.device})}
         return res
       }
       const login=async(args:object)=>{
@@ -99,16 +126,43 @@ test('会议身份 · 新配对设备不能补领，撤回与接受竞争，发�
     const offer=async()=> (await a.guests({op:'offer',id:stage.id,rev:stage.rev,request:randomUUID(),
       role:'legal',minutes:5,lines:[stage.lines[0].id],confirmed:true})).outgoing[0]
     const grant=await offer()
+    const notice=await b.api('chat/notices')
+    assert.equal(notice.items[0].area,'meeting')
+    const path=(id:string)=>'meetings/guests?invitation='+id
+    assert.equal(notice.items[0].href,'#/meeting-desk?invitation='+grant.id)
+    const scoped=await b.api(path(grant.id))
+    assert.equal(scoped.incoming.length,1)
+    assert.equal(scoped.incoming[0].excerpts,undefined)
+    assert.equal(scoped.stage,undefined)
+    assert.deepEqual(scoped.outgoing,[])
+    assert.deepEqual((await b.api(path(randomUUID()))).incoming,[])
+    assert.equal((await a.api(path(grant.id))).stage,undefined)
+    await b.api(path('broken'),undefined,[422])
+    await b.api(path(grant.id)+'&extra=1',undefined,[422])
+    await b.api(path(grant.id)+'&invitation='+grant.id,undefined,[422])
+    assert.equal(notice.channels.wecom.available,false)
+    assert.ok(!JSON.stringify(notice).includes('请核对附件'))
     const pair=await b.api('team',{op:'pair'})
     await spare.login({op:'join',label:'法务备用端',code:pair.code})
     const command=(op:string,g:{id:string;rev:number})=>({op,id:g.id,rev:g.rev,confirmed:true})
     assert.deepEqual((await spare.guests()).incoming,[])
+    assert.equal((await spare.api('chat/notices')).unread,0)
     await spare.guests(command('accept',grant),[404])
+    assert.deepEqual((await spare.api(path(grant.id))).incoming,[])
+    await b.api(path(randomUUID()),command('accept',grant),[422])
+    await a.api(path(grant.id),command('revoke',grant),[422])
+    assert.equal((await b.api(path(grant.id))).incoming[0].state,'offered')
     await Promise.all([b.guests(command('accept',grant),[200,409]),a.guests(command('revoke',grant))])
     assert.deepEqual((await b.guests()).incoming,[])
+    assert.equal((await b.api('chat/notices')).items.length,0)
     assert.equal((await a.guests()).outgoing[0].state,'revoked')
     const second=await offer()
-    await b.guests(command('accept',second))
+    assert.notEqual((await b.api('chat/notices')).items[0].id,notice.items[0].id)
+    const accepted=await b.api(path(second.id),command('accept',second))
+    assert.equal(accepted.incoming[0].excerpts[0],'周怡：请核对附件。')
+    assert.deepEqual((await b.api(path(grant.id))).incoming,[])
+    assert.deepEqual((await spare.api(path(second.id))).incoming,[])
+    assert.equal((await b.api('chat/notices')).items.length,0)
     assert.deepEqual((await spare.guests()).incoming,[])
     await a.api('team',{op:'revoke',id:viewer.team.device})
     await b.guests(undefined,[401])

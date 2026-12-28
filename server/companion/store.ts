@@ -11,19 +11,23 @@ const scope=(s:Context)=>'companion-'+s.actor
 const chat=(s:Context)=>'conversation-'+s.actor
 const cadence=5*60_000
 type Row={rev:number;body:Notebook}
-type Snapshot={rev:number;book:Notebook;prior:string;visible:Accepted[];pin:string}
+type Decision=Accepted&{state:'tracking'|'closed';followAt:string|null;needsReview:boolean}
+type Receipt=CompanionProgress&{reviewAt:string|null;needsReview:boolean}
+type Snapshot={rev:number;book:Notebook;prior:string;visible:Decision[];pin:string;asOf:number;changed:Set<string>}
 
 // Project only receipts for this inbox. A draft has no receipt until Live
 // commits both the user's explicit creation and its idempotency record.
 // Never copy a job's notes, goals, reports, files or search terms into memory.
-async function receipts(c:Client,s:Context,entries:Card[]){
+async function receipts(c:Client,s:Context,entries:Card[],lockSource=false){
   const items=entries.flatMap(item=>[item.registration,item.previousRegistration]
     .flatMap(id=>id?[{id,goal:companionGoal(item)}]:[]))
-  if(!items.length)return new Map<string,CompanionProgress>()
+  if(!items.length)return new Map<string,Receipt>()
   await setScope(c,s.tenant,'live-'+s.actor)
-  const {rows}=await c.query<CompanionProgress&{registration:string}>(`
+  const {rows}=await c.query<Receipt&{registration:string}>(`
     SELECT i.request_id AS registration, j.id AS job,
       COALESCE(j.body->>'status','deleted') AS status,
+      j.body->>'reviewAt' AS "reviewAt",
+      (j.body->>'error' IS NOT NULL OR j.body#>>'{runs,0,attention,at}' IS NOT NULL) AS "needsReview",
       j.body#>>'{runs,0,at}' AS "checkedAt", j.body->>'nextAt' AS "nextAt",
       (j.body->>'everyMinutes')::int AS minutes, j.body->'calendar' AS calendar,
       (j.body#>>'{book,checks}')::int AS checks,
@@ -35,7 +39,9 @@ async function receipts(c:Client,s:Context,entries:Card[]){
            WHEN j.body#>>'{runs,0,at}' IS NOT NULL THEN 'quiet' END AS reason
     FROM unnest($1::uuid[],$2::text[]) AS k(id,goal)
     JOIN live_creates i ON i.request_id=k.id
-    LEFT JOIN live_jobs j ON i.job=j.id AND i.fingerprint IS NOT NULL
+    LEFT JOIN LATERAL (
+      SELECT id,body FROM live_jobs WHERE id=i.job AND i.fingerprint IS NOT NULL ${lockSource?'FOR SHARE':''}
+    ) j ON true
   `,[items.map(e=>e.id),items.map(e=>e.goal)])
   await setScope(c,s.tenant,scope(s))
   return new Map(rows.map(({registration,...rest})=>[registration,rest]))
@@ -45,7 +51,10 @@ async function projectProgress(c:Client,s:Context,book:Notebook){
   const byId=await receipts(c,s,book.entries)
   for(const item of book.entries){
     const found=byId.get(item.registration??'')??byId.get(item.previousRegistration??'')
-    if(found)item.progress=found
+    if(found){
+      const {reviewAt:_review,needsReview:_attention,...progress}=found
+      item.progress=progress
+    }
   }
 }
 
@@ -71,15 +80,21 @@ export function pinOf(s:Context,book:Notebook){
   return book.settings.recall&&saved.length?digest(JSON.stringify([s.tenant,s.actor,book.version,saved])):''
 }
 
-// Read only the user-authored goal and the decision stamp. No web quotes,
+// Read only the user-authored goal, decision stamp and follow-up status. No web quotes,
 // suggested titles, employee names or receipts are needed to infer interest.
+// Meeting cases start as tracking without an accepted investigation. Their
+// generated goals can contain another speaker's name and words.
 async function decisions(c:Client,s:Context,ids:string[]|null){
   await setScope(c,s.tenant,'live-'+s.actor)
-  const {rows}=await c.query<Accepted>(`
-    SELECT j.id, j.body->>'goal' AS goal, d->>'key' AS key, d->>'changedAt' AS "changedAt"
+  const {rows}=await c.query<Decision>(`
+    SELECT j.id, j.body->>'goal' AS goal, d->>'key' AS key, d->>'changedAt' AS "changedAt",
+      d->>'state' AS state, d->>'followAt' AS "followAt",
+      (j.body->>'status'='failed' OR j.body->>'error' IS NOT NULL
+        OR j.body#>>'{runs,0,attention,at}' IS NOT NULL) AS "needsReview"
     FROM live_jobs j CROSS JOIN LATERAL jsonb_array_elements(j.body#>'{book,cases}') d
     WHERE ($1::uuid[] IS NULL OR j.id=ANY($1::uuid[]))
       AND j.body->>'status' NOT IN ('paused','revoked') AND d->>'state' IN ('tracking','closed')
+      AND COALESCE(d->>'origin','') NOT LIKE 'meeting:%'
       AND COALESCE(d->>'goal',(SELECT r->>'goal' FROM jsonb_array_elements(j.body->'runs') r
          WHERE r->>'at'=d->>'proposedAt' AND r->>'signal'=d->>'origin' LIMIT 1))=j.body->>'goal'
     ORDER BY d->>'changedAt' FOR SHARE OF j`,[ids])
@@ -87,20 +102,47 @@ async function decisions(c:Client,s:Context,ids:string[]|null){
   return rows
 }
 
+function decisionIds(entries:Card[]){
+  return entries.filter(e=>e.kind==='decision').flatMap(e=>e.citations.map(c=>c.ref.split(':')[0])).filter(id=>/^[a-f0-9-]{36}$/.test(id))
+}
+async function readBook(c:Client,s:Context,write=false){
+  await setScope(c,s.tenant,scope(s))
+  return (await c.query<Row>('SELECT rev,body FROM flows WHERE scope=$1 FOR '+(write?'UPDATE':'SHARE'),[scope(s)])).rows[0]
+}
+
 // Lock order equals chat history checks: conversation → companion → live.
 // The same source checks are used in model reads, before tokens and on writes.
-export async function snapshot(c:Client,s:Context,now:number,write=false,scan?:'recent'|'review'|'memory'):Promise<Snapshot>{
-  await setScope(c,s.tenant,scope(s))
-  const row=(await c.query<Row>('SELECT rev,body FROM flows WHERE scope=$1 FOR '+(write?'UPDATE':'SHARE'),[scope(s)])).rows[0]
+export async function snapshot(c:Client,s:Context,at?:number,write=false,scan?:'recent'|'review'|'memory'):Promise<Snapshot>{
+  const row=await readBook(c,s,write)
   const book=row?.body??blank()
   const pin=pinOf(s,book)
   const prior=JSON.stringify(book)
   const all=scan==='recent'||scan==='review'&&book.settings.decisions
-  const ids=book.entries.filter(e=>e.kind==='decision').flatMap(e=>e.citations.map(c=>c.ref.split(':')[0])).filter(id=>/^[a-f0-9-]{36}$/.test(id))
+  const ids=decisionIds(book.entries)
   const visible=all||ids.length?await decisions(c,s,all?null:ids):[]
-  tidy(book,now,new Set(visible.map(link)))
+  // Waiting for the notebook or source rows can outlive user consent.
+  const asOf=at??Date.now()
+  const changed=tidy(book,asOf,new Set(visible.map(link)))
   if(!write&&scan!=='memory')await projectProgress(c,s,book)
-  return {rev:row?.rev??0,book,prior,visible,pin}
+  return {rev:row?.rev??0,book,prior,visible,pin,asOf,changed}
+}
+
+// Never mix a job's progress into a saved note or the model's history pin.
+// Only look up extra jobs from committed receipts, not from similar text.
+export async function recallSources(c:Client,s:Context,now:number){
+  const book=(await readBook(c,s))?.body??blank()
+  const enabled=book.settings.recall
+  const saved=enabled?book.entries.filter(e=>e.status==='saved'&&Date.parse(e.expiresAt)>now):[]
+  // Keep a source stable until its open/closed cases are checked below.
+  const byId=await receipts(c,s,saved,true)
+  const ids=new Set(decisionIds(saved))
+  const entries=saved.map(item=>{
+    const receipt=byId.get(item.registration??'')??byId.get(item.previousRegistration??'')
+    if(receipt?.job)ids.add(receipt.job)
+    return {item,receipt}
+  })
+  const sources=ids.size?await decisions(c,s,[...ids]):[]
+  return {enabled,entries,byJob:Map.groupBy(sources,d=>d.id),byRef:new Map(sources.map(d=>[link(d),d]))}
 }
 
 async function persist(c:Client,s:Context,state:Snapshot){
@@ -112,6 +154,7 @@ async function persist(c:Client,s:Context,state:Snapshot){
     await c.query('INSERT INTO flows(tenant,scope,body) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING rev',[s.tenant,scope(s),book])
   if(!result.rowCount)fail(409,'收件箱刚刚有变化，请刷新后重试。')
   state.rev=result.rows[0].rev
+  await notify(c,s.tenant,'notices-'+s.actor)
   if(pin&&pinOf(s,book)!==pin)await notify(c,s.tenant,chat(s))
 }
 
@@ -166,6 +209,8 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
   const item=book.entries.find(e=>e.id===cmd.id)
   if(!item)fail(409,'这条记录已过期、已删除或引用已不可用。')
   if(cmd.op==='forget')return forget(book,item,now)
+  if((cmd.op==='save'||cmd.op==='edit'||cmd.op==='remind')&&state.changed.has(item.id))
+    fail(409,'来源职责有变化，请刷新后重新核对依据。')
   if(cmd.op==='remind'){
     if(item.status!=='pending')fail(422,'只能为待确认的建议安排提醒。')
     const at=Date.parse(cmd.remindAt)
@@ -202,7 +247,11 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
   const maxDays=cmd.op==='save'||item.status==='saved'?365:3
   if(!Number.isFinite(expires)||expires<=now||expires>now+day*maxDays)
     fail(422,'请选择未来 '+maxDays+' 天以内的有效期。')
-  if(book.entries.some(e=>e.id!==item.id&&e.kind===item.kind&&normal(e.text)===normal(cmd.text)))fail(422,'已有同样的记录，请直接维护原条目。')
+  // A new duty may match an existing summary, including one the owner
+  // edited earlier. Confirming the current wording still addresses its own evidence.
+  const unchanged=item.kind==='decision'&&item.text===cmd.text
+  if(!unchanged&&book.entries.some(e=>e.id!==item.id&&e.kind===item.kind&&normal(e.text)===normal(cmd.text)))
+    fail(422,'已有同样的记录，请直接维护原条目。')
   item.text=cmd.text
   item.expiresAt=iso(expires)
   if(cmd.op==='save'){
@@ -212,7 +261,7 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
   }
 }
 
-export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:Thread,now=Date.now()){
+export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:Thread,at?:number){
   return scoped(pool,s,scope(s),async c=>{
     const erase=cmd&&(cmd.op==='withdraw'||cmd.op==='forget'||cmd.op==='clear')&&cmd.history?.confirmed?cmd:undefined
     const history=await historyForRemoval(c,s,erase?.history?.rev)
@@ -221,7 +270,8 @@ export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:
       const row=await c.query("SELECT rev FROM flows WHERE scope=$1 AND body->>'id'=$2 FOR SHARE",[chat(s),recent.id])
       if(row.rows[0]?.rev!==recent.rev)fail(409,'对话刚刚有更新，请重新整理。')
     }
-    const state=await snapshot(c,s,now,true,cmd?.op==='recent'||cmd?.op==='review'?cmd.op:undefined)
+    const state=await snapshot(c,s,at,true,cmd?.op==='recent'||cmd?.op==='review'?cmd.op:undefined)
+    const now=state.asOf
     if(cmd&&state.rev!==cmd.rev)fail(409,'收件箱刚刚有变化，请查看最新内容后再操作。')
     const addedId=cmd?change(state,cmd,now,recent):undefined
     const draft=cmd?.op==='draft'?await prepareDraft(c,s,state.book.entries.find(e=>e.id===cmd.id)!,cmd.restart):undefined
@@ -244,7 +294,7 @@ export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:
 
 export async function checkCompanionDraft(pool:Pool,s:Context,origin:CompanionOrigin,goal:string){
   return scoped(pool,s,scope(s),async c=>{
-    const {book}=await snapshot(c,s,Date.now(),false,'memory')
+    const {book}=await snapshot(c,s,undefined,false,'memory')
     const item=book.entries.find(e=>e.id===origin.id&&(e.generation??1)===origin.version)
     if(!item?.registration||item.status==='observing'||companionGoal(item)!==goal)
       fail(409,'原收件箱建议已过期、被修改或已移除。请回到收件箱重新核对。')
@@ -254,27 +304,27 @@ export async function checkCompanionDraft(pool:Pool,s:Context,origin:CompanionOr
   })
 }
 
-export async function rememberTurn(pool:Pool,s:Context,turn:Turn,now=Date.now()){
+export async function rememberTurn(pool:Pool,s:Context,turn:Turn,now?:number){
   if(!turn||turn.workspace||(!s.device&&!['lin','director'].includes(s.actor)))return
   return scoped(pool,s,scope(s),async c=>{
     const state=await snapshot(c,s,now,true)
     const {book}=state
     if(!book.settings.collect||!book.fromChat||turn.created<book.fromChat)return
-    collect(book,fromTurn(turn),now)
+    collect(book,fromTurn(turn),state.asOf)
     await persist(c,s,state)
   })
 }
 
-export async function badge(pool:Pool,s:Context,now=Date.now()){
+export async function badge(pool:Pool,s:Context,at?:number){
   return scoped(pool,s,scope(s),async c=>{
-    const {book}=await snapshot(c,s,now)
+    const {book,asOf:now}=await snapshot(c,s,at)
     return {count:inQuiet(book.settings,new Date(now))?0:book.entries.filter(e=>isCompanionPending(e,now)).length}
   })
 }
 
 // The coordinator lists active owner keys only. Raw records are always read
 // inside scoped(), which rechecks the session and serializes role switches.
-export async function tickCompanion(pool:Pool,now=Date.now()){
+export async function tickCompanion(pool:Pool,at?:number){
   const teams=(await pool.query("SELECT to_regclass('team_devices') IS NOT NULL AS ready")).rows[0].ready
   const owners=teams?`SELECT id AS tenant,actor,rev,NULL::uuid AS device FROM sessions WHERE actor<>'team'
     UNION ALL SELECT DISTINCT ON (tenant,actor) tenant,actor,rev,id AS device FROM team_devices
@@ -285,12 +335,12 @@ export async function tickCompanion(pool:Pool,now=Date.now()){
     WHERE f.scope='companion-'||s.actor AND (
       f.body->>'nextAt'<=$1 OR EXISTS(
         SELECT FROM jsonb_array_elements(f.body->'entries') e WHERE e->>'expiresAt'<=$1))
-    ORDER BY f.updated_at LIMIT 32`,[iso(now)])
+    ORDER BY f.updated_at LIMIT 32`,[iso(at??Date.now())])
   for(const s of due.rows){
     try{
       await scoped(pool,s,scope(s),async c=>{
-        const state=await snapshot(c,s,now,true,'review')
-        if(state.book.nextAt&&Date.parse(state.book.nextAt)<=now)review(state,now)
+        const state=await snapshot(c,s,at,true,'review')
+        if(state.book.nextAt&&Date.parse(state.book.nextAt)<=state.asOf)review(state,state.asOf)
         await persist(c,s,state)
       })
     }catch(e){if(![401,409].includes((e as {statusCode:number}).statusCode))throw e}

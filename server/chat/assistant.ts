@@ -6,7 +6,7 @@ import {clock, T, type SalesView} from '../../shared/sales.ts'
 import {sources,type Source,type Desk,type ChatEvent,type Turn,type Step,type Artifact,type Ref} from '../../shared/chat.ts'
 import {fail,type Context} from '../store.ts'
 import {generate,engineStatus} from './interactive.ts'
-import {browserMenu} from '../agent/browser-choice.ts'
+import {asksAboutBrowsing,browserMenu,browsingAnswer} from '../agent/browser-choice.ts'
 import type {Message} from './engine-wire.ts'
 import {advanceSales,readSales,canCompose} from './sales-tools.ts'
 import {deskContext} from './desks.ts'
@@ -159,6 +159,20 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
   const step=(title:string,detail='')=>{signal.throwIfAborted();steps.push({title,detail});emit({type:'step',step:{title,detail}})}
   const engine=engineStatus()
   const cloud=engine.provider==='codex'
+  if(!input.edited&&(input.source==='auto'||input.source==='general')&&asksAboutBrowsing(input.text)){
+    // The browser permission and current source are known locally. Neither
+    // the selector nor the language model needs this request or its history.
+    await checkPins(pool,s,thread.pins)
+    const personal=cloud&&!s.device&&!thread.pins.companion&&!thread.expired
+    const mode=personal&&input.source==='general'?'chat':personal&&browse?'enabled':'unavailable'
+    const output=browsingAnswer(mode)
+    step('核对本轮浏览权限','未访问网站')
+    emit({type:'start',kind:'answer',title:''})
+    emit({type:'token',text:output})
+    const turn:Turn={key:randomUUID(),text:input.text,output,desk:'general',kind:'answer',title:'',refs:[],steps,
+      elapsed:Date.now()-started,model:'本机工作区',created:new Date().toISOString()}
+    return storeThread(pool,s,thread,{id:thread.id,pins:thread.pins,turns:[...thread.turns,turn]})
+  }
   const turns=cloud?thread.turns.filter(t=>t.model===engine.model):thread.turns
   const prev=turns.findLast(t=>!t.workspace)
   const previousDocument=turns.findLast(t=>t.kind!=='answer')

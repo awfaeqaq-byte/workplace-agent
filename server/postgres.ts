@@ -1,3 +1,4 @@
+import {claimDirectory,occupied} from './runtime/ownership.ts'
 import { promisify } from 'node:util'
 import { execFile, spawn } from 'node:child_process'
 import { mkdir, readFile, writeFile, access, unlink, mkdtemp, symlink, rmdir, rename } from 'node:fs/promises'
@@ -68,10 +69,26 @@ export async function connection():Promise<pg.PoolConfig> {
 
 // Use the platform binaries supplied by embedded-postgres. On Windows invoke pg_ctl
 // directly for a clean checkpoint and shutdown instead of terminating its process tree.
-export async function openCluster() {
+export async function openCluster({onStopped}:{onStopped?:()=>Promise<void>}={}) {
+  await mkdir(localRoot,{recursive:true,mode:0o700})
+  const release=await claimDirectory(localRoot)
+  try{
+    const db=await startDatabase()
+    let stopping:Promise<void>|undefined
+    async function stop(){
+      try{
+        await db.shutdown()
+        await onStopped?.()
+      }finally{release()}
+    }
+    return {pool:db.pool,config:db.config,reused:db.reused,lost:db.lost,
+      stop:()=>stopping??=stop()}
+  }catch(error){release();throw error}
+}
+
+async function startDatabase() {
   const name = '@embedded-postgres/' + (process.platform === 'win32' ? 'windows' : process.platform) + '-' + process.arch
   const { initdb, pg_ctl } = await import(name) as {initdb:string, pg_ctl:string}
-  await mkdir(localRoot, {recursive:true,mode:0o700})
   const exists = (file:string) => access(file).then(()=>true,()=>false)
   if (!await exists(confFile)) {
     await writeFile(confFile, JSON.stringify({password:randomBytes(32).toString('hex'),port:await nextPort()}), {mode:0o600,flag:'wx'})
@@ -86,11 +103,16 @@ export async function openCluster() {
       await unlink(passfile).catch(()=>{})
     }
   }
-  const status = await run(pg_ctl, ['status','-D',databaseDir],exeOptions).then(()=>true,()=>false)
+  const status = await run(pg_ctl, ['status','-D',databaseDir],exeOptions).then(()=>true,(error:unknown)=>{
+    // Only pg_ctl status 3 establishes that this cluster is stopped. A timeout,
+    // a malformed pid file or an inaccessible directory is not permission to start.
+    if(error instanceof Error && 'code' in error && error.code===3)return false
+    throw Error('无法确认本地数据库状态。请检查工作区目录权限和数据库运行记录。')
+  })
   if (!status) {
-    // Never change a running cluster. An unrelated listener may have taken
-    // yesterday's ephemeral port while the demo was stopped.
-    if(!await exists(join(databaseDir,'postmaster.pid')) && await portInUse(config.port!)){
+    // An unclean stop can leave postmaster.pid behind. Let PostgreSQL validate
+    // that record. Never remove it or connect to the occupant of the old port.
+    if(await portInUse(config.port!)){
       const freshPort=await nextPort()
       const temp=confFile+'.'+randomBytes(8).toString('hex')+'.pending'
       await writeFile(temp,JSON.stringify({password:config.password,port:freshPort}),{mode:0o600,flag:'wx'})
@@ -108,36 +130,56 @@ export async function openCluster() {
       ctl.once('exit',code=>code===0?ok():fail(Error(privateLog?'数据库未启动，请检查目录权限、磁盘空间和端口。':'数据库未启动，详见 '+join(localRoot,'postgres.log'))))
     })
   }
-  const pool = new pg.Pool({...config, max:10})
-  pool.on('error', e => console.warn('本地数据库连接断开',e.message))
-  // Windows PostgreSQL may return data_directory using the active ANSI code
-  // page. Bind the connection to the live postmaster in this directory with
-  // its ASCII process id instead. A different instance cannot share that PID.
-  const pid=(await readFile(join(databaseDir,'postmaster.pid'),'ascii')).split(/\r?\n/)[0]
-  const {rows:[row]} = await pool.query("SELECT split_part(pg_read_file('postmaster.pid',0,16), E'\\n',1) AS pid")
-  if (!/^[0-9]+$/.test(pid) || row.pid.trim()!==pid) {
-    await pool.end()
-    throw Error('数据库目录不匹配')
+  // Keep the DB-specific lock for compatibility with earlier versions. The
+  // lease is not in the pool: it must outlive the last request and pg_ctl.
+  const pidFile=join(databaseDir,'postmaster.pid')
+  const currentPid=async()=>(await readFile(pidFile,'ascii')).split(/\r?\n/)[0]
+  const pid=await currentPid()
+  const gone=new AbortController()
+  let closing=false
+  const claim=async()=>{
+    const client=new pg.Client(config)
+    const disconnected=new AbortController()
+    const lost=()=>{disconnected.abort()}
+    client.on('error',lost)
+    client.on('end',lost)
+    try{
+      await client.connect()
+      const {rows:[row]}=await client.query("SELECT split_part(pg_read_file('postmaster.pid',0,16), E'\\n',1) AS pid")
+      if(!/^[0-9]+$/.test(pid)||row.pid.trim()!==pid)throw Error('数据库目录不匹配')
+      const held=await client.query('SELECT pg_try_advisory_lock(692014) AS mine')
+      if(!held.rows[0].mine)throw Error(occupied)
+      if(disconnected.signal.aborted)throw Error('数据库启动连接中断')
+      disconnected.signal.addEventListener('abort',()=>{if(!closing)gone.abort()},{once:true})
+      return client
+    }catch(error){
+      await client.end().catch(()=>{})
+      throw error
+    }
   }
-  // A second service may use a different HTTP port but must never take over
-  // the first one's database or shut it down when its own startup fails.
-  const lease=await pool.connect()
-  const held=await lease.query('SELECT pg_try_advisory_lock(692014) AS mine')
-  if(!held.rows[0].mine){
-    lease.release()
-    await pool.end()
-    throw Error('当前工作区已由另一个 Nexus 实例使用')
-  }
-  lease.on('error',e=>console.warn('本地服务锁连接中断',e.message))
-  let closed = false
+  const lease=await claim()
+  const pool=new pg.Pool({...config,max:9})
+  pool.on('error',()=>console.warn('本地数据库连接断开'))
   return {
-    pool, config, reused:status,
-    async stop() {
-      if (closed) return
-      closed=true
-      lease.release(true)
-      await pool.end()
-      await run(pg_ctl, ['stop','-m','fast','-w','-D',databaseDir,'-t','25'],exeOptions)
+    pool,config,reused:status,lost:gone.signal,
+    async shutdown(){
+      let owner=lease
+      try{
+        await pool.end()
+        if(await currentPid().catch(()=>'')!==pid)return
+        if(gone.signal.aborted){
+          // Only reclaim for cleanup, never continue processing work with a
+          // broken lease. A successor that already owns the DB must survive.
+          try{owner=await claim()}
+          catch(error){if(error instanceof Error&&error.message===occupied)return;throw error}
+        }
+        closing=true
+        await run(pg_ctl,['stop','-m','fast','-w','-D',databaseDir,'-t','25'],exeOptions)
+      }finally{
+        closing=true
+        await owner.end().catch(()=>{})
+        if(owner!==lease)await lease.end().catch(()=>{})
+      }
     }
   }
 }

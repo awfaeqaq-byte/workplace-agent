@@ -1,6 +1,8 @@
+import {notifyTaskChange} from './runtime-changes.ts'
 import { createRoot } from 'react-dom/client'
 import { Suspense, lazy, useEffect, useLayoutEffect, useState, useRef, useCallback, type ComponentType, type MouseEvent as ReactMouseEvent } from 'react'
 import { Network, PanelLeftClose, PanelLeftOpen, Search, ChevronDown, House, Workflow, Users, PlugZap, Inbox, ArrowLeftRight, BookOpenText, Boxes, BriefcaseBusiness, Building2, ChevronRight, ClipboardCheck, Cpu, FileCheck2, LineChart, Menu, MessagesSquare, PanelsTopLeft, Radar, RotateCcw, Settings2, ShieldCheck, Truck, Video, X, type LucideIcon } from 'lucide-react'
+import type {RuntimeState} from '../shared/runtime-health.ts'
 import type {TeamIdentity} from '../shared/team.ts'
 const previewBuild=import.meta.env.NEXUS_PREVIEW_BUILD as string|undefined
 const Today=lazy(async()=>({default:(await import('./Today.tsx')).Today}))
@@ -76,7 +78,7 @@ const current=()=>{
   if(!name||name==='home')return 'home'
   return name==='assistant'||Object.hasOwn(personal,name)||Object.hasOwn(pages,name)?name:'today'
 }
-type Session={rev:number;actor:Actor;workers:number;team?:TeamIdentity|null;localScope?:string;uiBuild?:string;peerContacts?:boolean;localDesktop?:boolean}
+type Session={rev:number;actor:Actor;workers:number;runtime?:RuntimeState;team?:TeamIdentity|null;localScope?:string;uiBuild?:string;peerContacts?:boolean;localDesktop?:boolean}
 function sessionKey(s?:Session){
   return JSON.stringify([s?.team?.device,s?.localScope,s?.actor,s?.rev])
 }
@@ -327,8 +329,9 @@ function App(){
       setOnline(true);disconnect(false)
       if(data.team===null&&current()!=='team')location.hash='/team'
       if(data.team&&Object.hasOwn(pages,current()))location.hash='/today'
-      sessionSet(prev=>prev&&sessionKey(prev)===sessionKey(data)&&prev.workers===data.workers&&
-        prev.uiBuild===data.uiBuild&&prev.team?.expiresAt===data.team?.expiresAt?prev:data)
+      sessionSet(prev=>prev&&sessionKey(prev)===sessionKey(data)&&prev.workers===data.workers&&prev.runtime===data.runtime&&
+        prev.uiBuild===data.uiBuild&&prev.localDesktop===data.localDesktop&&prev.peerContacts===data.peerContacts&&
+        prev.team?.expiresAt===data.team?.expiresAt?prev:data)
       setError('')
     }catch(err){
       if(token!==sessionCounter.current||!alive.current)return
@@ -410,17 +413,26 @@ function App(){
     if(!session||session.team===null)return
     if(session.team&&Object.hasOwn(pages,page)){location.hash='/today';return}
     void load()
-    const stream=new EventSource('/v1/stream')
-    stream.addEventListener('ready',()=>{setOnline(true);void load()})
+    const stream=new EventSource(isChat(page)&&session.localDesktop?'/v1/chat/stream':'/v1/stream')
+    const noticesChanged=()=>notifyTaskChange('notices')
+    const workChanged=()=>{notifyTaskChange('work');noticesChanged()}
+    const desktopChanged=()=>notifyTaskChange('desktop')
+    stream.addEventListener('ready',()=>{setOnline(true);void load();workChanged();desktopChanged();notifyTaskChange('meeting')})
+    stream.addEventListener('runtime',workChanged)
+    stream.addEventListener('notices',noticesChanged)
+    stream.addEventListener('meeting',()=>{notifyTaskChange('meeting');noticesChanged()})
+    stream.addEventListener('desktop',desktopChanged)
     stream.addEventListener('identity',()=>{generation.current++;setPacket(null);void sync()})
+    stream.addEventListener('resync',()=>{void sync()})
     stream.addEventListener('refresh',()=>{if(!mutating.current)void load()})
     stream.onerror=()=>{setOnline(false)}
     const refresh=()=>{if(document.visibilityState==='visible'&&!mutating.current)void load()}
     document.addEventListener('visibilitychange',refresh)
     const interval=window.setInterval(()=>{if(document.visibilityState==='visible'){void sync();refresh()}},18000)
     return ()=>{generation.current++;stream.close();clearInterval(interval);document.removeEventListener('visibilitychange',refresh)}
-  },[session?.actor,session?.rev,session?.localScope,session?.team?.device,page])
+  },[session?.actor,session?.rev,session?.localScope,session?.team?.device,session?.localDesktop,page])
   useEffect(()=>{if(toast){const id=setTimeout(()=>setToast(''),5200);return ()=>clearTimeout(id)}},[toast])
+  const backend=!online?'连接中':session?.runtime==='degraded'?'部分后台异常':session?.runtime==='ready'?'后台在线':!session?.runtime&&session?.workers===2?'进程在线':'后台启动中'
   const chatting=isChat(page)
   const real=Object.hasOwn(personal,page)
   const {title,desk}=contact?{title:'管家对话',desk:'小组管家'}:page==='home'?{title:'管家主页',desk:'个人管家'}:page==='today'&&!session?.team&&canChat(session?.actor)?{title:'工作概览',desk:'个人管家'}:real?personal[page]:chatting?assistant:pages[page]
@@ -485,7 +497,7 @@ function App(){
         <div className="crumb"><button className="icon mobile" onClick={()=>setMobile(true)} id="navigation-button" aria-controls="primary-navigation" aria-expanded={mobile} aria-label="展开导航"><Menu size={21}/></button><PanelsTopLeft size={17} className="desk-icon"/><span>{desk}</span><ChevronRight size={14}/><b>{title}</b></div>
         <div className="top-tools">
           {session&&<button className="icon mobile small-find" onClick={find} aria-label="搜索功能与近期事项"><Search size={19}/></button>}
-          <span className={'health'+(online&&session?.workers?'':' off')} title="服务状态"><i/>{!online?'连接中':session?.workers?'后台在线':'后台启动中'}</span>
+          <span className={'health'+(online&&session?.runtime==='ready'?'':' off')} title="服务状态"><i/>{backend}</span>
           {real||chatting?<span className="demo-tag" title={previewBuild?'预览版本 '+previewBuild+' · 与原工作区的数据分开':undefined}>{session?.team?'团队服务':previewBuild?'独立预览':chatting?'管家工作区':'本机运行'}</span>:<button className="demo-tag" title="打开演示指南" onClick={()=>setGuide(true)}>本地演示</button>}
           {session?.team?<a className="demo-tag" href="#/team">{people[actor][1]}</a>:<Identity actor={actor} change={change} buttonRef={identity}/>}
         </div>
@@ -493,7 +505,7 @@ function App(){
       <VersionNotice key={session?.uiBuild} running={session?.uiBuild}/>
       {contact&&session&&<main className="main chat-main pr-main" tabIndex={-1}>
         <Suspense fallback={<Loading/>}>
-          <PeerConversation key={contact.self+'/'+contact.name} self={contact.self} name={contact.name} sessionRev={session.rev}
+          <PeerConversation key={contact.self+'/'+contact.name} self={contact.self} name={contact.name} peerBinding={contact.peerBinding} sessionRev={session.rev}
             closeLabel={chatting?undefined:'返回上一页'} onClose={closeContact} onUpdate={refreshContacts}/>
         </Suspense>
       </main>}
@@ -510,7 +522,7 @@ function App(){
              page==='handoff'?<Handoff actor={actor} sessionRev={session.rev} onDraft={onDraft}/>:
              page==='live'?<Live sessionRev={session.rev} actor={actor}/>:<LiveDesk sessionRev={session.rev} actor={actor}/>}
           </Suspense>):!active?<Loading/>:active.data===null?<Hidden change={change}/>:
-            chatting?<Chat home={page==='home'} localDesktop={session?.localDesktop} team={!!session?.team} data={active.data as ChatView} actor={actor} sessionRev={active.sessionRev} reload={load}/>:
+            chatting?<Chat home={page==='home'} runtime={session?.runtime} localDesktop={session?.localDesktop} team={!!session?.team} data={active.data as ChatView} actor={actor} sessionRev={active.sessionRev} reload={load}/>:
             <Screen key={resets[page]??0} data={active.data} actor={actor} busy={busy} ask={ask} chatHref={chatHref} send={(cmd,done)=>perform(cmd,false,done)} switchActor={change}/>}</Suspense>
         {!real&&!chatting&&<footer className="bottom"><ShieldCheck size={14}/>合成业务数据，未连接真实企业系统<span>·</span>所有操作只在本机演示</footer>}
       </main>

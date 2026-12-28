@@ -6,7 +6,7 @@ import {sensitive} from '../chat/content.ts'
 import {codexEnabled,codexGenerate} from '../chat/codex.ts'
 import {parseRecord} from '../eval/json.ts'
 import {fail,scoped,setScope,type Context} from '../store.ts'
-import {deadlineOf,localDate,matchMeetingDuties,transcriptLimit} from '../../shared/meeting-desk.ts'
+import {deadlineOf,localDate,matchMeetingDuties,minuteCandidates,transcriptLimit} from '../../shared/meeting-desk.ts'
 import {archivedItems,formatTranscript,localMinutes,minuteExcerpt,minuteReferences,reminderRoles,type ArchivedJob,type ArchiveProgress,
   type MinuteBrief,type MinuteItem,type MinuteSource,type StoredMinutes,type TranscriptLine} from '../../shared/meeting-minutes.ts'
 import {dayAt,type RoomView} from '../../shared/meeting-room.ts'
@@ -117,7 +117,7 @@ function progress(job:ArchivedJob&{notes:string}):ArchivedJob{
 // process-private checksums of the exact excerpts a saved document can cite.
 // They are never sent to the client, logged or written to the archive.
 function attribution(app:FastifyInstance){
-  type Receipt={owner:string;day:string;until:number;source:MinuteSource;lines:Buffer}
+  type Receipt={owner:string;day:string;until:number;source:MinuteSource;lines:Buffer;related:Uint16Array}
   const receipts=new Map<string,Receipt>(),key=randomBytes(32)
   const owner=(s:Context)=>JSON.stringify([s.tenant,s.actor,s.rev])
   const digest=(text:string)=>createHmac('sha256',key).update(text).digest()
@@ -129,11 +129,21 @@ function attribution(app:FastifyInstance){
   function noteClosed(s:Context,room:RoomView,transcript?:TranscriptLine[]){
     receipts.delete(room.id)
     if(s.device||process.env.NEXUS_PUBLIC_ORIGIN||room.state!=='ended'||!room.minutes||!transcript?.length)return
-    const lines=formatTranscript(transcript).split('\n',4097)
+    const text=formatTranscript(transcript)
+    const lines=text.split('\n',4097)
     if(lines.length>4096)return
+    // A genuine excerpt can still be stale if it omits a later correction
+    // or withdrawal. Keep pairs of line numbers only. Independent matters
+    // can still be left out, and edited minutes remain readable.
+    const day=dayAt(room.started)
+    const pairs:number[]=[]
+    for(const {quotes} of minuteCandidates(text,day).items){
+      const first=quotes[0].line
+      for(const q of quotes)if(q.line!==first)pairs.push(first,q.line)
+    }
     if(receipts.size>=64)receipts.delete(receipts.keys().next().value!)
     const source={id:room.id,audio:transcript.some(l=>l.source!=='caption'),autoCount:room.created}
-    receipts.set(room.id,{owner:owner(s),day:dayAt(room.started),source,
+    receipts.set(room.id,{owner:owner(s),day,source,related:Uint16Array.from(pairs),
       until:Math.min(Date.parse(room.expires),Date.now()+30*60_000),
       lines:Buffer.concat(lines.map(line=>digest(minuteExcerpt(line))))})
   }
@@ -148,6 +158,21 @@ function attribution(app:FastifyInstance){
       if(index<=previous||index*32>proof.lines.length||!digest(text).equals(proof.lines.subarray((index-1)*32,index*32)))return null
       previous=index
     }
+    // Removing a competing proposal can also make an ambiguous change
+    // appear unambiguous. Re-extract exactly what the progress page would
+    // use and require the same relationships in both directions.
+    const {related}=proof,expected=new Set<string>()
+    for(let i=0;i<related.length;i+=2){
+      const first=String(related[i]),change=String(related[i+1])
+      if(quotes.has(first)||quotes.has(change))expected.add(first+'/'+change)
+    }
+    const observed=new Set<string>()
+    for(const item of archivedItems(cmd)){
+      const first=item.quotes[0].line
+      for(const q of item.quotes)if(q.line!==first)observed.add(first+'/'+q.line)
+    }
+    if(expected.size!==observed.size)return null
+    for(const pair of expected)if(!observed.has(pair))return null
     return proof.source
   }
   return {noteClosed,verify}

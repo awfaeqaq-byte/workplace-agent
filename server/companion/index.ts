@@ -1,3 +1,5 @@
+import type {RuntimeHealth} from '../runtime/health.ts'
+import {startPolling} from '../runtime/polling.ts'
 import type {FastifyInstance,FastifyRequest} from 'fastify'
 import type {Pool} from 'pg'
 import {z} from 'zod'
@@ -5,6 +7,7 @@ import type {CompanionCommand} from '../../shared/companion.ts'
 import {fail,type Context} from '../store.ts'
 import {readThread} from '../chat/history.ts'
 import {badge,checkCompanionDraft,command,tickCompanion} from './store.ts'
+import {recall} from './recall.ts'
 
 const rev=z.number().int().min(0)
 const hhmm=z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
@@ -24,13 +27,17 @@ const schema=z.discriminatedUnion('op',[
   z.strictObject({op:z.enum(['save','edit']),rev,id:z.uuid(),text,expiresAt:z.iso.datetime()}),
 ])
 
-export async function registerCompanion(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>){
+export async function registerCompanion(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,health?:RuntimeHealth){
   async function owner(req:FastifyRequest){
     const s=await auth(req)
     if(req.headers['x-session-revision']!==String(s.rev))fail(409,'身份有变化，请刷新后重试。')
     return s
   }
   app.get('/v1/companion',async req=>command(pool,await owner(req)))
+  app.get('/v1/companion/recall',async (req,reply)=>{
+    reply.header('Cache-Control','private, no-store')
+    return recall(pool,await owner(req))
+  })
   app.get('/v1/companion/badge',async req=>badge(pool,await owner(req)))
   app.post('/v1/companion/draft',async req=>{
     const s=await owner(req)
@@ -49,14 +56,10 @@ export async function registerCompanion(app:FastifyInstance,pool:Pool,auth:(req:
     }
     return command(pool,s,cmd)
   })
-  let flight:Promise<void>|undefined
-  const check=()=>{
-    flight??=tickCompanion(pool).catch(()=>{app.log.warn('个人收件箱将在下轮重试。')}).finally(()=>{flight=undefined})
-  }
-  let timer:NodeJS.Timeout|undefined
+  let check:ReturnType<typeof startPolling>|undefined
   app.addHook('onReady',async()=>{
-    timer=setInterval(check,15_000).unref()
-    check()
+    check=startPolling({id:'companion',interval:15_000,health,scan:()=>tickCompanion(pool),
+      warn:()=>app.log.warn('个人收件箱将在下轮重试。')})
   })
-  app.addHook('preClose',async()=>{clearInterval(timer);await flight})
+  app.addHook('preClose',async()=>check?.close())
 }
