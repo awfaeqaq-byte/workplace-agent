@@ -177,7 +177,11 @@ export async function advanceAgency(pool:Pool,stop:AbortSignal,getModel:ModelSou
   const timer=setInterval(()=>void renew().then(ok=>{if(!ok)controller.abort()}).catch(()=>controller.abort()),leaseMs/3)
   timer.unref()
   const model:AgencyModel=async(messages,token,schema)=>{
-    const currentModel=getModel()
+    // Login can take seconds. Check the same lease and original grant after
+    // that wait, without reserving a second call or holding a DB transaction.
+    const currentModel=getModel(async()=>{
+      if(!await renew())throw Error('任务已变化。')
+    })
     if(!currentModel||claim.doc.view.profile!==currentModel.profile)throw Error('授权变化。')
     const reserved=await guarded(pool,claim,getModel,async(c,d)=>{
       if(exhausted(d)||d.wakeCalls>=limits.wakeCalls)throw Error(cap)

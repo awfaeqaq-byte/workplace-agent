@@ -16,12 +16,12 @@ export async function registerAgencyLive(app:FastifyInstance,pool:Pool,
   // Select the provider once per service. Missing pairing, login or quota
   // must never send the same material to a second provider.
   const codex=!options&&process.env.NEXUS_CODEX_CHAT==='1'
-  const model:ModelSource=()=>{
+  const model:ModelSource=beforeSend=>{
     if(options){
       const {model:driver}=options
       return Object.assign(driver,{title:driver.title??'受控注入模型',profile:driver.profile??'injected'})
     }
-    if(codex)return codexAgencyModel()
+    if(codex)return codexAgencyModel(beforeSend)
     try{return createAgencyModel()}catch{return undefined}
   }
   async function identity(req:FastifyRequest){

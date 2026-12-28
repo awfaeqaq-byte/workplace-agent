@@ -79,7 +79,7 @@ async function checkedFrame(image:Buffer){
 
 // Only the official CLI uses its own login. Avoid inheriting database secrets,
 // API keys, app hooks, MCP servers or a user's working directory.
-async function run(args:string[],input:string,signal:AbortSignal,schema?:Record<string,unknown>,image?:Buffer){
+async function run(args:string[],input:string,signal:AbortSignal,schema?:Record<string,unknown>,image?:Buffer,beforeSend?:()=>Promise<void>){
   const bin=binary()
   if(process.env.NEXUS_CODEX_BIN&&!isAbsolute(bin))throw Error(missing)
   const env:NodeJS.ProcessEnv={PATH:'/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin',TERM:'dumb'}
@@ -102,6 +102,10 @@ async function run(args:string[],input:string,signal:AbortSignal,schema?:Record<
       args=[...args.slice(0,-1),'--output-schema',path,'-']
     }
     signal.throwIfAborted()
+    if(beforeSend){
+      await beforeSend()
+      signal.throwIfAborted()
+    }
     if(args[0]==='exec'&&staleLogin())throw Error(missing)
     return await new Promise<string>((resolve,reject)=>{
       const child=execFile(bin,args,{env,cwd,signal,killSignal:'SIGKILL',maxBuffer:2_000_000,windowsHide:true,encoding:'utf8'},
@@ -160,11 +164,11 @@ export function codexGenerate(messages:Message[],options:Options){
 // The agency scheduler already limits concurrent leases. A proposal has no
 // browser, screenshot, stream or CLI tool access. Its harness must see even
 // malformed JSON to account for (and bound) a repair and independent review.
-export function codexPropose(messages:Message[],signal:AbortSignal,schema:Record<string,unknown>){
-  return generate(messages,{signal,jsonSchema:schema},'agency')
+export function codexPropose(messages:Message[],signal:AbortSignal,schema:Record<string,unknown>,beforeSend:()=>Promise<void>){
+  return generate(messages,{signal,jsonSchema:schema},'agency',beforeSend)
 }
 
-async function generate(messages:Message[],options:Options,lane:'interactive'|'agency'):Promise<string>{
+async function generate(messages:Message[],options:Options,lane:'interactive'|'agency',beforeSend?:()=>Promise<void>):Promise<string>{
   const interactive=lane==='interactive'
   if(!codexEnabled())throw Error(missing)
   const {signal,jsonSchema,onToken}=options
@@ -195,7 +199,7 @@ async function generate(messages:Message[],options:Options,lane:'interactive'|'a
       '-c','model_provider="openai_http"',
       '-c','model_providers.openai_http={name="OpenAI HTTP",wire_api="responses",requires_openai_auth=true,supports_websockets=false,supports_standalone_web_search=false}',
       ...disabled.flatMap(name=>['--disable',name]),'-'],input,AbortSignal.any([signal,timeout]),
-      options.strictOutput?jsonSchema:undefined,image)
+      options.strictOutput?jsonSchema:undefined,image,beforeSend)
     signal.throwIfAborted()
     const text=answer(result)
     if(interactive&&jsonSchema){

@@ -13,7 +13,8 @@ export type AgencyLiveOptions={
   onStep?:(step:{state:AgencyState|undefined;input:AgencyInput;action:AgencyAction;trace:AgencyTrace})=>void
 }
 export type Model=AgencyModel & AgencyProfile
-export type ModelSource=()=>Model|undefined
+// Transports with asynchronous preparation revalidate immediately before I/O.
+export type ModelSource=(beforeSend?:()=>Promise<void>)=>Model|undefined
 export type SourceRow={body:LiveJob;work_binding:WorkGrant|null}
 export type Stored={
   // Deliberately distinct from the public projection. In particular, no
