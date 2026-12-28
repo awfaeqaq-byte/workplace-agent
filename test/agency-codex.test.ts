@@ -58,6 +58,18 @@ test('委托 · 使用本机 Codex，前后台相互独立，保留 Harness 的�
   await assert.rejects(ask('取消',AbortSignal.abort()),{name:'AbortError'})
   await assert.rejects(ask('密码=fixture'))
   await assert.rejects(ask('甲'.repeat(50000)))
+  for(const key of ['CODEX_HOME','NEXUS_CODEX_BIN']){
+    const old=process.env[key]!
+    process.env[key]=join(dir.path,'other')
+    const other=codexAgencyModel()
+    assert.ok(other)
+    assert.notEqual(other.profile,model.profile,'切换 '+key+' 必须重新确认模型授权')
+    assert.equal(other.title.includes(dir.path),false)
+    assert.equal(other.profile.includes(dir.path),false)
+    await assert.rejects(ask('旧委托'),/授权|变更/)
+    process.env[key]=old
+    assert.equal(codexAgencyModel()?.profile,model.profile)
+  }
   assert.equal(existsSync(calls),false)
   for(const lane of ['agency','chat']){
     const controller=new AbortController()
