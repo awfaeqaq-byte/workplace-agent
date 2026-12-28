@@ -142,6 +142,55 @@ test('对话 · 同名异主体、主体缺失、品名不符、无备稿权、�
   await rejected(begin(s,await read(s)),404)
   await rejected(read(s),404)
 })
+test('对话 · 只查证的委托遇到超时，重试和更换工作进程均不代为存稿',async()=>{
+  const s=await setup('timeout')
+  let v=await check(s)
+  assert.equal(v.status,'retry')
+  for(const name of ['retry-A','retry-B']){
+    await act(s,v,'again')
+    assert.equal(await workOnce(pool,name),true)
+    v=await read(s)
+    assert.equal(v.draft,null)
+  }
+  assert.equal(v.status,'manual')
+  await act(s,v,'retry')
+  assert.equal(await workOnce(pool,'recovered'),true)
+  v=await read(s)
+  assert.equal(v.status,'review')
+  assert.equal(canCompose(v),true)
+  assert.equal(v.draft,null)
+  assert.equal(v.activity[0].extra.tools?.some(x=>x.tool==='saveDraft'),false)
+  assert.equal((await scoped(pool,s,'sales',c=>c.query('SELECT id FROM drafts WHERE generation=$1',[v.generation]))).rowCount,0)
+  const approved=await save(s,v,'您好，请问上次询价的设备规格是否有调整？')
+  assert.equal(approved.draft?.version,1)
+  await act(s,approved,'narrow')
+  assert.equal(await workOnce(pool,'narrowed'),true)
+  const refreshed=await read(s)
+  assert.deepEqual(refreshed.draft,approved.draft)
+  await act(s,refreshed,'reset',{scenario:'normal'})
+  await workOnce(pool,'new-mandate')
+  await act(s,await read(s),'due')
+  await workOnce(pool,'authorized')
+  assert.ok((await read(s)).draft)
+})
+
+test('对话 · 产品目录中的其他设备也可凭本次原件核对和确认',async()=>{
+  const s=await setup()
+  await act(s,await read(s),'reset',{scenario:'custom',config:{subject:'ORG-7',project:'L2',product:'起重机',
+    material:'crane',callback:true,canDraft:true,available:true}})
+  await workOnce(pool,'setup')
+  const v=await check(s)
+  assert.equal(canCompose(v),true)
+  assert.equal(v.draft,null)
+  assert.match(v.result.suggestion!,/二号线起重机/)
+  assert.doesNotMatch(v.result.suggestion!,/输送机/)
+  const text='您好，此前询价的二号线起重机是否需要变更规格？'
+  assert.equal((await save(s,v,text)).draft?.content,text)
+  const stale=structuredClone(v)
+  stale.result.evidence[2].product='输送机'
+  assert.equal(canCompose(stale),false)
+})
+
 test('对话 · 证据表原句被替换后不保存，角色撤权后隔离旧建议',async()=>{
   const s=await setup()
   const v=await check(s)

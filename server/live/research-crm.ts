@@ -8,7 +8,7 @@ import type {Network} from './sources.ts'
 import {hash,looksInjected} from './research-review.ts'
 import {runResearch} from './research.ts'
 import {decideFollowUp} from './decisions.ts'
-import {day,dayOf,iso,key,enquiries,publications,online,cancelled,tentative,type Enquiry,type News} from './research-crm-table.ts'
+import {day,dayOf,iso,key,enquiries,publications,online,published,readStatus,type Enquiry,type News} from './research-crm-table.ts'
 import {compareRegions,channelKind,knownRegion,regionKey,notable} from './research-crm-regions.ts'
 
 function index<T>(items:T[],field:(v:T)=>string){
@@ -24,6 +24,22 @@ const unique=<T>(items:T[],extract:(v:T)=>string)=>index(items,extract).size
 const confirmed=/^(?:已确认|确认|有效|已核实|已成交|confirmed|won)$/i
 const withdrawnStatus=/^(?:已?(?:取消|撤销|撤回|无效|作废|关闭|失效|撤单)|cancelled|canceled|withdrawn|revoked|invalid)$/i
 const inactiveStatus=/^(?:待确认|待核(?:实|查)?|未确认|已?(?:流失|拒绝)|未成交|pending|lost|rejected)$/i
+// An explicit non-event doesn't create a new CRM phase or a new export.
+// Keep genuine stage differences and the unmodified status in the audit.
+function phase(r:Enquiry){
+  const {label}=readStatus(r.status)
+  return confirmed.test(label)?label:r.status
+}
+function enquiryStatus(r:Enquiry){
+  const {label,withdrawn,parts,uncertain}=readStatus(r.status)
+  if(confirmed.test(label))return 'confirmed'
+  if(inactiveStatus.test(label))return 'inactive'
+  if(uncertain)return 'unknown'
+  if(withdrawn||parts.some(p=>withdrawnStatus.test(p))){
+    return parts.some(p=>confirmed.test(p))?'conflict':'withdrawn'
+  }
+  return 'unknown'
+}
 const organic=(v:Enquiry)=>channelKind(v.channel)==='other'
 const rate=(n:number,t:number)=>Number((100*n/t).toFixed(1))+'%'
 
@@ -40,8 +56,9 @@ function concentrate(rows:Enquiry[],today:number,crm:CrmInsight,counter:string[]
   let disputed=0,unknown=0
   for(const group of index(rows,r=>r.project).values()){
     const [first]=group
-    const conflict=group.some(r=>clashes.has(key(r.lead)))||
-      unique(group,r=>JSON.stringify([r.customer,r.party,r.region,r.date,r.topic,r.channel,r.status]))>1
+    const status=enquiryStatus(first)
+    const conflict=status==='conflict'||group.some(r=>clashes.has(key(r.lead)))||
+      unique(group,r=>JSON.stringify([r.customer,r.party,r.region,r.date,r.topic,r.channel,phase(r)]))>1
     if(conflict||first.date>today){
       disputed+=group.length
       for(const r of group)mark(r,conflict?'conflict':'future')
@@ -51,10 +68,9 @@ function concentrate(rows:Enquiry[],today:number,crm:CrmInsight,counter:string[]
       for(const r of group)mark(r,'outside')
       continue
     }
-    if(!confirmed.test(first.status)){
-      const bucket=withdrawnStatus.test(first.status)?'withdrawn':inactiveStatus.test(first.status)?'inactive':'unknown'
-      if(bucket==='unknown')unknown+=group.length
-      for(const r of group)mark(r,bucket)
+    if(status!=='confirmed'){
+      if(status==='unknown')unknown+=group.length
+      for(const r of group)mark(r,status)
       continue
     }
     crm.duplicates+=group.length-1
@@ -120,20 +136,24 @@ function concentrate(rows:Enquiry[],today:number,crm:CrmInsight,counter:string[]
   return confirmedRows
 }
 
-const positive=/^(招标|公开招标|采购|采购公告|扩建|扩建公告|招标公告|公开招标公告|已发布|扩产|扩产公告)$/
 function matchProjects(news:News[],rows:Enquiry[],valid:Enquiry[],today:number,crm:CrmInsight,unsafe:boolean){
   const groups=index(news,n=>n.project)
   const blocked=new Set(crm.withheld)
   const results:CrmProject[]=[]
   const byClient=index(rows,r=>r.customer)
+  const confirmedProjects=new Set(valid.map(r=>key(r.project)))
   for(const [project,list] of groups){
     const first=list[0]
     const sources=list.map(n=>n.source)
     const base={id:first.project,sources:sources.slice(0,8),rows:[] as string[]}
     const deny=(state:CrmProject['state'],reason:string)=>results.push({...base,state,reason})
-    if(list.some(n=>cancelled.test(n.status)&&!tentative.test(n.status)))blocked.add(hash(project))
+    const statuses=list.map(n=>readStatus(n.status))
+    if(statuses.some(s=>s.withdrawn))blocked.add(hash(project))
     if(blocked.has(hash(project))){deny('blocked','原件含撤销、更正或终止。暂停本项目，先取得新的有效公告。');continue}
-    if(list.some(n=>!n.party||!knownRegion(n.region)||!n.topic||!positive.test(n.status)||n.date==null||n.date>today||n.date<today-89*day)){
+    if(statuses.some(s=>!published.test(s.label))){
+      deny('ambiguous','公告状态未明确或相互矛盾。仅说明未撤销不能证明项目已发布，请核对原件。');continue
+    }
+    if(list.some(n=>!n.party||!knownRegion(n.region)||!n.topic||n.date==null||n.date>today||n.date<today-89*day)){
       deny('ambiguous','缺少明确主体、地区、主题、状态或近期发布日期，暂不拟稿。');continue
     }
     if(unique(list,n=>JSON.stringify([n.party,n.region,n.topic]))!==1){deny('ambiguous','同号原件的主体、地区或主题不一致，先向原发布方核验。');continue}
@@ -143,7 +163,7 @@ function matchProjects(news:News[],rows:Enquiry[],valid:Enquiry[],today:number,c
     if(unique(scoped,r=>r.customer)!==1){deny('ambiguous','同名客户的地区或客户编号不唯一，暂不关联询价。');continue}
     const client=key(scoped[0].customer)
     if(unique(byClient.get(client)!,r=>JSON.stringify([r.party,r.region]))!==1||
-      rows.some(r=>key(r.project)===project&&(key(r.customer)!==client||key(r.topic)!==key(first.topic)||!confirmed.test(r.status)))){
+      rows.some(r=>key(r.project)===project&&(key(r.customer)!==client||key(r.topic)!==key(first.topic)||!confirmedProjects.has(project)))){
       deny('ambiguous','客户编号对应多个主体或项目记录相互矛盾，先核对 CRM 主档。');continue
     }
     const history=valid.filter(r=>key(r.customer)===client&&key(first.topic)===key(r.topic))
@@ -154,7 +174,7 @@ function matchProjects(news:News[],rows:Enquiry[],valid:Enquiry[],today:number,c
     const reason='全称、地区与唯一客户编号一致。已有 '+history.length+' 条同主题询盘，仍需确认新项目与旧需求的关系。'
     results.push({...base,party:first.party,rows:history.slice(0,3).map(r=>'[1] '+r.row),state:'linked',reason,
       draft:'请经办人核对'+first.party+'（'+first.region+'）在 '+iso(r.date)+' 确认的“'+r.topic+'”询盘 '+r.lead+'。'+
-        '项目 '+first.project+' 出现'+first.status+'信息，请先查清原件和资格条件，再判断是否要向客户确认规格、数量及交期。尚未证明客户有新增采购需求。'})
+        '项目 '+first.project+' 出现'+statuses[0].label+'信息，请先查清原件和资格条件，再判断是否要向客户确认规格、数量及交期。尚未证明客户有新增采购需求。'})
   }
   crm.withheld=[...blocked].slice(-150)
   return results
@@ -185,7 +205,7 @@ export async function investigateCrm(job:LiveJob,signal:AbortSignal,transport?:N
   // Reordering the same records or converting a CSV to JSON does not establish
   // that the new day's export was covered. An explicit new batch can do that.
   if(input.complete){
-    crm.batch=hash([input.source,[...new Set(rows.map(r=>JSON.stringify([r.lead,r.project,r.customer,r.party,r.region,r.date,r.topic,r.status,r.channel])))].sort()])
+    crm.batch=hash([input.source,[...new Set(rows.map(r=>JSON.stringify([r.lead,r.project,r.customer,r.party,r.region,r.date,r.topic,phase(r),r.channel])))].sort()])
     crm.completeDate=prior?.completeDate&&prior.batch===crm.batch?prior.completeDate:iso(today)
   }
   const report:LiveRun={goal:job.goal,at,feedVersion,summary:'',findings:[],next:[],changes:[],evidence:docs,metrics:[],warnings:[],

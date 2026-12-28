@@ -4,6 +4,8 @@
 
 ## 本版验证入口
 
+[Agent Harness 核查路径与复现方法](harness.md)涵盖客户跟进、跨轮授权、公开原文、试算和电脑操作回执。
+
 | 关注点 | 正式回归 | 关键断言 |
 |---|---|---|
 | Excel 本次导入 | [离线解码与选表](../test/workbook-browser.mjs)、[拖放与重算](../test/sheet-drafts.mjs)、[原稿保护](../test/draft-files.mjs) | 只取所选可见表。超限及含公式时停止，不截断。核对真实上传范围，导入和换表不创建任务 |

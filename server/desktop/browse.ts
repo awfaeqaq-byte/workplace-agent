@@ -193,7 +193,7 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
         release?.();release=undefined
         view=handed
         if(await browser.position(view,signal)!==url)fail(409,changed)
-        return '用户已接管并交还，之前的决定作废。按当前页面重新判断。'
+        return {handoff:'用户已接管并交还，之前的决定作废。按当前页面重新判断。'}
       }
       if(!view||await browser.position(view,signal)!==url)fail(409,changed)
       if(tool==='read')return '重新读取当前画面。'

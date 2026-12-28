@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto'
 import type {LiveJob,LiveRun} from '../../shared/live.ts'
 import {equipmentChange} from '../../shared/equipment-update.ts'
-import {collectSources} from './sources.ts'
+import {collectSources,originalDocuments} from './sources.ts'
 import {discover} from './discovery.ts'
 import {recall} from './notebook.ts'
 import {runResearch} from './research.ts'
@@ -44,7 +44,7 @@ export async function planChecks(job:LiveJob,report:LiveRun,hits:string[],signal
     if(hits.length||alert||report.drift||topic){
       signal.throwIfAborted()
       // No notes, identifiers, memory, or model text become network arguments.
-      const result=await collect({goal:job.query,query:job.query,urls:[]},signal,transport)
+      const result=originalDocuments(await collect({goal:job.query,query:job.query,urls:[]},signal,transport))
       signal.throwIfAborted()
       report.researched=job.query
       const extra=result.evidence.filter(e=>!report.evidence.some(s=>s.url===e.url||s.digest===e.digest))

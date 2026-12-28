@@ -1,4 +1,12 @@
-# Nexus v0.14 复用记录
+# Nexus 复用记录
+
+## 个人助理主线
+
+- [DeepSeek Super Agent 原型](https://github.com/deepseek-ai/dsh-superagent-prototype/tree/8c32a9dc5d72c033816c6a8110b37f40cf94fba4/src/core) 的阶段优先级、待人处理事项的建立和撤回规则改编为 [coordination.ts](../server/upstream/deepseek/coordination.ts)，保留 [MIT 许可](../server/upstream/deepseek/LICENSE)。工作台用自己的 PostgreSQL 事务、动作工具和本人回执。没有引入上游的代码执行环境。
+- [OpenClaw 会话路由](https://github.com/openclaw/openclaw/blob/98f64c19afafd0109981e9721f9fc7ebae22d095/src/routing/session-key.ts) 的账号、通道、对端与线程分区改编为 [session.ts](../server/upstream/openclaw/session.ts)，保留 [MIT 许可](../server/upstream/openclaw/LICENSE)。[委托绑定](../server/agency/coordination.ts) 再纳入登录、资料与模型配置版本。访问权限由工作台验证，会话键只负责分区。
+- [新入口](super-agent.md) 中的计划与证据协议、审阅、结构化台账计算、持久化适配和前端由本项目实现。下文保留较早的复用历史。
+
+## v0.14 历史记录
 
 依据用户提供的《Nexus-Implementation-v0.14.html》O3a、O5a 和 H、R 两组对照。交付优先使用原稿能独立运行的函数、开源项目的实现和成熟基础设施。本文区分直接使用、改造、参考机制三类。浏览器左下角「演示指南 → 架构对照」可跳到对应场景。
 

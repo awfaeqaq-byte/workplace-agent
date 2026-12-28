@@ -8,7 +8,8 @@ import {fail,type Context} from '../store.ts'
 import {generate,engineStatus} from './interactive.ts'
 import {asksAboutBrowsing,browserMenu,browsingAnswer} from '../agent/browser-choice.ts'
 import type {Message} from './engine-wire.ts'
-import {advanceSales,readSales,canCompose} from './sales-tools.ts'
+import {advanceSales,readSales,canCompose,compositionBasis} from './sales-tools.ts'
+import {salesAccount} from '../samples.ts'
 import {deskContext} from './desks.ts'
 import {checkPins,currentPin,salesPin,storeThread,type ThreadData} from './history.ts'
 import {safeEnd,sensitive} from './content.ts'
@@ -90,17 +91,17 @@ async function route(input:Input,prev:Turn|undefined,signal:AbortSignal){
   return choose(input,prev,plan)
 }
 
-type Material={title:string;facts:string;hint:string;refs:Ref[]}
+type Material={title:string;facts:string;hint:string;refs:Ref[];mailItem?:string}
 function salesMaterial(v:SalesView):Material{
-  const ok=canCompose(v)
+  const ok=compositionBasis(v)
   const refs=v.result.evidence.map(({id,title,quote,confirmed})=>({id,title:title+(confirmed?'':'（存在冲突）'),quote}))
-  return {title:'客户跟进',refs,
+  return {title:'客户跟进',refs,mailItem:ok?ok.line+ok.product:undefined,
     facts:[
       '当前演示时钟 '+clock(v.at)+'。'+v.result.reason,
       ...refs.map(r=>r.id+' '+r.title+' → '+r.quote),
       v.result.suggestion??'',v.nextReviewAt?'下一次复查 '+clock(v.nextReviewAt)+'。':'',
       v.result.missing?'缺少 '+v.result.missing+'。':'',
-      v.draft?'已有林岚的私人草稿（未发送） '+v.draft.content.slice(0,1300):'目前没有已保存的私稿。',
+      v.draft?'已有本人私人草稿（未发送） '+v.draft.content.slice(0,1300):'目前没有已保存的私稿。',
       ok?'允许提出私人草稿，由用户决定是否保存。':!v.access.canDraft?'没有拟稿权限。':'当前不能起草或保存，尚待核验。'
     ].filter(Boolean).join('\n'),
     hint:'历史询价仅证明曾经问价。规划中的扩建不是新订单。未公布清单只表示没有公开信息，不能推断是否确定。不得承诺交付、采购、成交、预算。'+
@@ -118,15 +119,16 @@ const desktopScope=[
 function prompt(turns:Turn[],text:string,desk:Desk,source:Material,kind:Artifact,revision:boolean,canBrowse:boolean){
   // Keep the outward-facing draft separate from the internal research notes.
   // The evidence drawer still shows the complete, authorized originals.
+  if(kind==='mail'&&!source.mailItem)fail(409,'当前资料无法核实询价项目，请先重新核查。')
   const context=kind==='mail'?
-    '经核对，远川设备此前询过'+source.refs.find(r=>r.id==='Q17')?.title+'的价格。经办人为林岚。联系人姓名、采购和交付情况均未知。':
+    '经核对，'+salesAccount.customer+'此前询过'+source.mailItem+'的价格。经办人为'+salesAccount.signer+'。联系人姓名、采购和交付情况均未知。':
     source.hint+'\n<当前资料>\n'+source.facts+'\n</当前资料>'
   const rules=[
     basePrompt(canBrowse),
     desk==='general'?'本轮没有读取企业资料。可以直接使用用户提供的信息。需要资料才追问关键缺口。用户询问你的功能时，可以邀请他试试跟进远川设备、整理交期评审或核对乙线运价。':
       '你刚从「'+source.title+'」读取了本轮有权查看的资料。以本轮内容为准。'+context,
     kind==='mail'?
-    '代林岚给远川设备的客户写可直接使用的回访正文。首句以您好开头，提及上一次的输送机询价。用一个明确的问句确认规格或需求是否有变化。可主动表示愿意更新报价。不评论客户内部计划，不提采购清单，不编造称呼、型号或承诺。只输出正文，默认落款林岚。不要标题、解释、占位符或编号。若用户指定格式、字数、语气或语言，以其要求为准。':
+    '代经办人给客户写可直接使用的回访正文。首句以您好开头，提及上一次的'+source.mailItem+'询价。用一个明确的问句确认规格或需求是否有变化。可主动表示愿意更新报价。不评论客户内部计划，不提采购清单，不编造称呼、型号或承诺。只输出正文，默认以经办人的姓名落款。不要标题、解释、占位符或编号。若用户指定格式、字数、语气或语言，以其要求为准。':
     kind==='document'?'直接输出可使用的成稿，遵守实际资料中的时间、数字、负责人和权限。没有明示的事实不要补写。不要先介绍工作过程。':
     '针对最新问题给出清楚的答复。未查到的业务事实不要自行补充。需澄清时只问一个关键问题。不要假扮成用户。默认简短，用普通文本与短段落。',
     revision?'根据上一稿和最新要求直接交付完整改稿。保留未要求更改的事实。':''
@@ -243,7 +245,7 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
       personal=context.prompt
     }
   }
-  const title=kind==='mail'?(/微信|短信/.test(input.text)?'远川设备 · 回访消息':'远川设备 · 回访邮件'):kind==='document'?(desk==='general'?'文稿':sources[desk]+' · 工作稿'):''
+  const title=kind==='mail'?salesAccount.customer+(/微信|短信/.test(input.text)?' · 回访消息':' · 回访邮件'):kind==='document'?(desk==='general'?'文稿':sources[desk]+' · 工作稿'):''
   await checkPins(pool,s,pins)
   if(source.refs.length){
     emit({type:'refs',desk,refs:source.refs})

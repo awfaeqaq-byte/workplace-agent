@@ -9,6 +9,7 @@ import {sensitive} from '../chat/content.ts'
 import {applyLive,initLiveStore,liveBadges,readLive,wakeForFile,monitoredFeeds,refreshWorkFiles} from './store.ts'
 import {startLiveRuntime} from './runtime.ts'
 import {registerHandoff} from './handoff.ts'
+import {registerAgencyLive,type AgencyLiveOptions} from '../agency/live/http.ts'
 import {reviewNextHandoff} from './handoff-review.ts'
 import {relayNext} from './handoff-relay.ts'
 import {watchFeedChanges} from './changes.ts'
@@ -104,9 +105,11 @@ export function parseLive(raw:unknown):LiveCommand{
   return cmd
 }
 
-export async function registerLive(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,health?:RuntimeHealth){
+export async function registerLive(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,
+  health?:RuntimeHealth,agency?:AgencyLiveOptions){
   await initLiveStore(pool)
   await registerHandoff(app,pool,auth)
+  const agencyNext=await registerAgencyLive(app,pool,auth,agency)
   // A recovered job can finish immediately and touch the bridge/event tables.
   // Wait for all schema migrations, or it may contend with DDL and lose its
   // first lease before the HTTP service has even opened.
@@ -116,7 +119,7 @@ export async function registerLive(app:FastifyInstance,pool:Pool,auth:(req:Fasti
     runtime=startLiveRuntime(pool,investigateLive,async(db,signal)=>{
       const delivered=await relayNext(db,signal)
       return await reviewNextHandoff(db,signal)||delivered
-    },health)
+    },health,agencyNext)
     stopWatching=watchFeedChanges(()=>monitoredFeeds(pool),async(id,since)=>{
       if(await wakeForFile(pool,id,Date.now(),since))runtime.kick()
     },async()=>{

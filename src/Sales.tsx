@@ -70,6 +70,9 @@ function Activity({v,close}:{v:SalesView;close:Close}){
     </div>)}
   </Overlay>
 }
+// The simulator names each inquiry after the project and the catalog item.
+// Do not use the editor's default product to label an already verified draft.
+const verifiedInquiry=(v:SalesView)=>v.result.evidence.find(e=>e.confirmed&&e.material&&e.product)
 function Editor({v,send,busy,close}:{v:SalesView;send:Action;busy:boolean;close:Close}){
   const d=v.draft!
   const [body,setBody]=useState(d.content),[copy,setCopy]=useState('复制正文')
@@ -80,7 +83,7 @@ function Editor({v,send,busy,close}:{v:SalesView;send:Action;busy:boolean;close:
   }
   return <Overlay title="跟进邮件草稿" sub={'林岚的私有草稿箱 · v'+d.version} close={close} wide>
     <div className="mail-bar"><span><LockKeyhole size={14}/>仅本人可见</span><span>{d.reviewed?'已复核':'待复核'} · 未发送</span></div>
-    <label className="draft-edit"><span>主题　关于{v.result.evidence.find(e=>e.id==='N8')?.project==='L4'?'四':'二'}号线输送机规格的确认</span>
+    <label className="draft-edit"><span>主题　关于{verifiedInquiry(v)?.title||'设备'}规格的确认</span>
       <textarea aria-label="草稿正文" value={body} onChange={e=>setBody(e.target.value)} rows={9} maxLength={4000}/>
     </label>
     <div className="mail-id"><code>{d.id}</code><span>{body.length} / 4000</span></div>
@@ -233,7 +236,7 @@ function SalesBody({data:v,actor,send,busy,ask,chatHref}:FlowProps<SalesView>){
         <section className="panel memo">
           <div className="sales-section"><h2>{done?'跟进建议':'下一步'}</h2><Ask ask={ask} stamp={String(v.rev)} chatHref={chatHref}/></div>
           <div className="memo-body"><div className="mini-icon">{done?<MailCheck size={20}/>:<FileSearch size={20}/>}</div>
-            <div><b>{done?(v.draft||v.access.canDraft?'询问输送机规格':'仅提供建议'):v.status==='silent'?'暂不跟进':v.status==='manual'?'等待人工核实':v.status==='retry'?'稍后重试 · 已尝试 '+v.attempts+' 次':v.result.missing?'补查'+v.result.missing:'等待核验'}</b>
+            <div><b>{done?(v.draft||v.access.canDraft?'询问'+(verifiedInquiry(v)?.product||'设备')+'规格':'仅提供建议'):v.status==='silent'?'暂不跟进':v.status==='manual'?'等待人工核实':v.status==='retry'?'稍后重试 · 已尝试 '+v.attempts+' 次':v.result.missing?'补查'+v.result.missing:'等待核验'}</b>
             <p>{v.status==='manual'&&v.result.verification==='model'?'请逐条核对公告、客户档案和历史询价。未保存草稿，也未向客户发送邮件。':
               v.result.suggestion??(v.status==='silent'||v.status==='manual'||v.diagnostic?v.result.reason:'待证据齐备后，再决定是否给林岚准备回访邮件。')}</p>
             {v.draft&&<button className="text-button" onClick={()=>open('draft')}><Mail size={15}/>打开私有草稿<ArrowUpRight size={15}/></button>}</div>

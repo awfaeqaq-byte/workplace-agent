@@ -335,7 +335,9 @@ export function discover(job:LiveJob,report:LiveRun):Discovery|undefined{
     if(!nonCurrentPrice(s.field)&&!readings.has(identity(s))&&s.state!=='recovered')signals.push({...s,state:'missing'})
   }
   const severity={adverse:5,missing:4,unusual:3,recovered:2,opportunity:1}
-  signals.sort((a,b)=>severity[b.state]-severity[a.state]||a.field.localeCompare(b.field))
+  // Equal-priority signals must give the same report on every worker, even
+  // when the host's default collation differs (for example zh-CN vs en-US).
+  signals.sort((a,b)=>severity[b.state]-severity[a.state]||(a.field<b.field?-1:a.field>b.field?1:0))
   const groups=prepared?prepared.devices.map(d=>d.group):[...new Set([...signals.map(s=>s.group),...current.map(m=>m.group)])]
   const formulas=new Map<string,string>()
   for(const f of measure(doc.excerpt).fields)if(f.formula)formulas.set(f.name,f.formula)

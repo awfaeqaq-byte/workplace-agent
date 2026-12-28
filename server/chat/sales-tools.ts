@@ -3,9 +3,10 @@ import {isDeepStrictEqual} from 'node:util'
 import type {Pool} from 'pg'
 import {T,type SalesView} from '../../shared/sales.ts'
 import {fail,scoped,type Client,type Context} from '../store.ts'
-import {execute,hasScope,load,mark,nextDraftId,project,sourceSignature,write,type Task} from '../sales.ts'
-import {sourceData} from '../samples.ts'
+import {execute,hasScope,latestEvidence,load,mark,nextDraftId,project,sourceSignature,write,type Task} from '../sales.ts'
+import {salesRefs,sourceData} from '../samples.ts'
 import {grounded} from '../harness.ts'
+import {assessSales,type Opportunity} from '../sales-evidence.ts'
 import {permitted} from '../upstream/radar/review.ts'
 import {containsSecretLike} from '../upstream/orca/support.ts'
 
@@ -67,20 +68,17 @@ export async function advanceSales(pool:Pool,s:Context,expected:Expected,signal:
   return fail(504,'查证尚未完成，请稍后重新查询进度。')
 }
 
-export function canCompose(v:SalesView):boolean{
+export function compositionBasis(v:SalesView):Opportunity|undefined{
   if(!v.access?.active||!v.access.canRead||!v.access.canDraft||!v.canEdit||
     v.waitingWorker||v.playing||v.diagnostic||v.status!=='review'||v.result.status!=='review'||
     !v.result.suggestion||v.result.missing||!['model','rules'].includes(v.result.verification??'')||
-    (v.capabilities.mode==='本机模型复核'&&v.result.verification!=='model'))return false
+    (v.capabilities.mode==='本机模型复核'&&v.result.verification!=='model'))return
   const refs=v.result.evidence
-  if(refs.length!==3||refs.some(e=>!e.confirmed||!e.quote||e.at>v.at))return false
-  const [news,customer,inquiry]=refs
-  const line=news.project==='L2'?'二号线':news.project==='L4'?'四号线':''
-  return news.id==='N8'&&customer.id==='C17'&&inquiry.id==='Q17'&&news.version===v.noticeVersion&&
-    !!news.subject&&news.subject===customer.subject&&customer.subject===inquiry.subject&&
-    !!line&&(!v.narrow||news.project==='L2')&&news.project===inquiry.project&&
-    inquiry.product==='输送机'&&inquiry.material==='conveyor'&&inquiry.quote.includes(line+inquiry.product)
+  if(refs.length!==salesRefs.length||salesRefs.some((id,i)=>refs[i]?.id!==id)||refs[0].version!==v.noticeVersion)return
+  const checked=assessSales({scope:v.narrow?'L2':'all',at:v.at},refs)
+  if('decision' in checked&&checked.decision.suggestion===v.result.suggestion)return checked.opportunity
 }
+export const canCompose=(v:SalesView)=>!!compositionBasis(v)
 
 // Only the authenticated human confirmation handler should call this method.
 // References are reloaded from server state, never supplied by model output.
@@ -106,9 +104,8 @@ export async function saveProposalTx(c:Client,s:Context,expected:Expected,conten
     for(const e of t.body.result.evidence) {
       const source=sourceData(t,e.id)
       if(!source||!grounded(e,source)||!isDeepStrictEqual(e,source))changed()
-      const {rows}=await c.query('SELECT body FROM evidence WHERE generation=$1 AND id=$2 AND version=$3 FOR SHARE',
-        [t.generation,e.id,e.version])
-      if(!isDeepStrictEqual(rows[0]?.body,source))changed()
+      const stored=await latestEvidence(c,t,e.id)
+      if(stored?.version!==e.version||!isDeepStrictEqual(stored.body,source))changed()
     }
     if(v.draft){
       if(v.draft.content.trim()===text)fail(409,'当前草稿已保存相同内容。')

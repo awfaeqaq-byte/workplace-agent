@@ -1,5 +1,7 @@
 import {crmHeaders,crmRegionKey,noticeHeaders} from '../../shared/research-crm.ts'
 import {looksInjected} from './research-review.ts'
+import {table} from '../tabular.ts'
+export {table} from '../tabular.ts'
 
 const aliases:Record<string,string[]>={
   询盘编号:['商机编号','询盘ID','商机ID','inquiry_id','lead_id'],
@@ -29,44 +31,6 @@ export function dayOf(s:string){
   if(Number.isFinite(t)&&iso(t)===date)return t
 }
 
-// A physical line is the unit of proof. Multiline quoted cells are rejected
-// rather than silently shifting row numbers. TSV from an HTML table also works.
-function cells(line:string,sep:string){
-  const result:string[]=[]
-  let quoted=false,closed=false,cell=''
-  for(let i=0;i<line.length;i++){
-    const c=line[i]
-    if(quoted&&c==='"'&&line[i+1]==='"'){cell+='"';i++;continue}
-    if(quoted&&c==='"'){quoted=false;closed=true;continue}
-    if(!quoted&&c===sep){result.push(cell.trim());cell='';closed=false;continue}
-    if(!quoted&&c==='"'&&!closed&&!cell.trim()){quoted=true;cell='';continue}
-    if(!quoted&&(c==='"'||closed&&c.trim()))throw Error('表格引号格式错误，请检查每条记录。')
-    cell+=c
-  }
-  if(quoted)throw Error('请将每条记录放在一行，检查引号是否闭合。')
-  return [...result,cell.trim()]
-}
-
-export function table(raw:string){
-  const text=raw.replace(/^\uFEFF/,'')
-  if(text.trimStart().startsWith('[')){
-    let data:unknown
-    try{data=JSON.parse(text)}catch{throw Error('请检查 JSON 数组格式。')}
-    if(!Array.isArray(data)||!data.length||data.some(s=>!s||typeof s!=='object'||Array.isArray(s)))
-      throw Error('需要由记录组成的 JSON 数组。')
-    const keys=Object.keys(data[0])
-    if(data.some(row=>Object.keys(row).length!==keys.length||keys.some(k=>!Object.hasOwn(row,k))))throw Error('每条 JSON 记录必须保留相同字段。')
-    return {keys,body:data.map((row,index)=>({ref:'第 '+(index+1)+' 条',values:keys.map(k=>{
-      if(row[k]==null)return ''
-      if(typeof row[k]!=='string'&&!Number.isSafeInteger(row[k]))throw Error('字段只接受文本或整数。')
-      return String(row[k]).trim()
-    })}))}
-  }
-  const [first,...lines]=text.split(/\r?\n/).map((line,i)=>({line,i})).filter(s=>s.line.trim())
-  if(!first||!lines.length)throw Error('请提供带表头的明细，每行一条记录。')
-  const sep=first.line.includes('\t')?'\t':','
-  return {keys:cells(first.line,sep),body:lines.map(({line,i})=>({ref:'第 '+(i+1)+' 行',values:cells(line,sep)}))}
-}
 
 function decode(raw:string,notice=false,online=false){
   const {keys,body}=table(raw)
@@ -108,8 +72,27 @@ export function enquiries(raw:string){
 export type News={
   project:string;party:string;region:string;topic:string;status:string;source:string;date?:number
 }
-export const cancelled=/已?撤销|失效|作废|暂停|终止|取消|更正|撤回|废标|流标|撤单|已截止|已过期|已结束|已关闭/
-export const tentative=/征求|草案|拟于|计划|意向|可能|传闻|是否|尚未|未确认|预计|不确定|取消前|(?:未|无需|不予|并非)(?:取消|撤销|更正|作废|终止)|[?？]/
+export const published=/^(招标|公开招标|采购|采购公告|扩建|扩建公告|招标公告|公开招标公告|已发布|扩产|扩产公告)$/
+const event=/撤销|撤回|撤单|失效|作废|暂停|终止|取消|更正|废标|流标|截止|过期|结束|关闭/
+const subject='(?:(?:本次|原|本|该)?(?:项目|公告|公示|招标|采购|招标公告|采购公告))?'
+const denied=new RegExp('^'+subject+'(?:(?:尚|并|暂|仍|还|从)?未(?:曾)?|(?:并)?没有)(?:被)?(?:'+event.source+')$')
+const effective=new RegExp('^'+subject+'(?:现已|已|现)?(?:正式|被)?(?:'+event.source+')(?:公告|通知|公示|通告|决定)?$')
+const tentative=/征求|草案|拟于|计划|意向|可能|传闻|是否|尚未|预计|不确定|(?:未|待|需)(?:重新|另行|再次|二次)?(?:确认|核)|待定|申请中|[?？]/
+// A bare qualification such as “待核” applies to the adjacent status.
+// A separate clause about a later action does not retract an established fact.
+const subsequent=/后续|下一(?:步|轮|期)|恢复|重启|重发|重招|(?:重新|另行|再次|二次)(?:发布|招标|采购|开标|公示|公告|启动)/
+const qualifies=(part?:string)=>!!part&&tentative.test(part)&&!subsequent.test(part)
+
+// A negation qualifies one action only. It cannot supply a missing status,
+// or hide a second, affirmative cancellation in the same record.
+export function readStatus(text:string){
+  const parts=text.normalize('NFKC').trim().replace(/[.!]+$/,'').split(/[,;。!、/|()[\]【】]+|并且|并(?=未|没有)|而且|以及|且|但(?:是)?|却/)
+    .map(part=>part.trim().split(/\s+/).filter(word=>!denied.test(word)).join(' '))
+    .filter(part=>part&&!denied.test(part.replace(/\s+/g,'')))
+  const withdrawn=parts.find((part,i)=>effective.test(part)&&!qualifies(parts[i-1])&&!qualifies(parts[i+1]))
+  return {label:parts.length===1?parts[0]:'',withdrawn,parts,
+    uncertain:!withdrawn&&parts.some(part=>tentative.test(part)||event.test(part))}
+}
 export function publications(raw:string,source?:string):News[]{
   const {records}=decode(raw,true,!!source)
   return records.map(({ref,field:f})=>{
@@ -129,7 +112,17 @@ export function online(text:string,source:string):News[]{
     if(looksInjected(line)||line.length>450)continue
     const ids=[...line.matchAll(/(?:项目编号|项目号|招标编号)[：:= ]+([\p{L}\d./_-]{2,44})/gu)]
     if(ids.length!==1||!id.test(ids[0][1]))continue
-    const status=tentative.test(line)?'待确认':cancelled.test(line)?'撤销或更正':field(line,'状态|公告类型')
+    const tags=/(?:^|[，,；;\s])(?:状态|公告类型)\s*[：:=]/g
+    const context=readStatus(line.replace(tags,'，'))
+    const labels=new Set(line.split(tags).slice(1).flatMap(value=>{
+      const raw=value.split(/[，,；;]/,1)[0].trim()
+      const {label,parts}=readStatus(raw)
+      return raw&&!parts.length?[]:[label]
+    }))
+    // A publication phase and its type can coexist. Conflicting types or an
+    // unrecognised second tag must not be hidden by a positive first tag.
+    if(labels.size===2&&[...labels].every(label=>published.test(label)))labels.delete('已发布')
+    const status=context.withdrawn??(context.uncertain||labels.size>1?'待确认':[...labels][0]??'')
     result.push({project:ids[0][1],party:field(line,'采购人|招标人|主体全称|采购单位|招标单位|项目主体'),
       region:field(line,'地区|区域|所在地'),topic:field(line,'主题|产品类别|行业'),
       date:dayOf(field(line,'公告日期|发布日期|日期')),status,source:source+' 第 '+(n+1)+' 段'})

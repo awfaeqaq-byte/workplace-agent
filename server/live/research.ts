@@ -2,7 +2,7 @@ import {isIP} from 'node:net'
 import type {LiveJob,LiveRun} from '../../shared/live.ts'
 import {catalog,providerNames,researchSeconds,type ResearchGrant,type ResearchStep,type ResearchReport} from '../../shared/research.ts'
 import {sensitive} from '../chat/content.ts'
-import {network,readPage,safeURL,excerpt,type Network,type Link} from './sources.ts'
+import {network,readPage,safeURL,excerpt,searchProviders,type Network,type Link} from './sources.ts'
 import {researchSchema} from './research-policy.ts'
 import {hash,conclude,equipmentTarget,looksInjected,objection,rank,relevant,reviewSource} from './research-review.ts'
 
@@ -26,10 +26,6 @@ function site(host:string){
   // Diversity hint for ordering only. It never grants access to a sibling
   // host or proves that two documents have independent authors.
   return host.split('.').slice(/\.(?:com|co|net|org|gov|edu)\.[a-z]{2}$/.test(host)?-3:-2).join('.')
-}
-const providers={
-  bing:{url:'https://cn.bing.com/search?format=rss',hosts:['cn.bing.com','www.bing.com'],rss:true},
-  brave:{url:'https://search.brave.com/search',hosts:['search.brave.com'],rss:false}
 }
 function query(grant:ResearchGrant,index:number){
   const scope=catalog[grant.topic]
@@ -124,7 +120,7 @@ export async function runResearch(job:LiveJob,report:LiveRun,signal:AbortSignal,
   const start=performance.now()
   const timeout=AbortSignal.any([signal,AbortSignal.timeout(researchSeconds*1000)])
   const net=metered(transport,r,timeout)
-  const engine=providers[provider]
+  const engine=searchProviders[provider]
   const target=equipmentTarget(grant,report)
   const queue=new Map<string,Candidate>()
   const seen=new Set(report.evidence.map(e=>e.url))

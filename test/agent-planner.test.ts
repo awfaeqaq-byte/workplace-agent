@@ -61,6 +61,30 @@ test('工作区规划 · 从工具结果逐步选择，执行失败后换方法�
   assert.deepEqual(await decide(input,signal,infer),action('finish','','页面显示北京晴。'))
 })
 
+test('工作区规划 · 观察区分真实执行与交还、纠正标记，状态不受正文影响',async()=>{
+  const {infer,calls}=scripted(finish)
+  await decide(fixture({history:[
+    {action:action('read'),result:'已交还',source:'handoff'},
+    {action:action('read_file','a.txt'),result:'失败清单',outcome:'ok'},
+    {action:action('read'),result:'缺少输入',source:'correction'},
+    {action:action('click','4'),result:'无跳转',outcome:'unchanged'},
+    {action:action('read_file','b.txt'),result:'文件被移走',outcome:'failed'},
+  ]}),signal,infer)
+  const obs=JSON.parse(calls[0][0][1].content)
+  assert.equal(obs.已执行步数,3)
+  assert.deepEqual(obs.本轮执行记录.map((h:{状态:string})=>h.状态),['context','ok','context','unchanged','failed'])
+})
+test('工作区规划 · 最近五步之外的读取仍有效，提示只列待核输入',async()=>{
+  const {infer,calls}=scripted(ask)
+  const history:PlanInput['history']=[{action:action('read_file','a.txt'),result:'A',outcome:'ok'}]
+  for(let i=0;i<5;i++)history.push({action:action('read'),result:'补充信息',source:'correction'})
+  await decide(fixture({goal:'比较 a.txt 和 b.txt，保存为 report.txt',history,allowed:['read_file','ask'],
+    files:['a.txt','b.txt','report.txt','other.txt'].map(name=>({name,size:3}))}),signal,infer)
+  const obs=JSON.parse(calls[0][0][1].content)
+  assert.equal(obs.尚未读取的指定输入,'b.txt')
+  assert.equal(obs.已执行步数,1)
+})
+
 test('工作区规划 · 缺资料时询问，再依据补充内容继续；普通对话可直接结束',async()=>{
   const {infer,calls}=scripted(ask,action('search','北京天气'),finish)
   const a=await decide(fixture({goal:'查一下天气'}),signal,infer)
@@ -226,5 +250,27 @@ test('工作区规划 · 同一请求可以打开首页或选站内搜索，不�
   for(const [question,query] of [[goal,'其他话题'],['看看 https://example.org/news','https://example.org/news'],
     ['帮我找一下内部资料','资料']]){
     assert.deepEqual(await decide({...input,goal:question},signal,scripted(action('search',query),ask).infer),ask)
+  }
+})
+
+test('工作区规划 · 接管和纠错记录不算读取，交还后可按新页面做第一次真实读取',async()=>{
+  const read=action('read')
+  for(const source of ['handoff','correction'] as const){
+    const previous={action:read,result:'先重新核对当前页面。',source}
+    const input=fixture({goal:'核对当前网页',allowed:['read','ask','finish'],history:[previous]})
+    const {infer,calls}=scripted(read,ask)
+    assert.deepEqual(await decide(input,signal,infer),read)
+    assert.equal(calls.length,1)
+  }
+})
+
+test('工作区规划 · 站内搜索按实际执行的网址去重，失败不能原样重放',async()=>{
+  for(const [site,url] of [['B 站','https://search.bilibili.com/all'],['小红书','https://www.xiaohongshu.com/search_result']]){
+    const history:PlanInput['history']=[{action:action('open',url+'?keyword='+encodeURIComponent('露营')),outcome:'failed',result:'未能连接'}]
+    const input=fixture({goal:site+'上有什么露营内容',allowed:['open','search','read','ask','finish'],history})
+    const {infer,calls}=scripted(action('search','露营'),ask)
+    assert.deepEqual(await decide(input,signal,infer),ask)
+    assert.equal(calls.length,2)
+    assert.match(calls[1][0][0].content,/换方法/)
   }
 })

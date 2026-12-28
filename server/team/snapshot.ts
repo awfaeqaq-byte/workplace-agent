@@ -123,7 +123,10 @@ export async function snapshotTeams(pool:Pool):Promise<Snapshot>{
       let projection=(table==='team_devices'?'DISTINCT ':'')+columns[table]
       if(table==='bridge_out'&&!(await c.query("SELECT 1 FROM pg_attribute WHERE attrelid='bridge_out'::regclass AND attname='report' AND NOT attisdropped")).rowCount)
         projection=projection.replace(/,report$/,',NULL::jsonb AS report')
-      const condition=table==='flows'?" AND (scope LIKE 'companion-%' OR scope LIKE 'conversation-%')":''
+      // An unsent question is a private, time-bound decision, not a team
+      // receipt. Restoring it must never shed its device or approval fence.
+      const condition=table==='flows'?" AND (scope LIKE 'companion-%' OR scope LIKE 'conversation-%')":
+        table==='live_handoffs'?" AND status<>'preview'":''
       await c.query(`DECLARE nexus_snapshot NO SCROLL CURSOR FOR SELECT to_jsonb(t) AS row FROM
         (SELECT `+projection+' FROM '+source+' WHERE tenant IN (SELECT tenant FROM team_spaces)'+condition+') t')
       try{

@@ -22,6 +22,7 @@ import {draftFileTypes,useDraftFiles} from './DraftFiles.tsx'
 import {InspectionButton} from './Inspection.tsx'
 import {askAboutReport} from './studio-client.ts'
 import {LivePlan} from './LivePlan.tsx'
+import {AgencyPanel} from './AgencyLive.tsx'
 import {SourceChoices,WorkSourceCard,WorkSourceConsent,WorkSourcePicker,WorkVersion,useWorkSource,type SourceMode} from './LiveWorkSource.tsx'
 import {RecordPreview} from './RecordPreview.tsx'
 import {EquipmentQuotes} from './EquipmentQuotes.tsx'
@@ -572,6 +573,7 @@ function JobCard({job,busy,run,show,submit,sessionRev,actor}:{submit:Submit;sess
       {job.reviewAt&&!stopped&&<p className="live-remind-at"><Clock3 size={15}/>{job.reviewAt===job.reviewedAt?'已到点提醒':'到点提醒'}　<time dateTime={job.reviewAt}>{new Date(job.reviewAt).toLocaleString('zh-CN',{hour12:false})}</time>{paused&&'（暂停中）'}</p>}
     </section>
     {job.error&&<div role="alert" className="live-error"><AlertCircle size={16}/>{job.error}</div>}
+    {!paused&&!stopped&&actor!=='guest'&&actor!=='status'&&<AgencyPanel job={job} revision={sessionRev}/>}
     <div className="live-grid">
       <div className="live-stack">
         {latest?<Results key={latest.at} run={latest} job={job} busy={busy} submit={submit}

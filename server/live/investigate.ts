@@ -5,7 +5,7 @@ import {planChecks,finalize} from './plan.ts'
 import {localInput} from './feed.ts'
 import {isTable} from './source-table.ts'
 import {decideFollowUp,linkEvidence,priorTableReadings} from './decisions.ts'
-import {collectSources,sourceScope,type Network} from './sources.ts'
+import {collectSources,originalDocuments,sourceScope,type Network} from './sources.ts'
 import {engineStatus,generate} from '../chat/engine.ts'
 import {sensitive} from '../chat/content.ts'
 import {investigatePolicy} from './policy.ts'
@@ -180,8 +180,8 @@ async function investigate(job:LiveJob,signal:AbortSignal,localOnly:boolean,tran
     isTable(local,'text/csv',earlier)
   }
   const {evidence,warnings,trace,missing}=localOnly?{evidence:[],warnings:[],trace:[],missing:undefined}:
-    await collectSources({goal:job.goal,query:job.onSignal?'':job.query,urls:job.urls,
-      previous:job.runs.slice(0,10)},signal,transport)
+    originalDocuments(await collectSources({goal:job.goal,query:job.onSignal?'':job.query,urls:job.urls,
+      previous:job.runs.slice(0,10)},signal,transport))
   signal.throwIfAborted()
   const firstFailure=missing?.get(1)
   const monitored=prev?.tool?.kind==='table'&&!!(prev.evidence[0]?.url||feedVersion&&prev.feedVersion)
@@ -268,7 +268,6 @@ async function investigate(job:LiveJob,signal:AbortSignal,localOnly:boolean,tran
     report.summary='本次取得 '+evidence.length+' 份资料。'+(lead||report.findings[0]||'没有可摘录的正文。')
     report.next.push('复核原始发布方、日期和适用条件。网页摘录只反映本次能读到的内容。')
   }
-  if(job.query&&evidence.some(e=>e.title.includes('必应')))warnings.push('搜索摘要用于寻找原文，不能作为独立证据重复计入。')
   linkEvidence(report,run)
   report.changes.push(...compare(prev,evidence,report.metrics))
   const same=prev&&!changed&&!report.changes.length&&prev.goal===job.goal&&

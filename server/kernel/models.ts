@@ -9,13 +9,15 @@ import {fail} from '../store.ts'
 export type Ask=(messages:Message[],schema:Record<string,unknown>|undefined,tokens:number,signal:AbortSignal)=>Promise<string>
 async function configuredModel(p:Provider,messages:Message[],schema:Record<string,unknown>|undefined,tokens:number,signal:AbortSignal){
   const body={model:p.model,messages,max_tokens:tokens,stream:false,temperature:0,
+    ...(p.thinking?{thinking:{type:p.thinking}}:{}),
     ...(schema?{response_format:{type:'json_schema',json_schema:{name:'step',strict:true,schema}}}:{})}
   const r=await serviceFetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},
     AbortSignal.any([signal,AbortSignal.timeout(90000)]))
-  if(!r.ok){await r.body?.cancel();throw Error('指定模型服务拒绝请求，未切换到其他引擎。')}
+  if(!r.ok){await r.body?.cancel();throw Error('指定模型服务拒绝请求（HTTP '+r.status+'），未切换到其他引擎。')}
   const data=await r.json() as {choices?:{message?:{content?:unknown;tool_calls?:unknown};finish_reason?:string}[]}
   const choice=data.choices?.[0]
-  if(!choice||choice.finish_reason==='length'||choice.message?.tool_calls||typeof choice.message?.content!=='string'||choice.message.content.length>32000)
+  if(choice?.finish_reason==='length')throw Error('模型回复达到长度上限，未采纳截断内容。请核对模型配置或缩短输入。')
+  if(!choice||choice.message?.tool_calls||typeof choice.message?.content!=='string'||choice.message.content.length>32000)
     throw Error('模型未返回完整的纯文本或结构化答案。')
   return cleanResponse(choice.message.content,p)
 }

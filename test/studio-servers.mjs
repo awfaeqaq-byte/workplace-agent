@@ -15,6 +15,7 @@ export async function launchPeer(){
     if(req.url==='/chat/completions'){
       prompts.push(data)
       if(mode==='broken')return send({choices:[]})
+      if(mode==='length')return send({choices:[{message:{content:'尚未完成的回答'},finish_reason:'length'}]})
       const content=mode==='tool'?'':mode==='review'?'B 仓周五确认 24 套 [D]。另 6 套调拨待采购核实 [D]。':
         mode==='evidence'?'需对照本轮记录核实停机原因 [D]。':JSON.stringify({action:'inspect'})
       return send({choices:[{message:mode==='tool'?{tool_calls:[{}]}:{content},finish_reason:'stop'}]})

@@ -25,7 +25,10 @@ const common={
   actors:z.array(z.enum(Object.keys(people) as [Actor,...Actor[]])).min(1),
   secretEnv:z.string().regex(/^NEXUS_SERVICE_[A-Z0-9_]{1,64}$/).optional()
 }
-const provider=z.strictObject({...common,model:z.string().min(1).max(120).regex(/^[A-Za-z0-9_./:@+-]+$/)})
+const provider=z.strictObject({...common,model:z.string().min(1).max(120).regex(/^[A-Za-z0-9_./:@+-]+$/),
+  // Only operators can opt in on compatible services. This is part of the
+  // confirmed provider profile, never a free-form model request parameter.
+  thinking:z.literal('disabled').optional()})
 const server=z.strictObject({...common,tools:z.array(z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/)).min(1).max(32)})
 const configuration=z.strictObject({
   models:z.array(provider).max(12).default([]),

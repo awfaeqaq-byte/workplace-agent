@@ -6,6 +6,8 @@ import type {TeamIdentity} from '../shared/team.ts'
 import {offerWatch} from './watch-intent.ts'
 import {InspectionButton} from './Inspection.tsx'
 import {Briefing,BriefingDialog} from './Briefing.tsx'
+import {AgencyOverview} from './AgencyLive.tsx'
+import {AgencyChoose} from './AgencyChoose.tsx'
 import {periodLabels,type BriefPeriod} from '../shared/briefing-window.ts'
 import {meetingEntry} from './meeting-intent.ts'
 import {chatEntry,containsPrivateGoal,planGoal,reviewEntry,type GoalChoice} from './workbench-intent.ts'
@@ -104,6 +106,7 @@ function Composer({actor,rev,allowComputer}:{actor:Actor;rev:number;allowCompute
       {note&&<div id="td-route" role="status" className={'td-route'+(enough?'':' td-problem')}>
         <Icon size={16} aria-hidden="true"/><span>{note}</span>
       </div>}
+      {choice==='live'&&<AgencyChoose text={text} revision={rev}/>}
       <div className="td-actions">
         <div role="group" aria-label="任务类型">{(Object.keys(modes) as GoalChoice[]).map(k=>
           <button type="button" key={k} onClick={()=>update(goal,k)} aria-pressed={choice===k}>{modes[k]}</button>)}</div>
@@ -184,6 +187,7 @@ export function Today({actor,rev,team}:Props) {
     <div className="td-grid">
       <div className="td-primary">
         <Composer actor={actor} rev={rev} allowComputer={allowComputer}/>
+        {data&&data.metrics.live>0&&<AgencyOverview revision={rev}/>}
         {data&&<>
           <div className="td-section"><h2>{starter?'试试示例资料':'工作动态'}</h2>
             <div className="bf-actions">
