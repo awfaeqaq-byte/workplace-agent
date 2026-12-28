@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { iso, scenarios, T, type Scenario, type Access, type Settings, type SalesView, type Status, type Decision, type Draft } from '../shared/sales.ts'
+import { iso, scenarios, T, type Scenario, type Access, type Settings, type SalesView, type Status, type Decision, type Draft, type Evidence } from '../shared/sales.ts'
 import { fail, record, notify, type Client, type Context } from './store.ts'
 import { scanFeed, configure } from './samples.ts'
 import { claimSlot, createDefaultProactiveJob } from './upstream/openclaw/schedule.ts'
@@ -16,7 +16,7 @@ export type Task={
     runs:number;toolCalls:number;attempts:number;watch:SalesView['watch'];sourcePolls:number
     lastCallback?:string;versionCount:number;scope:'all'|'L2';job:ReturnType<typeof createDefaultProactiveJob>
     error?:string;webVersion:number;rosterReady:boolean;seen:string[];reply?:string;connectorRecovered?:boolean
-    evidenceOnly?:true
+    evidenceOnly?:true;manualDraftOnly?:true
   }
 }
 const settings=z.strictObject({subject:z.string().trim().max(32).regex(/^[A-Za-z0-9-]*$/),project:z.enum(['L1','L2','L4']),product:z.enum(['输送机','订书机','起重机']),material:z.enum(['conveyor','stapler','crane']),callback:z.boolean(),canDraft:z.boolean(),available:z.boolean()})
@@ -80,6 +80,14 @@ export async function invalidate(c:Client,t:Task) {
 export const hasScope=(t:Task)=>t.body.access.active && t.body.access.canRead && t.status!=='stopped'
 export const nextDraftId=(t:Task)=>'draft-sales-01-v'+t.body.noticeVersion+'-'+(t.body.versionCount+1)
 export const sourceSignature=(decision:Decision)=>JSON.stringify(decision.evidence.map(e=>[e.id,e.version]))
+// Do not derive the latest version from the last *displayed* decision. Missing
+// data and failed rounds can legitimately omit a previously checked source.
+export async function latestEvidence(c:Client,t:Task,id:string){
+  const r=await c.query<{version:number;body:Evidence}>(
+    'SELECT version,body FROM evidence WHERE generation=$1 AND id=$2 ORDER BY version DESC LIMIT 1 FOR SHARE',
+    [t.generation,id])
+  return r.rows[0]
+}
 export const enqueue=(t:Task,reason:string)=>{if(!t.pending.includes(reason)) t.pending.push(reason)}
 export function advanceTime(t:Task,op:'poll'|'early'|'timer'|'due'|'callback'|'again'|'patrol'){
   const b=t.body
@@ -134,6 +142,7 @@ export async function stopTask(c:Client,t:Task,revoke:boolean){
   b.watch=[]
   delete b.reply
   delete b.evidenceOnly
+  delete b.manualDraftOnly
   t.pending=[];t.playback_at=null;t.due_at=null;t.status='stopped'
   await mark(c,t,'stop',revoke?'撤回查阅权限':'本人取消委托','停止复查、隔离旧结果并冻结未执行的动作。')
 }

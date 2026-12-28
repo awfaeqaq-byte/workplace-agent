@@ -28,6 +28,7 @@ import {reviewBriefing,reviewFeed} from './review-feed.ts'
 import {registerStudio} from './kernel/http.ts'
 import {registerMeetings} from './meetings/http.ts'
 import { registerLive } from './live/http.ts'
+import type {AgencyLiveOptions} from './agency/live/http.ts'
 import {registerCodexAccess} from './chat/pairing.ts'
 import {registerDesktop} from './desktop/http.ts'
 import {registerPeers} from './peers/http.ts'
@@ -46,7 +47,7 @@ const checkWellFormed=(value:unknown):boolean=>{
 
 const localSessionLabel=(tenant:string)=>createHash('sha256').update('ui-session:'+tenant).digest('hex').slice(0,24)
 
-export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,instance?:string,owner?:string) {
+export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,instance?:string,owner?:string,agency?:AgencyLiveOptions) {
   // Reject a bad UI path before opening the persistent LISTEN connection.
   const uiDir=process.env.NEXUS_UI_DIR
   if(uiDir&&uiDir!=='dist'&&!/^\.local\/[a-z0-9-]+-dist$/.test(uiDir))throw Error('前端目录应为 dist 或 .local/<名称>-dist。')
@@ -139,7 +140,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     meetings.expire(s)
     return workspaces.expire(s)
   }})
-  await registerLive(app,pool,auth,health)
+  await registerLive(app,pool,auth,health,agency)
   const meetings=await registerMeetings(app,pool,auth,paired,undefined,streams.meetingChanged)
   const receiptProgress=await registerBridge(app,pool,auth,health)
   await registerCompanion(app,pool,auth,health)

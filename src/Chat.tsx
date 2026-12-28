@@ -17,6 +17,7 @@ import {RuntimeTasks} from './RuntimeTasks.tsx'
 import {WebComparisonWatch} from './WebComparisonWatch.tsx'
 import {sameComparison} from './WebComparisonSources.ts'
 import {ChatComposer,pairingPrompt} from './ChatComposer.tsx'
+import {AgencyChoose} from './AgencyChoose.tsx'
 import {call,ChatIssue,converse,isEngine,readChat} from './chat-client.ts'
 import {draftIssue,keepDraft,readDraft,watchInput,type ChatMode} from './chat-draft.ts'
 import {workspaceOwner} from './workspace-intent.ts'
@@ -664,6 +665,8 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
         {home?<button onClick={()=>openWork({kind:'peers',goal:''})}>查看小组回执</button>:<a href="#/handoff?peers=1">查看小组回执</a>}
         <button type="button" aria-label="关闭委托回执" onClick={()=>setReceipt(undefined)}><X size={14}/></button>
       </div>}
+      {!disabled&&!unsaved&&!computer&&!delegation&&!web&&!view.expired&&mode!=='studio'&&
+        <AgencyChoose text={text} revision={sessionRev}/>}
       <ChatComposer home={home} progressQuery={progressQuery} desktopShown={desktopShown} desktopAction={inspectDesktop} browserPreview={gesture&&gesturePreview(gesture)} action={action} openWork={openWork} delegation={!!delegation} period={briefPeriod} text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
         browserOnly={browserOnly} fileOnly={workspace?.fileOnly} disabled={disabled} sending={!!live} engine={engine} last={last} blocked={blocked} input={input}
         update={next=>{setText(next);if(!next.trim())setMinutes(undefined);if(notice?.undo)clearUndo()}} setSource={setSource}

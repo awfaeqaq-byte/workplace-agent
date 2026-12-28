@@ -1,6 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {collectSources} from '../server/live/sources.ts'
+import {randomUUID} from 'node:crypto'
+import type {LiveJob} from '../shared/live.ts'
+import {collectSources,originalDocuments} from '../server/live/sources.ts'
+import {investigateLive} from '../server/live/investigate.ts'
+
+process.env.NEXUS_LIVE_MODEL='0'
 
 type Net=NonNullable<Parameters<typeof collectSources>[2]>
 const active=()=>new AbortController().signal
@@ -64,6 +69,43 @@ test('公开调查 · 仅本地资料不出站，公开查询只携带批准的�
   assert.match(out.evidence[0].excerpt,/按月更新/)
   assert.equal(out.evidence[1].parent,url)
   assert.equal(out.evidence[1].excerpt,'当月工业生产总值 300 亿元')
+})
+function bulletin(withOriginal:boolean){
+  const query='工业生产'
+  const search='https://cn.bing.com/search?format=rss&q='+encodeURIComponent(query)
+  const page=base+'bulletin'
+  const job:LiveJob={id:randomUUID(),rev:1,status:'running',nextAt:null,createdAt:new Date().toISOString(),
+    everyMinutes:60,goal,notes:'',urls:[],query,runs:[]}
+  return {job,search,page,...fixture({
+    [search]:content('<rss version="2.0"><channel><title>资讯</title>'+
+      '<item><title>工业生产总值 999 亿元</title><link>'+page+'</link></item></channel></rss>','text/xml'),
+    ...(withOriginal?{[page]:content('本月工业生产总值 300 亿元。','text/plain')}:{})
+  })}
+}
+test('持续调查 · 搜索标题与公告冲突，当前资料和计算只采用原文',async()=>{
+  const {job,net,requests,search,page}=bulletin(true)
+  const report=await investigateLive(job,active(),net)
+  assert.deepEqual(requests,[search,page])
+  assert.deepEqual(report.evidence.map(e=>e.url),[page])
+  assert.match(report.evidence[0].excerpt,/300 亿元/)
+  assert.doesNotMatch(JSON.stringify([report.findings,report.summary,report.metrics,report.signal]),/999 亿元/)
+  assert.match(report.warnings.join(''),/仅用于定位/)
+})
+test('持续调查 · 只有检索摘要时返回资料不足',async()=>{
+  const {job,net}=bulletin(false)
+  await assert.rejects(investigateLive(job,active(),net),/仅取得检索摘要/)
+})
+test('达到阈值才扩查 · 保留本地表和原文，不把摘要另计或外传内部标识',async()=>{
+  for(const withOriginal of [true,false]){
+    const {job,net,requests,search,page}=bulletin(withOriginal)
+    const report=await investigateLive({...job,goal:'停机分钟超过30分钟',onSignal:true,
+      notes:'设备,停机分钟\n内部专用-042,42'},active(),net)
+    assert.deepEqual(requests,[search,page])
+    assert.equal(report.researched,job.query)
+    assert.deepEqual(report.evidence.map(e=>e.url),withOriginal?['',page]:[''])
+    assert.match(report.evidence[0].excerpt,/内部专用-042/)
+    assert.match(report.warnings.join(''),/检索摘要/)
+  }
 })
 test('公开调查 · 搜索只命中首词时不扩查，原文无关时不作为证据',async()=>{
   const query='机械臂价格'
@@ -277,4 +319,13 @@ test('公开调查 · 不静默丢弃正文前后的明确撤销提示，正文�
   const out=await collectSources(seed,active(),net)
   assert.match(out.evidence[0].excerpt,/本公告已撤销/)
   assert.doesNotMatch(out.evidence[0].excerpt,/更正公告/)
+})
+
+test('过滤搜索摘要时仍保留首份指定来源的读取失败',()=>{
+  const missing=new Map([[1,'首份指定资料不可用']])
+  const summary={title:'搜索页',url:'https://cn.bing.com/search?q=a',at:new Date().toISOString(),excerpt:'结果',digest:'demo',searchSummary:true as const}
+  const fallback={title:'其他来源',url:'https://example.org/report',at:summary.at,excerpt:'正文',digest:'other'}
+  const result=originalDocuments({evidence:[summary,fallback],warnings:[],trace:[],missing})
+  assert.deepEqual(result.evidence,[fallback])
+  assert.equal(result.missing?.get(1),missing.get(1))
 })

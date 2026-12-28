@@ -16,7 +16,27 @@ export const network:Network={resolve:resolvePublicAddresses,read:fetchOnce}
 const maxExcerpt=2500
 const maxPage=2*1024*1024
 const tooLarge='资料超过 2 MB，建议改用摘要或订阅页。'
-const searchHosts=new Set(['cn.bing.com','www.bing.com'])
+export const searchProviders={
+  bing:{url:'https://cn.bing.com/search?format=rss',hosts:['cn.bing.com','www.bing.com'],rss:true},
+  brave:{url:'https://search.brave.com/search',hosts:['search.brave.com'],rss:false}
+}
+// Use the origin of the request. A result page can have arbitrary HTML, title
+// or MIME type. A document linked from that page still has its own provenance.
+export function isSearchSummary(doc:LiveEvidence):boolean{
+  if(doc.searchSummary)return true
+  if(!doc.url)return false
+  try{
+    const url=new URL(doc.url)
+    return Object.values(searchProviders).some(p=>p.hosts.includes(url.hostname))&&/^\/search\/?$/i.test(url.pathname)
+  }catch{return false}
+}
+
+export function originalDocuments(result:Result):Result{
+  const evidence=result.evidence.filter(doc=>!isSearchSummary(doc))
+  if(evidence.length===result.evidence.length)return result
+  const detail=evidence.length?'检索摘要仅用于定位，结论只采用取得的原文。':'仅取得检索摘要，未能读取可核对的原文。'
+  return {...result,evidence,warnings:[detail,...result.warnings]}
+}
 const compact=(s:string)=>s.replace(/\s+/gu,' ').trim()
 const decode=(s:string)=>{try{return decodeURIComponent(s)}catch{return s}}
 
@@ -73,7 +93,7 @@ export async function readPage(t:Target,signal:AbortSignal,net:Network,matches:M
     const {status,headers,body}=await readPublic(url,accept,timeout,net)
     if([301,302,303,307,308].includes(status)&&headers.location){
       const next=safeURL(headers.location,url)
-      const bing=t.kind==='必应检索'&&next.protocol==='https:'&&searchHosts.has(next.hostname)
+      const bing=t.kind==='必应检索'&&next.protocol==='https:'&&searchProviders.bing.hosts.includes(next.hostname)
       if(!sameSite(url,next)&&!bing)throw Error('跳转超出授权站点，已停止。')
       url=next
       continue
@@ -204,7 +224,7 @@ export async function collectSources(input:Topic,signal:AbortSignal,net:Network=
   if(term){
     if(term.length>160||sensitive(term))warnings.push('公开检索词过长或含敏感信息，未外发。')
     else{
-      const url=new URL('https://cn.bing.com/search?format=rss')
+      const url=new URL(searchProviders.bing.url)
       url.searchParams.set('q',term)
       if(!seen.has(url.href)){seeds.push({url,kind:'必应检索'});seen.add(url.href)}
     }
@@ -245,7 +265,8 @@ export async function collectSources(input:Topic,signal:AbortSignal,net:Network=
       const digest=createHash('sha256').update(title+'\n'+text).digest('hex')
       if(digests.has(digest)||evidence.some(e=>e.url===url.href))continue
       digests.add(digest)
-      evidence.push({title,url:url.href,excerpt:text,digest,at:new Date().toISOString(),...(t.parent?{parent:t.parent}:{})})
+      evidence.push({title,url:url.href,excerpt:text,digest,at:new Date().toISOString(),...(t.parent?{parent:t.parent}:{}),
+        ...(t.kind==='必应检索'?{searchSummary:true as const}:{})})
       const label=t.seed?'指定来源 '+t.seed:t.kind
       trace.push(label+(url.href!==t.url.href?' · 已核对跳转':'')+' · '+url.hostname+' · '+title.slice(0,72))
       if(!expand)continue

@@ -1,5 +1,13 @@
 import { defaultSettings, T, type Evidence, type Scenario, type Settings, type SalesView } from '../shared/sales.ts'
 import type { Task } from './sales.ts'
+import {salesCatalog} from './sales-evidence.ts'
+
+// These coordinates belong to the synthetic connector, not the decision rules.
+export const salesAccount={
+  customer:'远川设备',signer:'林岚',ownerId:'lin',
+  noticeId:'N8',customerId:'C17',inquiryId:'Q17'
+} as const
+export const salesRefs=[salesAccount.noticeId,salesAccount.customerId,salesAccount.inquiryId] as const
 
 export function configure(mode:Scenario,override?:Settings) {
   const cfg = {...defaultSettings}
@@ -47,7 +55,7 @@ export function sourceData(task:Task,id:string):Evidence|undefined {
   if(id!=='Q17' || now<T.poll || !b.config.available || !subject || subject!=='ORG-7') return
   const {project,material}=b.config
   const product=b.scenario==='corrected' && now<T.due?'订书机':b.config.product
-  const name=({'L1':'一号线','L2':'二号线','L4':'四号线'} as Record<string,string>)[project]??'其他项目'
+  const name=Object.hasOwn(salesCatalog,project)?salesCatalog[project].label:'其他项目'
   const title=product==='订书机'?'办公室订书机':name+product
   const fixed=b.scenario==='corrected' && now>=T.due
   return {id,title,version:fixed?2:1,source:'历史询价',subject,project,material,product,line:3,

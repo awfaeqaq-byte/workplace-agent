@@ -22,7 +22,8 @@ function explain(error:unknown) {
 // As in Orca's Look around, register the run before invoking any tool. A missed
 // slot is retried once, not replayed for every interval the service was asleep.
 export function startLiveRuntime(pool:Pool,investigate:Investigate,
-  reviewNext?:(pool:Pool,signal:AbortSignal)=>Promise<boolean>,health?:RuntimeHealth) {
+  reviewNext?:(pool:Pool,signal:AbortSignal)=>Promise<boolean>,health?:RuntimeHealth,
+  agencyNext?:(pool:Pool,signal:AbortSignal)=>Promise<boolean>) {
   // Two leases of the same job can briefly coexist during takeover. An older
   // one still owns a slot until its final transaction releases the connection.
   const active=new Map<string,{id:string;stop:AbortController;done:Promise<void>}>()
@@ -89,6 +90,20 @@ export function startLiveRuntime(pool:Pool,investigate:Investigate,
         progress()
       }
     }})
+  // A slow model call must not hold the live or handoff scanners. Open at
+  // most one more slot per tick, with a separate DB lease per mandate.
+  const assisting=new Set<Promise<void>>()
+  const stopAgency=new AbortController()
+  const assist=()=>{
+    if(closed||!agencyNext||assisting.size>=2)return
+    const advance=async()=>{
+      for(let i=0;i<8&&!closed;i++)if(!await agencyNext(pool,stopAgency.signal))break
+    }
+    const run:Promise<void>=advance().catch(logFailure).finally(()=>{assisting.delete(run)})
+    assisting.add(run)
+  }
+  const timer=agencyNext?setInterval(assist,1000).unref():undefined
+  assist()
   return {
     kick:main.kick,
     cancel(id:string,rev:number){
@@ -96,8 +111,10 @@ export function startLiveRuntime(pool:Pool,investigate:Investigate,
     },
     async close(){
       closed=true
+      clearInterval(timer)
+      stopAgency.abort()
       for(const work of active.values())work.stop.abort()
-      await Promise.all([main.close(),reviews?.close()])
+      await Promise.all([main.close(),reviews?.close(),...assisting])
       await Promise.all([...active.values()].map(work=>work.done))
     }
   }

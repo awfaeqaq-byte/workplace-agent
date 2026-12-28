@@ -43,7 +43,8 @@ async function init(pool:Pool){
     CREATE INDEX IF NOT EXISTS handoff_tenant ON live_handoffs(tenant,expires);
     -- Old or restored tickets have no review marker. They must never be
     -- interpreted as new replies after an upgrade or backup restore.
-    ALTER TABLE live_handoffs ADD COLUMN IF NOT EXISTS review jsonb,
+    ALTER TABLE live_handoffs ADD COLUMN IF NOT EXISTS agency_preview uuid,
+      ADD COLUMN IF NOT EXISTS review jsonb,
       ADD COLUMN IF NOT EXISTS review_token uuid, ADD COLUMN IF NOT EXISTS review_until timestamptz;
     CREATE INDEX IF NOT EXISTS handoff_review_queue ON live_handoffs(updated,job)
       WHERE status='answered' AND review->>'state' IN ('pending','checking','failed');
@@ -155,7 +156,7 @@ async function own(c:Client,id:string){
   if(!row)fail(404)
   return row.body
 }
-async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promise<Board>{
+async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[],agencyPreview?:string):Promise<Board>{
   if(cmd.op==='offer'||cmd.op==='unlist'){
     await manageOffer(c,s,cmd,recipients())
     return state(c)
@@ -173,9 +174,9 @@ async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promis
       fail(422,'摘录须来自这项职责当前的本机资料或最近一轮原文。')
     await c.query("DELETE FROM live_handoffs WHERE sender=$1 AND (expires<=clock_timestamp() OR (status='preview' AND updated<clock_timestamp()-interval '10 min'))",[s.actor])
     const {rows:[preview]}=await c.query<Ticket>(
-      'INSERT INTO live_handoffs(id,tenant,job,source_rev,sender,recipient,question,excerpt,expires,review,offer) '+
-      `VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$9::int*interval '1 hour','{"state":"ready"}',$10) RETURNING `+columns,
-      [randomUUID(),s.tenant,job.id,job.rev,s.actor,cmd.recipient,cmd.question,cmd.excerpt,cmd.hours,cmd.offer])
+      'INSERT INTO live_handoffs(id,tenant,job,source_rev,sender,recipient,question,excerpt,expires,review,offer,agency_preview) '+
+      `VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$9::int*interval '1 hour','{"state":"ready"}',$10,$11) RETURNING `+columns,
+      [randomUUID(),s.tenant,job.id,job.rev,s.actor,cmd.recipient,cmd.question,cmd.excerpt,cmd.hours,cmd.offer,agencyPreview])
     if(!preview.automatic)delete preview.automatic
     return {...await state(c),preview}
   }
@@ -183,7 +184,7 @@ async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promis
   if(cmd.op==='send'){
     const {rows:[source]}=await c.query<{job:string;source_rev:number}>(
       "SELECT job,source_rev FROM live_handoffs WHERE id=$1 AND sender=$2 AND status='preview' "+
-      "AND updated>clock_timestamp()-interval '10 min'",[cmd.id,s.actor])
+      "AND updated>clock_timestamp()-interval '10 min' AND agency_preview IS NOT DISTINCT FROM $3::uuid",[cmd.id,s.actor,agencyPreview])
     if(!source)fail(404)
     if((await own(c,source.job)).rev!==source.source_rev)fail(409,'职责已更新，请重新预览。')
   }
@@ -228,6 +229,16 @@ async function act(c:Client,s:Context,cmd:Command,recipients:()=>Actor[]):Promis
     [next,reply,cmd.id,cmd.op==='send'&&ticket.automatic?s.device:null])
   if(!result.rowCount)fail(404)
   return state(c)
+}
+
+// Assistant previews still pass through the same validation, TTL, approval,
+// ownership and roster checks. Only the live host can bind its extra fence.
+export async function agencyQuestion(c:Client,s:Context,task:string,recipients:()=>Actor[],
+  command:Extract<Command,{op:'preview'|'send'}>){
+  const checked=schema.parse(command)
+  if(checked.op==='preview'&&(checked.excerpt||checked.offer))fail(422,'本次只允许预览核查问题。')
+  if(checked.op!=='preview'&&checked.op!=='send')fail(422)
+  return (await act(c,s,checked,recipients,task)).preview
 }
 
 const selection=z.strictObject({job:z.uuid(),revision:z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).refine(n=>n<=2_147_483_647)})

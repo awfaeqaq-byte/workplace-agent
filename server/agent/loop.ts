@@ -7,7 +7,7 @@ import type {Step,Turn,Ref,ChatEvent,WebEvidence} from '../../shared/chat.ts'
 import {engineStatus} from '../chat/interactive.ts'
 import {codexGenerate} from '../chat/codex.ts'
 import {checkPins,storeThread,type ThreadData} from '../chat/history.ts'
-import {decide,availableFiles,commandChoices,directUrl,namedOutputs,positiveClauses,userLinks,type PlanInput} from './planner.ts'
+import {decide,availableFiles,commandChoices,directUrl,namedOutputs,pendingInputs,positiveClauses,stepOutcome,userLinks,type PlanInput} from './planner.ts'
 import {Workspace,localMessage,plain} from './workspace.ts'
 import {home} from './network.ts'
 import {nativeSearchSite,webIntent,webTask,type WebTask} from '../../shared/web-intent.ts'
@@ -23,8 +23,8 @@ const commands=/(?:终端|命令|计算|算一下|多少行|几行|行数|字节
 const blockWeb=/(?:(?<!分)别|禁止|无需|勿|不)[^，。,;\n]{0,9}(?:联网|上网|网搜|访问|浏览器|搜索|打开|外查|看网页|读网页|网页内容)|离线|offline|(?:don't|do not|never) (?:browse|open|visit|search)|(?:只|仅)(?:解释|分析|说明).{0,8}(?:网址|链接|url)/i
 const readOnlyView=/(?:只|仅)(?:读|看|查看|浏览|阅读)|(?:(?<!分)别|禁止|无需|勿|不)[^，。,;\n]{0,8}(?:点击|点开|输入|填写|操作|跳转)|read.?only|(?:don't|do not|never) (?:click|type|fill)/i
 const noPress=/(?:(?<!分)别|勿|禁止|不|无需)[^，。,;；\n]{0,10}(?:按|回车|提交|搜索|发送|enter)|(?:只|仅)(?:输入|填)|(?:don't|do not|never) (?:press|submit|hit|send)/i
-const confirmed=(step:RecordStep)=>!step.source&&!(/^(失败|用户已接管|页面未变化)/.test(step.result))
-const pressed=(step:RecordStep)=>step.action.tool==='press'&&!step.source&&!step.result.startsWith('失败')
+const confirmed=(step:RecordStep)=>stepOutcome(step)==='ok'
+const pressed=(step:RecordStep)=>step.action.tool==='press'&&(confirmed(step)||stepOutcome(step)==='unchanged')
 const did=(history:RecordStep[],...tools:Tool[])=>history.some(h=>tools.includes(h.action.tool)&&confirmed(h))
 const webTools:Tool[]=['open','click','fill','press','scroll','back','read','search']
 export function allowedTools(goal:string,pageUrl:string,files:FileInfo[],history:RecordStep[],remaining:number){
@@ -47,7 +47,7 @@ export function allowedTools(goal:string,pageUrl:string,files:FileInfo[],history
   const atTarget=history.some(h=>h.source==='handoff')&&hasTarget&&directUrl(pageUrl,goal)
   const needPage=publicEnabled&&(hasTarget||search)&&!atTarget&&!did(history,'open','search')
   const lastWeb=history.findLast(h=>webTools.includes(h.action.tool)&&confirmed(h))
-  const read=lastWeb?.action.tool==='read'&&history.at(-1)?.result.startsWith('用户已接管')!==true
+  const read=lastWeb?.action.tool==='read'&&history.at(-1)?.source!=='handoff'
   const wrote=did(history,'write_file')
   const scroll=/(?:滚动|滑动|下滑|上滑|翻页|下一页|上一页|下翻|上翻|往下|往上|向下|向上|到底|顶部|scroll)/i.test(goal)
   const explore=/(?:点击|点开|点一下|继续浏览|深入|跟进链接|点.{0,6}(?:进去|链接)|打开.{0,8}(?:结果|链接|第一条)|进入|找到|官网|对比|比较|调研|调查|研究|了解更多|查找|下载|follow|click|explore|research|compare)/i.test(goal)
@@ -109,7 +109,8 @@ function unverified(text:string,goal:string,history:RecordStep[],allowed:Tool[])
   if(!saw('search','click','open','press')&&affirmative.some(s=>/搜索(?:完成|成功|了)|已.{0,6}(?:完成搜索|搜索了)|搜到.{0,8}(?:结果|条)/.test(s)))return true
   const complete=/(?:已|成功|完成|结果|搜到|查到|读取了|保存了|执行了|运行了|打开了|\b(?:saved|created|opened|executed|searched|completed|done)\b)/i.test(text)
   if(!complete)return false
-  if(!actual.length&&allowed.some(t=>t!=='ask'&&t!=='finish')&&!history.some(h=>h.source==='handoff'))return true
+  if(!actual.length&&(history.some(h=>stepOutcome(h)==='failed')||
+    allowed.some(t=>t!=='ask'&&t!=='finish')&&!history.some(h=>h.source==='handoff')))return true
   const saved=actual.filter(h=>h.action.tool==='write_file').map(h=>h.action.target)
   const downloads=actual.filter(h=>['open','search','click','press'].includes(h.action.tool)&&h.result.startsWith('已下载到工作区 ')).flatMap(h=>h.result.slice('已下载到工作区 '.length).split('、'))
   if(/(?:已[^。，！\n]{0,32}(?:保存|生成文件|写入|创建|新建|导出|存成|存为|下载)|(?:保存|写入|导出|下载)(?:了|成功|完成|为)|\bsaved\b)/i.test(text)){
@@ -138,7 +139,7 @@ export type ScopedBrowserDesk={
   version:number;visible:{url:string};documents:[];browserOnly:true
   acquire:(signal:AbortSignal)=>Promise<{epoch:number;signal:AbortSignal}>
   inspect:(signal:AbortSignal)=>Promise<string>
-  act:(action:RecordStep['action'],epoch:number,signal:AbortSignal,verify:()=>Promise<void>)=>Promise<string>
+  act:(action:RecordStep['action'],epoch:number,signal:AbortSignal,verify:()=>Promise<void>)=>Promise<string|{handoff:string}>
   thinking:()=>void;note:(title:string,detail?:string)=>void
   browserTools:(history:RecordStep[],remaining:number)=>Tool[]
 }
@@ -165,6 +166,10 @@ export async function drive(desk:Workspace|ScopedBrowserDesk,goal:string,previou
   let count=0,failures=0,lastEpoch=desk.version
   let mustReview=false
   let lastPage=''
+  const handoff=(result:string)=>{
+    history.push({action:{tool:'read',target:'',value:''},source:'handoff',result})
+    lastPage=''
+  }
   const remember=(snapshot:string)=>{
     const title=snapshot.match(/^标题 (.*)$/m)?.[1]
     const url=snapshot.match(/^网址 (https?:\/\/.*)$/m)?.[1]
@@ -181,8 +186,7 @@ export async function drive(desk:Workspace|ScopedBrowserDesk,goal:string,previou
       stepSignal.throwIfAborted()
       if(lastEpoch!==lease.epoch){
         lastEpoch=lease.epoch
-        history.push({action:{tool:'read',target:'',value:''},source:'handoff',result:'用户已接管并交还，之前未完成的操作作废。先看当前页面，不重复用户已经做过的动作。'})
-        lastPage=''
+        handoff('用户已接管并交还，之前未完成的操作作废。先看当前页面，不重复用户已经做过的动作。')
       }
       let page=''
       const remaining=failures>=3||Date.now()>deadline?0:12-count
@@ -218,14 +222,17 @@ export async function drive(desk:Workspace|ScopedBrowserDesk,goal:string,previou
         page.includes('\n网址 '+url+'\n')&&/\n正文[^\n]*\n\S/.test(page)&&!page.includes('暂未读到可见正文')){
         const body=excerpt(page.split(/正文[^\n]*\n/).at(-1)??'')
         remember(page)
-        history.push({action:{tool:'read',target:'',value:''},result:'已读取你打开的目标页面。'+body})
+        history.push({action:{tool:'read',target:'',value:''},outcome:'ok',result:'已读取你打开的目标页面。'+body})
         desk.note('已重新读取你打开的网页',plain(page.split('\n')[0].slice(3),120))
       }
       if(checkPage){
         remember(page)
         const prior=history.at(-1)!
         if(prior.action.tool==='read')prior.result='已读取页面。'+excerpt(page.split(/正文[^\n]*\n/).at(-1)??page)
-        if(lastPage&&changed(lastPage)===changed(page)&&!['fill','read','open'].includes(prior.action.tool)&&!prior.result.startsWith('失败')&&!prior.result.includes('下载'))prior.result='页面未变化。'+prior.result
+        if(lastPage&&changed(lastPage)===changed(page)&&!['fill','read','open'].includes(prior.action.tool)&&!prior.result.startsWith('已下载到工作区 ')){
+          prior.outcome='unchanged'
+          prior.result='页面未变化。'+prior.result
+        }
       }
       lastPage=page
       const proposed=toolsFor(url)
@@ -243,34 +250,50 @@ export async function drive(desk:Workspace|ScopedBrowserDesk,goal:string,previou
       stepSignal.throwIfAborted()
       if(!allowed.includes(next.tool))throw Error('模型提议的动作不在可用范围内。')
       if(next.tool==='finish'||next.tool==='ask'){
-        const noEvidence=unverified(next.value,goal,history,allowed)
-        const failed=history.at(-1)?.result.startsWith('失败')
+        await verify()
+        stepSignal.throwIfAborted()
+        const missing=!textOnly&&(allowed.includes('read_file')||history.some(h=>h.action.tool==='read_file'))?
+          pendingInputs(goal,desk.documents,history):[]
+        const partial=/(?:只读了|(?:未能?|没有|无法|不能).{0,5}(?:读取?|比较|核对|合并|对比)|(?:could not|unable to) (?:read|compare|merge))/i.test(next.value)
+        const incomplete=missing.length>0&&!partial&&(next.tool==='finish'||/已.{0,10}(?:比较|对比|合并|读完)|完成/.test(next.value))
+        const noEvidence=incomplete||unverified(next.value,goal,history,allowed)
+        const gap=incomplete?'还缺少 '+plain(missing.join('、'),240)+' 的读取回执，暂时无法核对全部输入。':
+          '没有可核对的执行记录，尚不能确认这项操作已完成。'
+        const lastOperation=history.findLast(h=>!h.source)
         if(next.tool==='finish'&&noEvidence&&!mustReview&&remaining>0){
-          history.push({action:{tool:'read',target:'',value:''},source:'correction',result:'失败：未看到完成相应操作的记录。请先调用工具，再如实回答。'})
+          history.push({action:{tool:'read',target:'',value:''},source:'correction',result:gap+'请先补齐操作，或如实说明限制。'})
           mustReview=true
           continue
         }
-        const output=noEvidence?'没有可核对的执行记录，尚不能确认这项操作已完成。':next.value.trim()
-        const lastFailure=history.filter(h=>h.result.startsWith('失败')).at(-1)
-        const note=failed&&lastFailure?'\n\n最后一次操作未成功。'+plain(lastFailure.result.slice(3)):''
-        const question=next.tool==='ask'
-        desk.note(question?'等待你补充信息':failed?'本轮结束，部分步骤未完成':'已结束本轮操作',count?'已尝试 '+count+' 个动作':'')
+        const output=noEvidence?gap:next.value.trim()
+        const note=lastOperation&&stepOutcome(lastOperation)==='failed'?'\n\n最后一次操作未成功。'+plain(lastOperation.result.slice(3)):''
+        const question=next.tool==='ask'||noEvidence
+        desk.note(noEvidence?'缺少可核对的执行记录':question?'等待你补充信息':note?'本轮结束，部分步骤未完成':'已结束本轮操作',count?'已尝试 '+count+' 个动作':'')
         return {text:output+terminalReceipt(history,output)+note,refs,history,question}
       }
       await delay(180,undefined,{signal:stepSignal})
       count++
       let result=''
+      let outcome:RecordStep['outcome']='ok'
       try{
-        result=await desk.act(next,lease.epoch,stepSignal,verify)
+        const response=await desk.act(next,lease.epoch,stepSignal,verify)
+        // A takeover between planning and dispatch voids the proposal. Only
+        // the adapter can signal this, never a page title or file contents.
+        if(typeof response!=='string'){
+          handoff(response.handoff)
+          continue
+        }
+        result=response
         failures=0
       }catch(err){
         if(stepSignal.aborted||wasCancelled(err))throw err
         if((err as {statusCode?:number})?.statusCode===409)throw err
         failures++
+        outcome='failed'
         result='失败：'+localMessage(err)
         desk.note('这一步未完成',result.slice(3))
       }
-      history.push({action:next,result})
+      history.push({action:next,result,outcome})
       await delay(280,undefined,{signal:stepSignal})
     }catch(e){
       if(signal.aborted)signal.throwIfAborted()

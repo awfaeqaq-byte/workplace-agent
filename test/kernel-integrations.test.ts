@@ -1,5 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {writeFile} from 'node:fs/promises'
 import {launchPeer} from './studio-servers.mjs'
 import {hash,validateCatalog,publicModels,publicServices,requireService,cleanResponse,catalog} from '../server/kernel/catalog.ts'
 import {listRemote,invokeRemote,validateArguments} from '../server/kernel/mcp.ts'
@@ -57,6 +58,17 @@ test('私有模型 · 仅发送已同意的内容，不执行上游工具指令�
   input.external={confirmed:true,profile}
   assert.deepEqual(JSON.parse(await invoke(input)),{action:'inspect'})
   assert.equal(peer.prompts[0].model,'lab-test')
+  assert.equal('thinking' in peer.prompts[0],false)
+  const next={...peer.services.models[0],thinking:'disabled'}
+  assert.throws(()=>validateCatalog({models:[{...next,thinking:'other'}]},'lin'))
+  await writeFile(peer.path,JSON.stringify({models:[next]}))
+  await assert.rejects(invoke(input),/重新确认/)
+  assert.equal(peer.prompts.length,1)
+  input.external={confirmed:true,profile:hash((await catalog('lin')).models[0])}
+  assert.deepEqual(JSON.parse(await invoke(input)),{action:'inspect'})
+  assert.deepEqual(peer.prompts[1].thinking,{type:'disabled'})
+  peer.setMode('length')
+  await assert.rejects(invoke(input),/长度上限/)
   for(const m of ['tool','broken']){peer.setMode(m);await assert.rejects(invoke(input))}
   assert.throws(()=>cleanResponse('token=restricted'))
   process.env.NEXUS_INTEGRATIONS+='.missing'

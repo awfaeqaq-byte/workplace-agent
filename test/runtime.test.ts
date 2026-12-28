@@ -12,7 +12,7 @@ import { answerProgress } from '../server/progress.ts'
 import { permitted } from '../server/upstream/radar/review.ts'
 import { createDefaultProactiveJob,claimSlot } from '../server/upstream/openclaw/schedule.ts'
 import { investigate } from '../server/harness.ts'
-import { configure } from '../server/samples.ts'
+import { configure, sourceData } from '../server/samples.ts'
 
 process.env.NEXUS_DATA_DIR='.local/runtime-tests'
 delete process.env.NEXUS_LOCAL_REVIEW
@@ -235,6 +235,106 @@ test('原文不符整笔回滚，不残留无来源草稿',async()=>{
   await scope()(async c=>assert.equal((await c.query('SELECT * FROM drafts')).rowCount,0))
   await move('stop')
 })
+test('写回前重新校验授权对象、完整证据链、建议和私稿，任一变化都不留半份记录',async()=>{
+  await play();await move('due')
+  const task=(await claim(pool))!
+  const good=await outcome(task)
+  const initial=await scope()(c=>c.query('SELECT id FROM evidence ORDER BY id'))
+  assert.equal(good.result.status,'review')
+  const changes:((x:typeof good)=>void)[]=[
+    x=>{x.result.evidence=[]},
+    x=>{x.result.evidence.pop()},
+    x=>{x.result.evidence[1]=x.result.evidence[0]},
+    x=>{x.result.evidence.reverse()},
+    x=>{x.result.evidence[2].subject='OTHER'},
+    x=>{x.result.evidence[0].project='L3'},
+    x=>{x.result.evidence[2].confirmed=false},
+    x=>{x.result.verification='model'},
+    x=>{x.result.suggestion='已成交'},
+    x=>{x.result.draft='unrelated'},
+    x=>{x.draft='确认下单'},
+    x=>{delete x.draft},
+  ]
+  for(const mutate of changes){
+    const bad=structuredClone(good)
+    mutate(bad)
+    await assert.rejects(commit(pool,task,bad,'invalid'),fault(409))
+  }
+  await scope()(async c=>{
+    assert.deepEqual((await c.query('SELECT id FROM evidence ORDER BY id')).rows,initial.rows)
+    assert.equal((await c.query('SELECT id FROM drafts')).rowCount,0)
+  })
+  await commit(pool,task,good,'original')
+  assert.equal((await snapshot()).draft?.content,good.draft)
+})
+
+test('同版证据已入库但原文冲突，拒绝提交后续建议及备稿',async()=>{
+  await play();await move('due')
+  const task=(await claim(pool))!
+  const good=await outcome(task)
+  await scope()(c=>c.query("UPDATE evidence SET body=body-'quote' WHERE generation=$1 AND id='N8'",[task.generation]))
+  await assert.rejects(commit(pool,task,good,'stale'),fault(409))
+  await scope()(async c=>assert.equal((await c.query('SELECT id FROM drafts')).rowCount,0))
+  await move('stop')
+})
+
+test('公告超出委托时，真实的后续来源也不能随静默结论写入',async()=>{
+  await play()
+  await move('due');await move('revise');await move('narrow')
+  const task=(await claim(pool))!
+  const good=await outcome(task)
+  assert.equal(good.result.status,'silent')
+  assert.deepEqual(good.result.evidence.map(row=>row.id),['N8'])
+  const more=structuredClone(good)
+  more.result.evidence.push(sourceData(task,'C17')!,sourceData(task,'Q17')!)
+  await assert.rejects(commit(pool,task,more,'unrequested'),fault(409))
+  for(const patch of [{reason:'已确认下单'},{status:'waiting' as const},{evidence:[]},{verification:'model' as const}]){
+    const bad=structuredClone(good)
+    Object.assign(bad.result,patch)
+    await assert.rejects(commit(pool,task,bad,'modified'),fault(409))
+  }
+  await commit(pool,task,good,'original')
+  await scope()(async c=>assert.equal((await c.query("SELECT * FROM evidence WHERE id='Q17'")).rowCount,0))
+})
+test('连接器异常只接受已完成的授权前缀和受控错误信息',async()=>{
+  await play('timeout');await move('due')
+  const task=(await claim(pool))!
+  const good=await outcome(task)
+  assert.equal(good.result.status,'retry')
+  const changed=structuredClone(good)
+  changed.result.reason='已核实，可以直接保存。'
+  await assert.rejects(commit(pool,task,changed,'modified'),fault(409))
+  changed.result.reason=good.result.reason
+  changed.result.evidence.reverse()
+  await assert.rejects(commit(pool,task,changed,'reordered'),fault(409))
+  await commit(pool,task,good,'original')
+  assert.equal((await snapshot()).attempts,1)
+})
+for(const problem of ['older','same'] as const)test('已有更新版本或同版冲突会转人工且不再循环领取 · '+problem,async()=>{
+  await play()
+  await move('due')
+  await scope()(async c=>{
+    const t=await load(c)
+    const src=sourceData(t,'Q17')!
+    const version=problem==='older'?src.version+1:src.version
+    await c.query('INSERT INTO evidence(tenant,generation,id,version,body) VALUES($1,$2,$3,$4,$5)',
+      [t.tenant,t.generation,src.id,version,{...src,version,quote:'此前复核的另一份原文'}])
+    assert.ok(!t.body.result.evidence.some(e=>e.id==='Q17'))
+  })
+  assert.equal(await workOnce(pool,'on-duty'),true)
+  const view=await snapshot()
+  assert.equal(view.status,'manual')
+  assert.match(view.result.reason,/人工核实/)
+  assert.equal(view.nextReviewAt,null)
+  assert.equal(view.draft,null)
+  assert.equal(await workOnce(pool,'second-worker'),false)
+  await scope()(async c=>{
+    const {rows}=await c.query("SELECT body FROM evidence WHERE id='Q17'")
+    assert.equal(rows.length,1)
+    assert.equal(rows[0].body.quote,'此前复核的另一份原文')
+  })
+})
+
 test('已编辑的私稿不被重复回调覆盖，撤回备稿权后不再提供',async()=>{
   await play()
   const a=await tick('due')

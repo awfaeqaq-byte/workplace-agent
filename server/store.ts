@@ -36,11 +36,11 @@ export async function checkSession(c:Client,session:Context){
   const s=await c.query('SELECT actor,rev FROM sessions WHERE id=$1 FOR SHARE',[session.tenant])
   if(!s.rowCount||s.rows[0].rev!==session.rev||s.rows[0].actor!==session.actor)fail(409,'身份已切换，请重新读取')
 }
-export async function scoped<T>(pool:Pool,session:Context,scope:string,fn:(c:Client)=>Promise<T>):Promise<T>{
+export async function scoped<T>(pool:Pool,session:Context,scope:string,fn:(c:Client,deadline:string|undefined)=>Promise<T>):Promise<T>{
   return tx(pool,async c=>{
     const deadline=await checkSession(c,session)
     await setScope(c,session.tenant,scope)
-    const result=await fn(c)
+    const result=await fn(c,deadline)
     if(deadline)await assertTeamDeadline(c,deadline)
     return result
   })

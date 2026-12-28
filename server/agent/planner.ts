@@ -9,7 +9,7 @@ import {privateWebInput,publicSiteRequest,webIntent} from '../../shared/web-inte
 export type PlanInput={
   goal:string
   previous:{text:string;output:string}[]
-  history:{action:Action;result:string;source?:'handoff'|'correction'}[]
+  history:{action:Action;result:string;source?:'handoff'|'correction';outcome?:'ok'|'failed'|'unchanged'}[]
   page:string
   files:FileInfo[]
   allowed:Tool[]
@@ -19,6 +19,15 @@ export type PlanInput={
   videoCount?:number
 }
 
+// File contents, terminal output and page titles are untrusted text. Only the
+// dispatcher can classify the result. Retain support for old text-only traces.
+export function stepOutcome(step:PlanInput['history'][number]){
+  if(step.source)return 'context'
+  if(step.outcome)return step.outcome
+  if(/^(?:失败|错误|拒绝|error|failed)/i.test(step.result.trim()))return 'failed'
+  if(step.result.includes('页面未变化'))return 'unchanged'
+  return 'ok'
+}
 const commands='ls cat pwd wc head tail grep sort uniq date echo du sha256sum cut calc'
 const negative=/(?:请勿|切勿|(?<!分)别|勿|不(?:要|许|用|必|准|可|能|需|再|得|执行|运行|读|看|打开|访问|写)|禁止|无需|拒绝|never\b|don['’]t\b|do not\b)/i
 export const positiveClauses=(goal:string)=>goal.split(/[，。；;！？\n,]|但是|但请/)
@@ -44,7 +53,7 @@ export function availableFiles(goal:string,files:FileInfo[],history:PlanInput['h
   const positive=positiveClauses(goal).join('\n').toLowerCase()
   const named=files.filter(f=>positive.includes(f.name.toLowerCase()))
   const readable=(named.length?named:files).filter(f=>textFile.test(f.name)&&(!goal.toLowerCase().includes(f.name.toLowerCase())||positive.includes(f.name.toLowerCase())))
-  const unread=readable.filter(f=>!history.some(h=>h.action.tool==='read_file'&&h.action.target===f.name&&!h.result.startsWith('失败')))
+  const unread=readable.filter(f=>!history.some(h=>h.action.tool==='read_file'&&h.action.target===f.name&&stepOutcome(h)==='ok'))
   return {named,unread}
 }
 // Bind explicitly requested destination names. Independent of the requested
@@ -58,6 +67,15 @@ export function namedOutputs(goal:string){
     }
   }
   return [...new Set(result)]
+}
+// Narrow the checklist to named, readable inputs. Unrelated workspace files
+// and requested outputs must never turn into extra read permissions.
+export function pendingInputs(goal:string,files:FileInfo[],history:PlanInput['history']){
+  if(!/(比较|合并|对比|对照|compare|merge)/i.test(positiveClauses(goal).join(' ')))return []
+  const {named,unread}=availableFiles(goal,files,history)
+  const outputs=new Set(namedOutputs(goal).map(name=>name.toLowerCase()))
+  const inputs=named.filter(f=>textFile.test(f.name)&&!outputs.has(f.name.toLowerCase()))
+  return inputs.length>1?inputs.filter(f=>unread.includes(f)).map(f=>f.name):[]
 }
 const keys='Enter Tab Escape ArrowUp ArrowDown ArrowLeft ArrowRight Backspace Delete Space PageUp PageDown Home End'
 const homepages:Record<string,RegExp>={
@@ -97,14 +115,17 @@ function excerpt(source:string,max:number){
 function observation(input:PlanInput){
   const {previous,history,page,files,remaining,goal}=input
   const recent=history.slice(-5)
+  const missing=input.allowed.includes('read_file')?pendingInputs(goal,files,history):[]
   const data={
     旧对话仅供理解指代:previous.slice(-2).map(p=>[excerpt(p.text,100),excerpt(p.output,160)]),
-    已执行步数:history.length,
+    已执行步数:history.filter(h=>!h.source).length,
     本轮执行记录:recent.map(({action,result,source},i)=>({
       工具:source==='handoff'?'用户交还':source==='correction'?'未执行':action.tool,对象:excerpt(action.target,90),
+      状态:stepOutcome(recent[i]),
       结果:excerpt(result,i===recent.length-1?(goal.length>1000?850:1700):105),
     })),
     当前文件:excerpt(files.map(f=>f.name+' ('+f.size+' B)').join('\n'),320),
+    ...(missing.length?{尚未读取的指定输入:excerpt(missing.join('\n'),300)}:{}),
     剩余步数:remaining,
     ...(input.siteNotes?.length?{本轮已核对详情:input.siteNotes.slice(-4).map(value=>excerpt(value,300))}:{}),
   }
@@ -204,7 +225,7 @@ function validate(action:Action,input:PlanInput,allowed:Tool[],visible:string){
   }
   const last=input.history.at(-1)
   const same=({action:a}:PlanInput['history'][number])=>a.tool===tool&&a.target===action.target&&a.value===value
-  if(last&&same(last)&&(tool==='write_file'||/^(?:失败|错误|拒绝|error|failed)|页面未变化/i.test(last.result.trim())||
+  if(last&&same(last)&&(tool==='write_file'||stepOutcome(last)!=='ok'||
     input.history.length>=2&&input.history.slice(-2).every(same)&&tool!=='scroll'))
     return '上一步已经尝试过此动作，请换方法、说明结果或询问缺少的信息'
 }
@@ -230,7 +251,7 @@ export async function decide(input:PlanInput,signal:AbortSignal,infer:typeof gen
   const pending=commandChoices(input.goal,input.history).remaining
   const readable=availableFiles(input.goal,input.files,input.history).unread.map(f=>f.name)
   const homepage=publicSiteRequest(input.goal)
-  const links=(homepage?[homepage]:userLinks(input.goal)).filter(href=>!input.history.some(h=>h.action.tool==='open'&&!h.result.startsWith('失败')&&h.action.target===href))
+  const links=(homepage?[homepage]:userLinks(input.goal)).filter(href=>!input.history.some(h=>h.action.tool==='open'&&stepOutcome(h)==='ok'&&h.action.target===href))
   const jsonSchema={anyOf:allowed.map(tool=>({
     type:'object',properties:{
       tool:{const:tool},

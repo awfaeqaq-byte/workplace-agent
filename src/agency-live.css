@@ -1,0 +1,53 @@
+.ag-head,.ag-line,.ag-opener,.ag-actions,.ag-result strong,.ag-grant strong,.ag-task .ag-fine,.ag-options button{
+  display:flex;align-items:center;gap:9px
+}
+.ag-head,.ag-actions{flex-wrap:wrap}.ag-head,.ag-options button{justify-content:space-between}
+.ag-summary,.ag-task,.ag-form,.ag-prompt,.ag-reply,.ag-preview,.ag-result,.ag-options{display:grid;gap:12px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.ag-summary,.ag-task,.ag-form,.ag-options,.ag-quote,.ag-opener{overflow-wrap:anywhere;text-align:left}
+.ag-choose{margin:1px 0 7px}.ag-choose svg,.ag-options svg,.ag-fine svg,.ag-head svg,.ag-opener svg{flex:none}
+.ag-line,.ag-opener{color:var(--green);width:100%}
+.ag-opener{font-size:16px;flex-wrap:wrap}.ag-opener span{font-size:13px;color:var(--muted)}
+.ag-opener svg:last-child{margin-left:auto}.ag-opener[aria-expanded=true] svg:last-child{transform:rotate(90deg)}
+.ag-task small,.ag-summary small,.ag-fine,.ag-grant p,.ag-preview p,.ag-history,.ag-quote{font-size:13px;color:#506b63;line-height:1.72}
+.ag-form{margin-top:18px;border-top:1px solid var(--rule);padding-top:18px}
+.ag-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.ag-form label,.ag-reply label{display:grid;gap:7px;font-size:14px;line-height:1.6;min-width:0}
+:is(.ag-form,.ag-reply) .ag-check{display:flex;align-items:flex-start;gap:8px;font-size:13px}
+:is(.ag-form,.ag-reply) input[type=checkbox]{width:16px;height:16px;flex:none;margin:3px 0 0;accent-color:var(--green)}
+.ag-rule{display:grid;gap:8px;min-width:0;grid-template-columns:minmax(0,1fr);background:#edf7f3;border-radius:10px;padding:12px}
+.ag-rule .ag-quote{margin:0}
+.ag-form :is(textarea,input:not([type=checkbox]),select),.ag-reply :is(textarea,select){
+  border:1px solid #bfcec7;background:white;color:var(--ink);min-width:0;max-width:100%;width:100%;border-radius:9px;
+  line-height:1.65;font-size:14px;padding:9px 12px;resize:vertical
+}
+.ag-grant,.ag-prompt,.ag-result,.ag-quote,.ag-preview{padding:13px 16px;border-radius:11px}
+.ag-grant,.ag-result{background:#edf7f3}
+.ag-grant p{margin:7px 0}.ag-grant strong,.ag-result strong{font-size:14px;color:var(--green)}
+.ag-grant .ag-check{font-weight:600;margin-top:10px}
+.ag-prompt{border:1px solid #efdbb9;background:#fff9ec}
+.ag-task .ag-fine{flex-wrap:wrap}.ag-task{font-size:14px}
+.ag-task .ag-result>p,.ag-task .ag-prompt>p,.ag-quote{white-space:pre-wrap;line-height:1.78;unicode-bidi:plaintext}
+.ag-task details{display:block}.ag-task summary{cursor:pointer;color:var(--green);font-size:13px;line-height:1.75}
+.ag-task summary:hover{text-decoration:underline}
+.ag-options button,.ag-preview,.ag-quote{background:white;border:1px solid var(--rule)}
+.ag-options button{padding:12px 15px;border-radius:9px;text-align:left;overflow-wrap:anywhere}
+.ag-options button:hover{border-color:var(--green)}.ag-quote{margin:9px 0}
+.ag-task :is(.btn,.text-button){justify-self:start}
+.ag-preview .ag-quote{font-size:15px;color:var(--ink);margin:0;background:#f8faf9}
+.ag-history>div{display:flex;align-items:baseline;gap:4px 15px;flex-wrap:wrap;margin-top:5px}
+.ag-history .ag-fine{margin-top:8px}
+.ag-status{padding:3px 9px;background:#ecf5f0;color:#126044;font-size:12px;border-radius:6px;font-weight:550;white-space:nowrap}
+.ag-status:is(.ag-blocked,.ag-expired,.ag-decision),.ag-warn{background:#fff0d8;color:#83420a}
+.ag-warn{border-radius:7px;padding:9px;margin-top:10px}
+.ag-summary{padding:18px;background:white;border:1px solid var(--rule);border-radius:14px;margin:16px 0}
+.ag-summary h2{font-size:16px}.ag-summary .ag-line{font-size:14px;text-decoration:none}
+.ag-summary summary{cursor:pointer;color:var(--green);font-size:13px}
+.ag-summary details .ag-line{margin-top:12px}
+.ag-line span:nth-child(2){flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--text)}
+.ag-line:hover span:nth-child(2){text-decoration:underline;color:var(--green)}
+@media(max-width:730px){
+  .ag-fields{grid-template-columns:minmax(0,1fr)}
+  .ag-opener{font-size:15px}.ag-opener span{order:2;width:100%}
+  .ag-grant,.ag-preview,.ag-result,.ag-prompt,.ag-quote{padding:12px}
+  .ag-options button,.ag-task .btn{white-space:normal;overflow-wrap:anywhere}
+}

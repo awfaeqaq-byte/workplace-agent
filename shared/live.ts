@@ -32,6 +32,7 @@ export type LiveInput = {
 }
 export type LiveEvidence = {
   title:string; url:string; excerpt:string; digest:string; at:string; parent?:string
+  searchSummary?:true
 }
 export type LiveMetric = {
   label:string; value:number; unit:string; previous?:number; source:number

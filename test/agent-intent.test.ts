@@ -2,7 +2,7 @@
 // synthetic proposals. Never construct a Workspace or start an inference engine.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {allowedTools,drive} from '../server/agent/loop.ts'
+import {allowedTools,drive,type ScopedBrowserDesk} from '../server/agent/loop.ts'
 import {decide,type PlanInput} from '../server/agent/planner.ts'
 import {home} from '../server/agent/network.ts'
 import {Workspace} from '../server/agent/workspace.ts'
@@ -19,7 +19,7 @@ const both='在终端执行 pwd，再运行 calc 125*8'
 const claim='已执行 pwd 和 calc 125*8，结果为 /work 和 1000。'
 type Variant={properties:{tool:{const:Tool};target:{enum?:string[]}}}
 
-async function play(goal:string,script:Action[],handoff=false,sourceText='A'){
+async function play(goal:string,script:Action[],handoff=false,sourceText:string|Error='A'){
   let lease=new AbortController()
   const calls:Action[]=[],pages:string[]=[]
   const written=new Map<string,Buffer>(),readBack:string[]=[]
@@ -32,7 +32,10 @@ async function play(goal:string,script:Action[],handoff=false,sourceText='A'){
       if(a.tool==='terminal')return a.target==='pwd'?'/work':'1000'
       if(a.tool==='open')fixture.visible.url=a.target
       if(a.tool==='search')fixture.visible.url='https://search.example.invalid/'
-      if(a.tool==='read_file')return a.target==='a.txt'?sourceText:'B'
+      if(a.tool==='read_file'){
+        if(sourceText instanceof Error)throw sourceText
+        return a.target==='a.txt'?sourceText:'B'
+      }
       if(a.tool==='write_file'){
         // Run the product's dispatch, write and byte-for-byte readback. The
         // storage adapter below has no disk access. No constructor runs.
@@ -76,8 +79,53 @@ async function play(goal:string,script:Action[],handoff=false,sourceText='A'){
         return JSON.stringify(variant&&(!choices||choices.includes(next.target))?next:pause)
       })
     })
-  return {calls,pages,text:result.text,written,readBack}
+  return {calls,pages,text:result.text,written,readBack,history:result.history,question:result.question}
 }
+
+test('失败报告和页面日志的正文不会改变读取回执的状态',async()=>{
+  const text='已读取 a.txt，首行是故障记录。'
+  const result=await play('读取工作区 a.txt',[action('read_file','a.txt'),finish(text)],false,'失败：页面未变化。')
+  assert.equal(result.text,text)
+  assert.equal(result.history[0].outcome,'ok')
+  assert.equal(result.question,false)
+})
+test('读取失败后即使模型重复声称完成，也只复核一次并保留失败回执',async()=>{
+  const claim=finish('已读取 a.txt。')
+  const result=await play('读取工作区 a.txt',[action('read_file','a.txt'),claim,claim],false,new Error('读取被中断'))
+  assert.equal(result.history[0].outcome,'failed')
+  assert.equal(result.history.filter(h=>h.source==='correction').length,1)
+  assert.equal(result.question,true)
+  assert.doesNotMatch(result.text,/已读取/)
+  assert.match(result.text,/最后一次操作未成功/)
+})
+test('核对多个输入只读一份时不能宣称完成，读完两份才可交付',async()=>{
+  const goal='请读取 a.txt 和 b.txt，比较不同点'
+  const readA=action('read_file','a.txt'),readB=action('read_file','b.txt')
+  const claim=finish('已读取两份文件并完成比较。')
+  const incomplete=await play(goal,[readA,claim,claim])
+  assert.equal(incomplete.question,true)
+  assert.ok(!incomplete.text.includes(claim.value))
+  assert.match(incomplete.text,/b\.txt/)
+  assert.match(incomplete.history.find(h=>h.source==='correction')!.result,/b\.txt/)
+  const fabricated=finish('两份文件的内容相同，均缺少编号。')
+  const indirect=await play(goal,[readA,fabricated,fabricated])
+  assert.equal(indirect.question,true)
+  assert.ok(!indirect.text.includes(fabricated.value))
+  const partial=await play(goal,[readA,finish('已读取 a.txt，尚未读取 b.txt。')])
+  assert.match(partial.text,/尚未读取 b.txt/)
+  const complete=await play(goal,[readA,claim,readB,claim])
+  assert.deepEqual(complete.calls,[readA,readB])
+  assert.equal(complete.text,claim.value)
+  assert.equal(complete.question,false)
+})
+test('模型返回完成消息前若权限被撤回则丢弃回复',async()=>{
+  let current=true
+  const signal=new AbortController().signal
+  const desk={version:1,documents:[],visible:{url:home},async acquire(){return {epoch:1,signal}},thinking(){},note(){}}
+  await assert.rejects(()=>drive(desk as unknown as Workspace,'总结',[],signal,
+    async()=>{if(!current)throw Object.assign(Error('访问已撤销'),{statusCode:409})},
+    async()=>{current=false;return finish('不应交付此内容')},true),/访问已撤销/)
+})
 
 test('明确的两条命令都得到结果后才可报告两项完成',async()=>{
   const ok=await play(both,[pwd,calc,finish(claim)])
@@ -114,6 +162,29 @@ test('两份文件都要读取时，第一份读完仍可读取第二份',async(
   const next=action('read_file','b.txt')
   assert.deepEqual(await decide({goal,history,allowed,page:'',files:docs,previous:[],remaining:11},
     new AbortController().signal,async()=>JSON.stringify(next)),next)
+})
+test('云电脑在派发点击前交还控制权，旧提议不能充当点击回执',async()=>{
+  let calls=0
+  const desk:ScopedBrowserDesk={
+    version:1,visible:{url:site},documents:[],browserOnly:true,
+    async acquire(signal){return {epoch:1,signal}},
+    async inspect(){return '标题 示例\n网址 '+site+'\n正文\n'+(calls?'交还后':'初始画面')},
+    async act(){calls++;return {handoff:'已交还，重新核对画面。'}},
+    thinking(){},note(){},browserTools:()=>['read','click','finish','ask'],
+  }
+  const claim=finish('已点击链接。')
+  const result=await drive(desk,'点开当前页面的链接',[],AbortSignal.timeout(5000),async()=>{},async input=>{
+    assert.equal(input.siteOnly,true)
+    if(!calls)return action('click','1')
+    assert.match(input.page,/交还后/)
+    assert.equal(input.history[0].source,'handoff')
+    return claim
+  })
+  assert.equal(calls,1)
+  assert.equal(result.history.some(h=>h.action.tool==='click'),false)
+  assert.equal(result.history.filter(h=>h.source==='correction').length,1)
+  assert.equal(result.question,true)
+  assert.doesNotMatch(result.text,/已点击/)
 })
 test('用户已手动打开目标网址，交还后的第一次规划要看到现场，不重放旧动作',async()=>{
   const result=await play('打开 https://example.com 并概括正文',[finish('已核对当前页面。')],true)

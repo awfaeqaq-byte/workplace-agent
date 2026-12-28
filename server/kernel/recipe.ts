@@ -123,5 +123,5 @@ export function recipe(goal:string,data:Data){
     '  return {组: key, '+JSON.stringify(label)+': value'+(kind==='count'?'':', 记录数: list.length')+'}',
     '})'
   ].filter(Boolean).join('\n')
-  return {title,code,columns:[group,field,pair?.b].filter((h):h is string=>!!h)}
+  return {title,code,metric:label,columns:[group,field,pair?.b].filter((h):h is string=>!!h)}
 }
