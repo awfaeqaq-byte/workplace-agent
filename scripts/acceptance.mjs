@@ -29,7 +29,7 @@ const tasks=[
     'codex-research-audit','codex-research-crm-browser','codex-research-crm-region-browser','codex-research-policy-pages','codex-research-bid','companion-browser','companion-duty-browser','companion-evidence-browser','team-browser','agency-live-browser',
     'live-work-source-browser','studio-start','draft-files','workbook-browser','sheet-drafts','live-calendar-browser','meeting-followup-browser','meeting-progress-browser','meeting-calendar-browser',
     'studio-references','studio-followup','studio-live-review','live-discovery-quotes-browser','live-equipment-browser','equipment-quote-browser','equipment-repair-browser','live-inspection-browser','meeting-minutes-corrections',
-    ...(process.platform==='win32'?[]:['codex-preview','chat-web-entry']),
+    ...(process.platform==='win32'?[]:['codex-preview','chat-web-entry','agency-codex-browser']),
     'meeting-room-browser','meeting-preparation-browser','meeting-subtitles-browser','meeting-triage-browser','meeting-minutes-browser','meeting-minutes-migration','meeting-minutes-followup','meeting-recovery-browser','meeting-guests-browser','meeting-leave-browser','team-handoff-browser','live-policy-browser',
     'computer-form','computer-report','computer-workspace','bridge-web','service-http','service-check','service-workers','service-lifecycle','runtime-database-recovery',
     'runtime-dispatch-load','runtime-health-browser','runtime-changes-browser','runtime-overview-browser','runtime-details-browser','runtime-receipt-browser','runtime-calculation-browser','runtime-invitation-browser','continuity-browser','home-browser',

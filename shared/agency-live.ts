@@ -42,5 +42,6 @@ export type AgencyLiveItem=Stamp & {
   operations:{op:string;at:string;result:string}[]
 }
 export type AgencyBoard={
-  model?:AgencyProfile;recipients:Actor[];tasks:AgencyLiveItem[];attention:AttentionSummary
+  model?:AgencyProfile;modelIssue?:string;codexCallLimit?:number
+  recipients:Actor[];tasks:AgencyLiveItem[];attention:AttentionSummary
 }

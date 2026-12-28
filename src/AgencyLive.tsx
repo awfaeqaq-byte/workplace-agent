@@ -174,7 +174,7 @@ function Enroll({job,board,run,busy,draft}:{job:LiveJob;board:AgencyBoard;run:Su
     <button type="button" className="ag-opener" aria-expanded={opened} onClick={()=>open(!opened)}>
       <UserRoundCheck size={20}/><strong>交给个人助理</strong><span>用这份资料处理一项具体委托</span><ChevronRight size={16}/>
     </button>
-    {opened&&(!profile?<p className="ag-warn">助理的模型服务未配置。不会自动改用其他服务。</p>:<form className="ag-form" onSubmit={e=>{
+    {opened&&(!profile?<p className="ag-warn">{board.modelIssue??'助理的模型服务未配置。不会自动改用其他服务。'}</p>:<form className="ag-form" onSubmit={e=>{
       e.preventDefault()
       if(!confirmed||busy)return
       void run({op:'start',id:grant.id,job:job.id,revision:job.rev,profile,goal:goal.trim(),dueAt:new Date(dueAt).toISOString(),
@@ -196,6 +196,7 @@ function Enroll({job,board,run,busy,draft}:{job:LiveJob;board:AgencyBoard;run:Su
         可选，记录此面板的前台活动区间，用于估计审阅和决定时间。不记录输入的内容。</label>
       <div className="ag-grant">
         <strong><LockKeyhole size={15}/>模型服务　{board.model?.title}</strong>
+        {board.codexCallLimit&&<p>使用本机已登录的 Codex 账号额度。确认后可在后台继续办理，本次委托最多调用 {board.codexCallLimit} 次，含复核。</p>}
         <p>办理时将向该服务发送原职责目标、本次委托、{job.workFile?'所选文件 '+job.workFile.name+'（版本 '+job.runs[0]?.workVersion?.slice(0,8)+'）':'本次导入的资料'}
           {updates?'及后续更新':'的当前内容'}、核查过程{recipient?'、允许的核查岗位及协作状态':''}和本人补充。材料可能离开本机，请只使用获准且已脱敏的资料。</p>
         <p>完成后仅交本人。{recipient?'跨岗前须另行预览和确认问题，不附源文件。':''}不会发给客户。委托正文、依据和回执随本职责保存，清除委托后停止使用。</p>
@@ -283,11 +284,12 @@ function Task({item,board,revision,run,busy}:{item:AgencyLiveItem;board:AgencyBo
       <span className="ag-fine"><Clock3 size={14}/>{stamp(item.dueAt)} 截止</span>
     </div>
     <strong>{item.goal}</strong>
+    {board.modelIssue&&!r&&<p className="ag-warn">{board.modelIssue}</p>}
     {item.rule&&<section className="ag-rule" aria-label="当前跨版核对口径">
       <strong>跨版核对口径</strong>
       <p className="ag-quote">{item.rule.text}</p>
       <p className="ag-fine">你在 {stamp(item.rule.confirmedAt)} 确认。仅用于本次委托的同一文件，至交付、停止或到期。每版重新取证。</p>
-      <button className="text-button" type="button" disabled={busy} onClick={()=>clear(item.rule)}>撤回口径并重新核对</button>
+      <button className="text-button" type="button" disabled={busy||!!board.modelIssue} onClick={()=>clear(item.rule)}>撤回口径并重新核对</button>
       {clearing?.confirmedAt===item.rule.confirmedAt&&clearing.text===item.rule.text&&
         <Confirm title="撤回跨版核对口径？" ok="撤回并重新核对" close={()=>clear(undefined)}
         copy="将撤回待决定事项和未发出的预览，按原委托重新读取当前资料。已发送的核查单不变。"
@@ -295,7 +297,7 @@ function Task({item,board,revision,run,busy}:{item:AgencyLiveItem;board:AgencyBo
     </section>}
     {item.note&&<p className="ag-fine">{item.note}</p>}
     {item.status==='waiting'&&item.nextAt&&<p className="ag-fine"><Hourglass size={15}/>预定 {stamp(item.nextAt)} 复查</p>}
-    {item.card&&<Question key={item.card.id+'/'+item.card.version} item={item} board={board} run={run} busy={busy}/>}
+    {item.card&&!board.modelIssue&&<Question key={item.card.id+'/'+item.card.version} item={item} board={board} run={run} busy={busy}/>}
     {r&&<div className="ag-result">
       <div className="ag-head"><strong><FileCheck2 size={17}/>{r.outcome==='partial'?'已核实部分与缺口':'核查结果'}</strong><small>{stamp(r.at)} 可读</small></div>
       <p>{r.body}</p>

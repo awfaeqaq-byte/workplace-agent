@@ -144,7 +144,20 @@ function answer(stdout:string){
 
 // Only opt in for the strict subset supported by the CLI. Other planners
 // use broader JSON schemas as instructions and validate them locally.
-export async function codexGenerate(messages:Message[],options:Generation&{strictOutput?:boolean;image?:Buffer}):Promise<string>{
+type Options=Generation&{strictOutput?:boolean;image?:Buffer}
+export function codexGenerate(messages:Message[],options:Options){
+  return generate(messages,options,'interactive')
+}
+
+// The agency scheduler already limits concurrent leases. A proposal has no
+// browser, screenshot, stream or CLI tool access. Its harness must see even
+// malformed JSON to account for (and bound) a repair and independent review.
+export function codexPropose(messages:Message[],signal:AbortSignal,schema:Record<string,unknown>){
+  return generate(messages,{signal,jsonSchema:schema},'agency')
+}
+
+async function generate(messages:Message[],options:Options,lane:'interactive'|'agency'):Promise<string>{
+  const interactive=lane==='interactive'
   if(!codexEnabled())throw Error(missing)
   const {signal,jsonSchema,onToken}=options
   signal.throwIfAborted()
@@ -162,8 +175,10 @@ export async function codexGenerate(messages:Message[],options:Generation&{stric
   signal.throwIfAborted()
   await codexWarm()
   signal.throwIfAborted()
-  if(active)throw Error('本机 Codex 正在处理另一条请求，请稍后重试。')
-  active=true
+  if(interactive){
+    if(active)throw Error('本机 Codex 正在处理另一条请求，请稍后重试。')
+    active=true
+  }
   const timeout=AbortSignal.timeout(120_000)
   try{
     const result=await run(['exec','--ignore-user-config','--skip-git-repo-check','--ephemeral',
@@ -175,7 +190,7 @@ export async function codexGenerate(messages:Message[],options:Generation&{stric
       options.strictOutput?jsonSchema:undefined,image)
     signal.throwIfAborted()
     const text=answer(result)
-    if(jsonSchema){
+    if(interactive&&jsonSchema){
       try{parseRecord(text)}catch{throw Error('本机模型未返回有效的结构化答复')}
     }
     onToken?.(text)
@@ -184,9 +199,9 @@ export async function codexGenerate(messages:Message[],options:Generation&{stric
     signal.throwIfAborted()
     if(timeout.aborted)throw Error('模型生成超时，请缩短问题重试。')
     if(image&&err instanceof Error&&'code' in err)throw Error('无法在隔离目录中处理本轮截图。')
-    if(err instanceof Error&&err.message===unavailable)update('error',unavailable)
+    if(interactive&&err instanceof Error&&err.message===unavailable)update('error',unavailable)
     throw err
   }finally{
-    active=false
+    if(interactive)active=false
   }
 }

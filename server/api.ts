@@ -140,7 +140,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     meetings.expire(s)
     return workspaces.expire(s)
   }})
-  await registerLive(app,pool,auth,health,agency)
+  await registerLive(app,pool,auth,health,agency,paired)
   const meetings=await registerMeetings(app,pool,auth,paired,undefined,streams.meetingChanged)
   const receiptProgress=await registerBridge(app,pool,auth,health)
   await registerCompanion(app,pool,auth,health)

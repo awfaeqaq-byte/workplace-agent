@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto'
+import {CodexProposalError} from './codex.ts'
 import {recordListIssue} from '../table.ts'
 import type {Pool} from 'pg'
 import type {AgencyModel} from '../../../shared/agency.ts'
@@ -211,6 +212,8 @@ export async function advanceAgency(pool:Pool,stop:AbortSignal,getModel:ModelSou
     await guarded(pool,claim,getModel,async(c,d)=>{
       if(stop.aborted){
         await save(c,d,iso())
+      }else if(error instanceof CodexProposalError){
+        await halt(c,d,error.message)
       }else if(error instanceof AgencyBlocked){
         // The shared loop already spent its one repair attempt. Transport
         // retries must never become extra chances to change a decision.

@@ -106,10 +106,10 @@ export function parseLive(raw:unknown):LiveCommand{
 }
 
 export async function registerLive(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,
-  health?:RuntimeHealth,agency?:AgencyLiveOptions){
+  health?:RuntimeHealth,agency?:AgencyLiveOptions,paired?:(req:FastifyRequest)=>boolean){
   await initLiveStore(pool)
   await registerHandoff(app,pool,auth)
-  const agencyNext=await registerAgencyLive(app,pool,auth,agency)
+  const agencyNext=await registerAgencyLive(app,pool,auth,agency,paired)
   // A recovered job can finish immediately and touch the bridge/event tables.
   // Wait for all schema migrations, or it may contend with DDL and lose its
   // first lease before the HTTP service has even opened.
