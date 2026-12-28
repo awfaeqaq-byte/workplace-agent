@@ -2,7 +2,8 @@ import {execFile} from 'node:child_process'
 import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
 import {isAbsolute,join} from 'node:path'
-import {tmpdir} from 'node:os'
+import {homedir,tmpdir} from 'node:os'
+import {createHash} from 'node:crypto'
 import type {Engine} from '../../shared/chat.ts'
 import type {Generation,Message} from './engine-wire.ts'
 import {parseRecord} from '../eval/json.ts'
@@ -11,6 +12,13 @@ import {sensitive} from './content.ts'
 export const codexModel='gpt-6.1-sol'
 const display='Codex · GPT-6.1 Sol'
 const desktop='/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
+const binary=()=>process.env.NEXUS_CODEX_BIN||(existsSync(desktop)?desktop:'codex')
+// Bind long-lived grants to the selected installation without reading account
+// credentials, starting the CLI, or exposing filesystem paths to the browser.
+export function codexLaunchProfile(){
+  const home=process.env.CODEX_HOME||join(homedir(),'.codex')
+  return createHash('sha256').update(JSON.stringify([binary(),home,codexModel])).digest('hex')
+}
 const disabled=['shell_tool','unified_exec','computer_use','apps','hooks','plugins','image_generation','multi_agent','multi_agent_v2','memories']
 const ready='Codex 已登录，使用当前账号额度'
 const missing='本机 Codex 不可用，请检查 CLI 安装及登录状态后重试。'
@@ -72,7 +80,7 @@ async function checkedFrame(image:Buffer){
 // Only the official CLI uses its own login. Avoid inheriting database secrets,
 // API keys, app hooks, MCP servers or a user's working directory.
 async function run(args:string[],input:string,signal:AbortSignal,schema?:Record<string,unknown>,image?:Buffer){
-  const bin=process.env.NEXUS_CODEX_BIN||(existsSync(desktop)?desktop:'codex')
+  const bin=binary()
   if(process.env.NEXUS_CODEX_BIN&&!isAbsolute(bin))throw Error(missing)
   const env:NodeJS.ProcessEnv={PATH:'/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin',TERM:'dumb'}
   for(const key of ['HOME','USER','LOGNAME','TMPDIR','LANG','LC_ALL','CODEX_HOME','SSL_CERT_FILE','SSL_CERT_DIR']){

@@ -1,11 +1,11 @@
-import {codexEnabled,codexModel,codexPropose} from '../../chat/codex.ts'
+import {codexEnabled,codexLaunchProfile,codexModel,codexPropose} from '../../chat/codex.ts'
 import type {AgencyModel} from '../../../shared/agency.ts'
 import {hash} from '../json.ts'
 import type {Model} from './types.ts'
 
 // A sustained mandate and a one-shot Studio run cannot share an approval.
 // Looking up this identity does not invoke the CLI or probe the user's login.
-const profile=hash({engine:'codex-cli',model:codexModel,scope:'agency-live'})
+const permission=()=>hash({engine:codexLaunchProfile(),scope:'agency-live'})
 export class CodexProposalError extends Error{}
 
 const propose:AgencyModel=async(messages,signal,schema)=>{
@@ -23,5 +23,10 @@ const propose:AgencyModel=async(messages,signal,schema)=>{
 
 export function codexAgencyModel():Model|undefined{
   if(!codexEnabled())return
-  return Object.assign(propose,{title:'Codex · '+codexModel+' · OpenAI',profile})
+  const profile=permission()
+  const ask:AgencyModel=async(messages,signal,schema)=>{
+    if(profile!==permission())throw new CodexProposalError('Codex 配置已变更，请重新确认授权。')
+    return propose(messages,signal,schema)
+  }
+  return Object.assign(ask,{title:'Codex · '+codexModel+' · OpenAI',profile})
 }
