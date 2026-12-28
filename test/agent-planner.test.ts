@@ -213,3 +213,18 @@ test('工作区规划 · 压缩长观察时保留本轮全部要求和最新的�
   assert.match(observed.当前网页,/标题/)
   assert.doesNotMatch(content,/旧要求0/)
 })
+
+test('工作区规划 · 同一请求可以打开首页或选站内搜索，不能向默认搜索引擎发出网址或历史词',async()=>{
+  const goal='B 站最近有哪些公开露营视频'
+  const open=action('open','https://www.bilibili.com/')
+  const input=fixture({goal,allowed:['open','search','read','ask','finish']})
+  assert.deepEqual(await decide(input,signal,scripted(open).infer),open)
+  assert.deepEqual(await decide(input,signal,scripted(action('search','露营')).infer),
+    action('open','https://search.bilibili.com/all?keyword='+encodeURIComponent('露营')))
+  assert.deepEqual(await decide({...input,goal:'小红书最近有哪些公开露营笔记'},signal,scripted(action('search','露营')).infer),
+    action('open','https://www.xiaohongshu.com/search_result?keyword='+encodeURIComponent('露营')))
+  for(const [question,query] of [[goal,'其他话题'],['看看 https://example.org/news','https://example.org/news'],
+    ['帮我找一下内部资料','资料']]){
+    assert.deepEqual(await decide({...input,goal:question},signal,scripted(action('search',query),ask).infer),ask)
+  }
+})

@@ -13,6 +13,7 @@ import {calendarLabel} from '../shared/live-calendar.ts'
 import {chatMeeting} from './meeting-intent.ts'
 import {runtimeLabels,workNames,type HomeWork,type RuntimeView} from './home-action.ts'
 import type {DesktopIntent} from '../shared/desktop.ts'
+import type {BrowseChoice} from './desktop-navigation.ts'
 import {PairLocal} from './PairLocal.tsx'
 
 const suggestions=[
@@ -68,7 +69,8 @@ const mayNeedComputer=(text:string)=>/打开(?:网址|浏览器|网页|\s*https?
   &&!/[?？「」“”"‘’]|不要|不用|不必|禁止|别|怎么|能否|可以吗|请问|如何|解释/.test(text)
 
 type Props={
-  desktopAction?:DesktopIntent;desktopShown?:boolean;browserPreview?:string
+  desktopAction?:DesktopIntent;desktopShown?:boolean;browserPreview?:string;desktopOffer?:string;agentImage?:boolean;toggleAgentImage?:()=>void
+  browse?:BrowseChoice;toggleVision:()=>void
   period?:BriefPeriod;delegation?:boolean;home?:boolean;progressQuery?:RuntimeView;action?:HomeWork;openWork?:(work:HomeWork)=>void
   text:string;source:Source;mode:ChatMode;minutes?:number;team?:boolean
   web:WebTask|null
@@ -76,7 +78,7 @@ type Props={
   engine:Engine;last?:Turn;blocked:string|false;input:RefObject<HTMLTextAreaElement|null>
   update:(text:string)=>void;setSource:(source:Source)=>void;setMode:(mode:ChatMode)=>void
   setMinutes:(minutes:number|undefined)=>void;toggleComputer:(on:boolean)=>void
-  retry:()=>void;retrying:boolean;stop:()=>void;submit:(mode:ChatMode,goal:string)=>void
+  retry:()=>void;retrying:boolean;stop:()=>void;submit:(mode:ChatMode,goal:string,previewed?:BrowseChoice['mode'])=>void
   fill:(s:string)=>void;reviewAddress?:string;reviewWeb:()=>void
 }
 const placeholder=(mode:ChatMode,empty:boolean,computer:boolean,browserOnly:boolean)=>{
@@ -142,11 +144,12 @@ function resize(el:HTMLTextAreaElement){
 }
 
 export function ChatComposer({
-  desktopAction,desktopShown,browserPreview,
+  desktopAction,desktopShown,browserPreview,desktopOffer,agentImage,toggleAgentImage,browse,toggleVision,
   text,source,mode,minutes,team,empty,computer,web,browserOnly,fileOnly,disabled,sending,engine,last,blocked,input,
   update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewAddress,reviewWeb,period,delegation,home,progressQuery,action,openWork,
 }:Props){
   const composing=useRef(false)
+  const preview=useRef<HTMLSpanElement>(null)
   const [shortcuts,showShortcuts]=useState(false)
   const shortcutButton=useRef<HTMLButtonElement>(null)
   const q=text.trim()
@@ -159,7 +162,26 @@ export function ChatComposer({
   // A previous model error must not block independent browser navigation.
   // Missing also covers an unpaired browser, which cannot send any action.
   const localWeb=!!web&&!web.summarize
-  const cannotSubmit=disabled||!q||!!issue||!action&&!delegation&&!period&&!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
+  const cannotSubmit=disabled||!q||!!issue||!!browse?.blocked||!action&&!delegation&&!period&&!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
+  function send(){
+    if(cannotSubmit||composing.current)return
+    // Only an explicit send from the visible composer can authorize this
+    // turn's screenshot. A hidden/missing notice never grants permission.
+    if(desktopOffer||browse&&browse.mode!=='text'){
+      const el=preview.current
+      const expected=desktopOffer??browserPreview
+      if(document.hidden||!el||!expected||!el.textContent.includes(expected))return
+      if(el.checkVisibility?.({visibilityProperty:true,opacityProperty:true})===false)return
+      const rect=el.getBoundingClientRect()
+      if(!rect.width||!rect.height||rect.top<0||rect.bottom>innerHeight||
+        !el.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2))){
+        el.scrollIntoView({block:'center'})
+        return
+      }
+    }
+    showShortcuts(false)
+    submit(mode,q,browse?.mode)
+  }
   const watch=chatting&&!delegation&&!meeting&&!issue&&!computer&&!disabled?watchDraft(text||last?.text||''):undefined
   const nextStep=watch||chatting&&!issue&&!computer&&!disabled&&source!=='general'&&mayNeedComputer(text)
   const canTransfer=chatting&&!delegation&&!issue&&!meeting&&!computer&&!disabled&&!reviewAddress&&q.length>=2&&q.length<=limits.studio&&!nextStep
@@ -174,7 +196,7 @@ export function ChatComposer({
   const cadence=minutes??(suggested?'suggested':detected?.minutes??1440)
   const scheduleSummary=detected?.calendar?calendarLabel(detected.calendar):detected?.cadenceNote
   const needsModel=!action&&chatting&&!delegation&&!period&&!meeting&&(!reviewAddress||codex)&&!watch&&(missing||engine.state==='error'&&!localWeb)
-  const description=[issue&&'nx-input-issue',needsModel&&'nx-model-issue',(reviewAddress||codex||period)&&'nx-codex-scope'].filter(Boolean).join(' ')
+  const description=[issue&&'nx-input-issue',(browse||desktopOffer)&&!disabled&&'nx-browse-preview',needsModel&&'nx-model-issue',(reviewAddress||codex||period)&&'nx-codex-scope'].filter(Boolean).join(' ')
   const hint=desktopShown&&auto?'继续对话，或告诉我在云电脑上做什么…':computer&&fileOnly?'告诉我想核对的工作文件或计算内容…':
     home&&auto?(empty?'交代任务，或粘贴会议记录、网址…':'继续追问，或交代一件新任务…'):
     localChoices?'可以先核阅网页、整理会议或设置长期跟进。':
@@ -199,11 +221,16 @@ export function ChatComposer({
     <div className="nx-editor">
       {needsModel&&<ModelIssue engine={engine} retry={retry} retrying={retrying} hideLink={!!reviewAddress||!!web||!!blocked}/>}
       {action&&!disabled?<div className="nx-switch-tip nx-web-intent hm-intent" role="status">
-        <Workflow size={15}/><span>{progressQuery?runtimeLabels[progressQuery]:workNames[action.kind]} · {desktopAction?{
+        <Workflow size={15}/><span ref={preview} id={browse?'nx-browse-preview':undefined}>{progressQuery?runtimeLabels[progressQuery]:workNames[action.kind]} · {desktopAction?{
           open:'展开桌面',hide:'收起桌面',terminal:'打开终端',files:'查看工作文件',browser:browserPreview??'打开浏览器面板',
           status:'查看当前状态',plan:'仅发送这条指令给 Codex，确认后执行'
         }[desktopAction]:progressQuery==='cooperation'?'只查协作状态，不发消息':action.kind==='watch'?'先核对资料与复查频率':action.kind==='studio'?'先核对输入与执行方式':action.kind==='meeting'?'在本机核对会议内容与授权':'仅在本机打开'}</span>
+        {browse?.toggle&&<button type="button" onClick={toggleVision}>{browse.toggle}</button>}
         {!computer&&!meeting?.url&&<button type="button" onClick={()=>setSource('general')}>仅对话</button>}
+      </div>:desktopOffer&&!disabled?<div className="nx-switch-tip nx-web-intent nx-desktop-choice" role="status">
+        <Workflow size={15}/><span id="nx-browse-preview" ref={preview}>{desktopOffer}</span>
+        <button type="button" aria-pressed={!!agentImage} onClick={toggleAgentImage}>{agentImage?'仅文字':'启用看图'}</button>
+        <button type="button" onClick={()=>setSource('general')}>仅对话</button>
       </div>:delegation&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
         <MessagesSquare size={16}/><span>小组委托 · 下一步核对收件管家</span>
         <button type="button" onClick={()=>setSource('general')}>仅对话</button>
@@ -235,7 +262,7 @@ export function ChatComposer({
         }
       }} onSubmit={e=>{
         e.preventDefault()
-        if(!cannotSubmit&&!composing.current){showShortcuts(false);submit(mode,q)}
+        send()
       }}>
         {!computer&&!home&&<div className="nx-modes" role="group" aria-label="选择工作方式">
           {modes.map(({id,name,icon:Icon})=>
@@ -269,7 +296,7 @@ export function ChatComposer({
             if(e.key!=='Enter'||e.nativeEvent.isComposing||composing.current||e.nativeEvent.keyCode===229)return
             if(!e.shiftKey&&(e.ctrlKey||e.metaKey||!matchMedia('(pointer:coarse)').matches)){
               e.preventDefault()
-              if(!e.repeat&&!cannotSubmit){showShortcuts(false);submit(mode,q)}
+              if(!e.repeat)send()
             }
           }}/>
         {issue&&<p className="nx-limit" id="nx-input-issue" role="alert">{issue}</p>}

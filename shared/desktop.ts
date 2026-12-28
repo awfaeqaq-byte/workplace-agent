@@ -21,9 +21,9 @@ export type DesktopState={
   ticket:string;available:boolean;connected:boolean
   files:{path:string;size:number}[];job:DesktopJob|null
   feedSupported?:boolean;feed?:FeedResult;screenSupported?:boolean
-  observationSupported?:boolean;observation?:DesktopObservation;reply?:string
+  desktopChoiceSupported?:boolean;observationSupported?:boolean;observation?:DesktopObservation;reply?:string
   taskSupported?:boolean;operationsSupported?:boolean;terminalTaskSupported?:boolean;task?:DesktopTask
-  handoffSupported?:boolean;browsingSupported?:boolean;visionSupported?:boolean
+  handoffSupported?:boolean;browsingSupported?:boolean;visionSupported?:boolean;codexVisionSupported?:boolean
 }
 export type DesktopPage={title:string;url:string;text:string}
 // Safe on reconnect. No page content, account identity, view handle or prompt.
@@ -123,7 +123,7 @@ function desktopDraft(request:string){
   return /^(?:生成|创建|新建|写|制作|整理|转换|合并|统计|计算|读取|处理|打开|查看|分析|导出).{0,80}(?:文件|目录|表格|csv|excel|\.(?:txt|md|py|js|json|tsv|pdf|xlsx?|html|log|xml|zip|png|jpe?g))/iu.test(task)
 }
 
-export function desktopIntent(text:string,shown:boolean):DesktopIntent|undefined{
+export function desktopPanel(text:string,shown:boolean):Exclude<DesktopIntent,'plan'>|undefined{
   const request=cleanRequest(text)
   const view=inspection(request)
   if(view)return view
@@ -137,6 +137,12 @@ export function desktopIntent(text:string,shown:boolean):DesktopIntent|undefined
     if(app==='浏览器'||app==='专属浏览器')return 'browser'
     if(/^(?:专属)?文件(?:夹|列表|清单)?$/u.test(app))return 'files'
   }
+}
+
+export function desktopIntent(text:string,shown:boolean):DesktopIntent|undefined{
+  const panel=desktopPanel(text,shown)
+  if(panel)return panel
+  const request=cleanRequest(text)
   if(localTask(text))return 'plan'
   if(shown&&!/[?？]|(?:吗|呢)[。！!]*$/u.test(text.trim())&&desktopDraft(request))return 'plan'
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {browserGesture,browserReceipt,desktopGesture,gesturePreview,gestureProgress} from '../src/desktop-navigation.ts'
+import {browseChoice,browserGesture,browserReceipt,confirmBrowse,desktopGesture,gesturePreview,gestureProgress} from '../src/desktop-navigation.ts'
 import {allowsPageNavigation,desktopViewIntent} from '../shared/desktop-view-intent.ts'
 
 test('对话直接浏览只用点名的固定首页，保留通用网页核阅',()=>{
@@ -142,6 +142,91 @@ test('发送前锁定当前画面，失去画面不改送其他网页工作区',
   for(const paused of [desktopGesture(goal,true,false,''),desktopGesture(goal,false,false,view,true)]){
     assert.deepEqual(paused,{op:'assist',goal,view:''})
     assert.match(gestureProgress(paused!),/恢复实时画面/)
+  }
+})
+
+test('连续浏览 · 预告本次看图后才能发送，切到仅文字不会携带上次的图像许可',()=>{
+  const goal='在抖音搜教培，浏览两条结果，比较价格'
+  const gesture=desktopGesture(goal,false,false,'')
+  assert.ok(gesture?.op==='browse')
+  assert.deepEqual(gesture,{op:'browse',goal})
+  const caps={codexVisionSupported:true}
+  const loading=browseChoice(gesture,undefined,false)
+  assert.ok(loading.blocked)
+  assert.equal(confirmBrowse(gesture,loading,'text'),undefined)
+  const choice=browseChoice(gesture,caps,false)
+  assert.equal(choice.toggle,'仅文字')
+  assert.match(gesturePreview(gesture,choice),/局部截图和文字发给 Codex/)
+  assert.equal(confirmBrowse(gesture,choice),undefined)
+  assert.equal(confirmBrowse(gesture,choice,'text'),undefined)
+  const approved=confirmBrowse(gesture,choice,'codex')
+  assert.ok(approved)
+  assert.deepEqual(approved,{...gesture,image:true})
+  assert.match(gestureProgress(approved),/Codex.*画面/)
+  const text=browseChoice(gesture,caps,true)
+  assert.equal(text.toggle,'启用看图')
+  assert.match(gesturePreview(approved,text),/仅向 Codex 提供过滤后的文字/)
+  assert.equal(confirmBrowse(gesture,text,'codex'),undefined)
+  assert.deepEqual(confirmBrowse(approved,text,'text'),gesture)
+  const legacy=browseChoice(gesture,{},false)
+  assert.equal(legacy.toggle,undefined)
+  assert.deepEqual(confirmBrowse(gesture,legacy,'text'),gesture)
+})
+
+test('按画面选链 · 优先本机，无本机配置可用 Codex，纯文字与失去画面均不会自动换服务',()=>{
+  const goal='按画面打开蓝色课程链接'
+  const gesture=desktopGesture(goal,true,false,'v')
+  assert.ok(gesture?.op==='browse')
+  const both={visionSupported:true,codexVisionSupported:true}
+  const local=browseChoice(gesture,both,false)
+  assert.equal(local.mode,'local')
+  assert.match(gesturePreview(gesture,local),/仅用本机视觉模型/)
+  assert.equal(confirmBrowse(gesture,local,'codex'),undefined)
+  assert.deepEqual(confirmBrowse(gesture,local,'local'),{op:'browse',goal,view:'v'})
+  const cloud=browseChoice(gesture,{codexVisionSupported:true},false)
+  assert.match(gesturePreview(gesture,cloud),/局部截图和文字发给 Codex/)
+  assert.equal(confirmBrowse(gesture,cloud,'local'),undefined)
+  assert.deepEqual(confirmBrowse(gesture,cloud,'codex'),{op:'browse',goal,view:'v',image:true})
+  for(const caps of [both,{codexVisionSupported:true},{visionSupported:true}]){
+    const text=browseChoice(gesture,caps,true)
+    assert.match(gesturePreview(gesture,text),/需要启用看图/)
+    assert.equal(confirmBrowse(gesture,text,'text'),undefined)
+  }
+  const legacy=browseChoice(gesture,{},false)
+  assert.match(gesturePreview(gesture,legacy),/当前服务不支持看图/)
+  assert.equal(confirmBrowse(gesture,legacy,'text'),undefined)
+  const hidden=desktopGesture(goal,false,false,'old-frame')
+  assert.ok(hidden?.op==='browse')
+  const paused=browseChoice(hidden,both,false)
+  assert.match(gesturePreview(hidden,paused),/恢复实时画面/)
+  assert.equal(confirmBrowse(hidden,paused,'codex'),undefined)
+})
+
+test('画面问答只能读取已展示的页面，保留看图预告，不调用本机选链定位',()=>{
+  const goal='按画面告诉我哪个链接是蓝色的？'
+  const gesture=desktopGesture(goal,true,false,'screen')
+  assert.ok(gesture?.op==='browse')
+  const choice=browseChoice(gesture,{visionSupported:true,codexVisionSupported:true},false)
+  assert.equal(choice.mode,'codex')
+  assert.match(gesturePreview(gesture,choice),/局部截图和文字.*仅查看当前页/)
+  assert.deepEqual(confirmBrowse(gesture,choice,'codex'),{op:'browse',goal,view:'screen',image:true})
+  assert.ok(browseChoice(gesture,{visionSupported:true},false).blocked)
+  assert.ok(browseChoice(gesture,{codexVisionSupported:true},true).blocked)
+})
+
+test('打开主页、登录验证、明确纯文本和视频状态核对均不能请求截图',()=>{
+  const caps={codexVisionSupported:true,visionSupported:true}
+  for(const goal of ['打开抖音','在抖音搜索后登录','按画面点击验证码','搜索人机验证','在抖音看两条视频','搜索教培，纯文本','浏览两页课程，仅文字']){
+    const gesture=desktopGesture(goal,true,false,'v')
+    if(gesture?.op!=='browse'){
+      assert.ok(!gesture||!('image' in gesture))
+      continue
+    }
+    const choice=browseChoice(gesture,caps,false)
+    assert.equal(choice.mode,'text',goal)
+    assert.equal(choice.toggle,undefined,goal)
+    assert.equal(confirmBrowse(gesture,choice,'codex'),undefined,goal)
+    assert.equal(confirmBrowse(gesture,choice,'text')?.image,undefined,goal)
   }
 })
 

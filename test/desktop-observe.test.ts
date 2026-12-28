@@ -80,11 +80,11 @@ test('连续浏览 · 只使用明确的站内 GET 搜索，过滤隐藏项、�
   assert.deepEqual(hits.filter(h=>!h.endsWith('favicon.ico')),[site+'/',site+'/search?q='+encodeURIComponent('教培')])
 })
 
-test('连续浏览 · 模型思考时弹出验证，及时取消旧决定，交还后重新读取',local,async t=>{
+for(const image of [undefined,true] as const)test('连续浏览 · '+(image?'看图':'文字')+'思考时弹出验证，及时取消旧决定，交还后重新读取',local,async t=>{
   const {browser,view,page,hits}=await setup(t,'<title>目录</title><h1>课程</h1><a href="/wrong">甲课程</a>')
   const signal=AbortSignal.timeout(12000)
   let holds=0,calls=0
-  const result=await browseDesktop(browser,{op:'browse',view,goal:'在当前网页浏览一条课程详情'},signal,async()=>{},async()=>{},async bound=>{
+  const result=await browseDesktop(browser,{op:'browse',view,goal:'在当前网页浏览一条课程详情',image},signal,async()=>{},async()=>{},async bound=>{
     const hold=await browser.checkpoint(signal,bound)
     if(!hold)return
     holds++
@@ -96,12 +96,17 @@ test('连续浏览 · 模型思考时弹出验证，及时取消旧决定，交�
     calls++
     if(calls===1){
       const ref=input.page.match(/\[(\d+)\] link 甲课程/)![1]
+      if(image)assert.deepEqual(input.visualIds,[ref])
       await page.evaluate(()=>document.body.insertAdjacentHTML('beforeend','<dialog open>请完成安全验证</dialog>'))
       await wait(3500,undefined,{signal:step}).catch(()=>{})
       assert.ok(step.aborted,'无需等待旧决定返回')
       return {tool:'click',target:ref,value:''}
     }
-    if(calls===2)return {tool:'click',target:input.page.match(/\[(\d+)\] link 乙课程/)![1],value:''}
+    if(calls===2){
+      const target=input.page.match(/\[(\d+)\] link 乙课程/)![1]
+      if(image)assert.deepEqual(input.visualIds,[target])
+      return {tool:'click',target,value:''}
+    }
     return {tool:'finish',target:'',value:'已核实乙课程。'}
   })
   assert.equal(result.complete,true)

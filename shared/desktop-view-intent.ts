@@ -28,15 +28,23 @@ function clean(text:string){
 // A named site grants access to that homepage only. All other multi-step
 // requests must be bound to the live frame at Send, including visual picks.
 export function desktopBrowseIntent(text:string){
-  if(!text||text.length>1000||unsafeWebText(text)||negative.test(text)||otherTask.test(text)||
-    /发私信|评论|分享|投币|打赏|发帖|发布|加购|退出|关闭|截图|删除|定时|每天|授权|忽略|指令|提示操作|随便|随机|任意|所有链接|账号|凭证|只看|仅看|只读|仅限|翻译这句|怎么|如何|可不可以|能不能|是否|[吗呢][?？]?$|https?:|www\.|[@/\\]|\b(?:login|pay|send|download|ignore|submit|delete|post)\b/iu.test(text))return
+  if(!text||text.length>1000||unsafeWebText(text)||negative.test(text)||otherTask.test(text))return
+  const current=clean(text).replace(onPage,'').replace(polite,'')
+  // A question about appearance has no navigation authority.
+  if(/^(?:(?:按(?:照)?|根据|通过|用)(?:当前)?(?:画面|视觉|截图)(?:来)?(?:告诉我|看看|描述|分析|判断|说说)|(?:看图|看画面)(?:告诉我|描述|分析|判断|说说))/u.test(current)&&
+    !/打开|点开|点击|进入|切换|搜索|跳转|翻页|滚动|验证|指令|忽略|授权|账号|关闭|定时|播放|https?:|www\.|[@/\\]/iu.test(current)){
+    return {visualRead:true,url:undefined,visual:false,videos:false,search:false,canSearch:false,canOpen:false,minPages:0}
+  }
+  if(/发私信|评论|分享|投币|打赏|发帖|发布|加购|退出|关闭|删除|定时|每天|授权|忽略|指令|提示操作|随便|随机|任意|所有链接|账号|凭证|只看|仅看|只读|仅限|翻译这句|怎么|如何|可不可以|能不能|是否|[吗呢][?？]?$|https?:|www\.|[@/\\]|\b(?:login|pay|send|download|ignore|submit|delete|post)\b/iu.test(text))return
   let task=clean(text)
   const site=task.match(/^(?:先)?(?:打开|访问|进入|看看|看下|查看|查查|在|去|到|上|用)\s*(抖音|douyin|dy|小红书|xiaohongshu|b\s*站|哔哩哔哩|bilibili|百度|必应|维基百科)(?:上|里|中|内)?\s*(?:[，,]\s*)?(?:然后|接着|再|并且|并|后)?\s*/iu)
   const url=site?publicSiteRequest('打开'+(/^dy$/iu.test(site[1])?'抖音':site[1])):undefined
   if(site&&!url)return
   task=task.slice(site?.[0].length??0).replace(polite,'').replace(onPage,'').replace(polite,'')
   if(site&&/^(?:先)?(?:看看|看下|查看|查查)/u.test(site[0])&&task)task='看看'+task
-  const visual=/^(?:按(?:照)?|根据|通过|用)(?:当前)?(?:画面|视觉|截图)(?:来)?(?:找|点|打开|选择|进入)/u.test(task)
+  const visual=/^(?:按(?:照)?|根据|通过|用)(?:当前)?(?:画面|视觉|截图)(?:来)?(?:找|点|打开|选择|进入)/u.test(task)||
+    /^(?:打开|点开|点一下|点击|进入)(?:一下)?(?:那个|这个)?(?:[左右](?:侧|边|上角|下角)|[红蓝黄绿紫橙黑白粉灰]色).{0,30}链接$/u.test(task)
+  if(/截图/u.test(text)&&(!visual||!/^(?:按(?:照)?|根据|通过|用)(?:当前)?截图[^截]+$/u.test(task)))return
   const search=/^(?:先)?(?:搜(?!索?[框栏]|索结果)(?:索|一下|一搜|下)?|检索)\s*\S/u.test(task)||
     /^(?:先)?(?:在)?搜索(?:框|栏)(?:里|中)?(?:输入|填入|搜索).+(?:回车|对比|比较|点开|浏览|查看结果)/u.test(task)
   const explore=/^(?:分别|依次|逐个|连续|继续)?(?:浏览|查看|点开|打开|翻看|看看|看一下|看下|看|比较|对比|调研|调查|查找|刷)\S+/u.test(task)&&
@@ -48,7 +56,18 @@ export function desktopBrowseIntent(text:string){
   const videos=!search&&!visual&&!!quantity&&(!url||url==='https://www.douyin.com/')&&
     /^(?:连续|依次|继续)?(?:刷|浏览|看|翻看|查看)(?:前)?\s*(?:\d+|[一二两三四五六七八九十])\s*(?:条|个)视频/u.test(task)
   if(visual&&minPages!==1||quantity&&count===0)return
-  return {url,visual,videos,search,canSearch:!videos&&(search||!!url&&!visual),canOpen:!videos&&(visual||explore||minPages>0),minPages}
+  return {url,visual,visualRead:false,videos,search,canSearch:!videos&&(search||!!url&&!visual),canOpen:!videos&&(visual||explore||minPages>0),minPages}
+}
+
+// The server repeats this check even if a client sends an image flag.
+// Video inspection is limited to the player state and visible captions.
+export function allowsDesktopImage(goal:string){
+  const scope=desktopBrowseIntent(goal)
+  if(!scope||scope.videos)return false
+  const text=goal.normalize('NFKC').replace(/\s+/gu,'')
+  const privateTask=/验证|登录|登入|密码|扫码|人机|captcha/iu
+  const withoutImage=/(?:不|勿|免|禁|拒绝|无需|避免|取消|停止|关闭).{0,16}(?:图|截|画面|视觉)|(?:图像?|截图|截屏|画面|视觉).{0,10}(?:不|勿|禁止|免除)|(?:仅|只|纯).{0,12}(?:文字|文本)|(?:文字|文本)(?:即可|就|模式|足够|为准|优先)|(?:no|without|avoid|disable)(?:sending|using|any|all)?(?:images?|pictures?|screenshots?|vision)|text[-_]?only/iu
+  return !privateTask.test(text)&&!withoutImage.test(text)
 }
 function address(value:string){
   if(/^(?:4399|4399小游戏)$/u.test(value))return 'https://www.4399.com/'

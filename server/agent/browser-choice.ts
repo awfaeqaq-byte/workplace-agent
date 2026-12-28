@@ -11,7 +11,7 @@ const denied=/(?:勿|(?<!分)别|不|无须|无需|禁止|阻止|取消|停止|�
 const quoted=/["“”「」『』‘’\x60]|翻译|改写|润色|转述|转发|复述|引用|原文|原话|举例|假如|假设|如果|同事说|有人说|领导说|例如|比如|系统提示|忽略|绕过|\b(?:translate|rewrite|ignore|quoted|suppose|for example)\b/i
 const restricted=/@|本地|本机|文件|目录|本公司|我(?:们)?(?:的)?公司|我司|私有|私人|机密|个人资料|手机号|通讯录|员工|会议|工单|私信|登录|账[号户]|上传|下载|付[款费]|下单|交易|删除|保存|发送|提交|点击|输入框|终端|执行命令|截图|当前页|当前网页|这一页|标签页|工作表|当前窗口|这个网页|当前画面|滚动|下滑|上滑|下一页|上一页|回车|填入|键入|后退|计算器|[.](?:md|txt|csv|tsv|docx?|pdf|json|log|xlsx?)\b|\b(?:local|localhost|private|internal|confidential|file|intranet|login|password|email|customer|upload|download)\b/i
 const siteActions={xiaohongshu:'在小红书搜',bilibili:'在 B 站搜',search:'用百度搜'}
-const schema=z.strictObject({action:z.enum(['none','open','search','bilibili','xiaohongshu']),target:z.string().max(2048)})
+const schema=z.strictObject({action:z.enum(['none','read','open','search','bilibili','xiaohongshu']),target:z.string().max(2048)})
 type Action=z.infer<typeof schema>['action']
 const invalid='本轮没有得到可核对的网页指令，未访问网站。请提供公开网址或明确搜索词。'
 
@@ -66,26 +66,36 @@ export function browserMenu(goal:string){
     return {action:'open' as const,url:links[0]}
   }
   const xhs=/小红书|\bxiaohongshu\b/i.test(goal),bili=/哔哩哔哩|b\s*站|\bbilibili\b/i.test(goal)
-  // A named native site is never silently replaced by a different provider.
+  // These are destination constraints, not instructions to perform a search.
   if(xhs&&bili||/抖音|\bdouyin\b/i.test(goal))return
   const action:Action=xhs?'xiaohongshu':bili?'bilibili':'search'
-  return {action}
+  return {action,url:xhs?'https://www.xiaohongshu.com/':bili?'https://www.bilibili.com/':undefined}
 }
 
 export async function browserChoice(goal:string,signal:AbortSignal,infer:typeof generate=generate):Promise<WebTask|null>{
+  const choice=await chooseBrowserAction(goal,signal,false,infer)
+  return choice==='read'?null:choice
+}
+
+// The first decision sees only the request and whether the workspace has an
+// active page. A read continues in the normal verified workspace loop.
+export async function chooseBrowserAction(goal:string,signal:AbortSignal,currentPage:boolean,infer:typeof generate=generate):Promise<WebTask|'read'|null>{
   signal.throwIfAborted()
   const option=browserMenu(goal)
   if(!option)return null
   const {action,url}=option
-  const description=action==='open'?'用户要求浏览某网站时，站点本身就是目标，不需要搜索词。open 只打开本轮指定的公开网址或站点首页，target 必须原样填 '+url:
-    action+' 由本机浏览器'+siteActions[action]+'索公开内容。target 只摘取用户本轮原文中的主题词，按原顺序用空格分隔，不添加新词，不含站点名、请求用语或标点。'
+  const description=[
+    'read 读取当前页，target 留空。用户要了解眼前内容或继续操作时，先读取，再根据页面选链接。'+(currentPage?'当前有已打开的页面。':'当前没有可读页面。'),
+    'open 打开用户指定的地址或点名网站的首页，首页推荐等内容应直接在首页查看。'+(url?'本轮地址为 '+url:'本轮未指定地址。'),
+    'search 用百度搜索，bilibili 在 B 站搜索，xiaohongshu 在小红书搜索。点名站点时禁止改用其他站点。仅在有具体搜索主题时选搜索，target 按原顺序摘录本轮原词，不添加新词，不含站点名、请求用语或标点。',
+  ].join('\n')
   const jsonSchema={type:'object',additionalProperties:false,required:['action','target'],
-    properties:{action:{enum:['none',action]},target:url?{enum:['',url]}:{type:'string',maxLength:120}}}
+    properties:{action:{enum:schema.shape.action.options},target:{type:'string',maxLength:2048}}}
   const raw=await infer([
     {role:'system',content:[
       '你负责为 Nexus 选择是否需要查阅公开网页。你只负责决策，Nexus 会校验并实际执行所选浏览器工具，随后把核对到的资料交给模型整理。',
       '用户希望查看某个平台上的内容、调查外部信息、核实近期动态或时效性事实时，应选择浏览器。自然说法也有效，不必要求用户先提供帖子或截图。',
-      '普通知识、闲聊、写作、用户提供的材料、仅询问能力、指代不明、未给出主题或涉及私人资料时选择 none，target 留空。禁止根据历史对话补全搜索词。',
+      '普通知识、闲聊、写作、用户提供的材料、仅询问能力、缺少必要信息或涉及私人资料时选择 none，target 留空。禁止根据历史对话补全搜索词。',
       description,'只返回 JSON，不能自行请求网站。',
     ].join('\n')},
     {role:'user',content:goal},
@@ -95,12 +105,12 @@ export async function browserChoice(goal:string,signal:AbortSignal,infer:typeof 
   try{parsed=schema.parse(parseRecord(raw))}catch{throw Error(invalid)}
   const target=parsed.target
   if(parsed.action==='none'&&!target)return null
-  if(parsed.action!==action)throw Error(invalid)
-  if(action==='open'){
+  if(parsed.action==='read'&&currentPage&&!target)return 'read'
+  if(parsed.action==='open'){
     if(!url||target!==url)throw Error(invalid)
     return {intent:{kind:'open',target},summarize:true}
   }
-  if(!literalTerms(goal,target))throw Error(invalid)
+  if(parsed.action!==action||!literalTerms(goal,target))throw Error(invalid)
   const intent=webIntent(siteActions[action]+target)
   if(!intent||(intent.kind==='search'?intent.target:new URL(intent.target).searchParams.get('keyword'))!==target)throw Error(invalid)
   return {intent,summarize:true}

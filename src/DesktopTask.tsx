@@ -23,7 +23,7 @@ export function desktopTaskText(task:DesktopTask){
     if(step==='awaiting_verification')return '已暂停，请在云电脑里完成验证'
     if(step==='awaiting_login')return '已暂停，请在云电脑里登录'
     if(step==='checking')return '正在重新核对画面'
-    if(step==='locating')return '正在本机定位画面中的链接'
+    if(step==='locating')return '正在画面中定位并核对链接'
     if(step==='searching')return '正在站内搜索'
     if(step==='scrolling')return '正在翻页查看'
     if(step==='returning')return '正在返回先前的页面'

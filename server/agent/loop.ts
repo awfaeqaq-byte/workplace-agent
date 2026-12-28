@@ -10,15 +10,14 @@ import {checkPins,storeThread,type ThreadData} from '../chat/history.ts'
 import {decide,availableFiles,commandChoices,directUrl,namedOutputs,positiveClauses,userLinks,type PlanInput} from './planner.ts'
 import {Workspace,localMessage,plain} from './workspace.ts'
 import {home} from './network.ts'
-import {nativeSearchSite,webIntent,webTask,type WebTask} from '../../shared/web-intent.ts'
-import {asksAboutBrowsing,browserChoice,browserMenu,browsingAnswer,forbidsLookup} from './browser-choice.ts'
+import {nativeSearchSite,unsafeWebText,webIntent,webTask,type WebTask} from '../../shared/web-intent.ts'
+import {asksAboutBrowsing,chooseBrowserAction,browserMenu,browsingAnswer,forbidsLookup} from './browser-choice.ts'
 import {browseLocal,pageIssue} from './local-web.ts'
 import {work,localIntent} from './work.ts'
 
 type RecordStep=PlanInput['history'][number]
 const fileIntent=/(?:保存|存成|存为|存到|写到|写入|另存|放入|放到|新建|导出|创建|建立|做成|整理成|整理到|记到|记下|记录成|(?:生成|给我一份|做一份|输出|写一?份?).{0,24}(?:文件|文档|表格|\.(?:md|txt|csv|tsv|json|log)\b)|\b(?:save|write|create|export)\b)/i
 const noWrite=/(?:别|勿|不|不要|不许|不用|无需|不必|不能|不想|拒绝|禁止|先不|不准)[^，。,;\n]{0,10}(?:写|存|建|导出|生成)|仅读|只(?:读|查看|浏览|看看|看一眼)|\b(?:never|don't|do not)\s+(?:write|save|create)/i
-const website=/https?:\/\/|www\.|(?:网页|网站|浏览器|上网|公网|搜[索一]|搜下|查询|检索|主页|页面|链接|当前页|百度|维基|搜狗|必应|网址|点[击开]|点一下|滚动|翻页|下滑|上滑|下翻|上翻|输入框|地址栏|官网|标签页|后退|下一页|上一页|返回上一|回到上一|下载|按回车)|\b(?:browse|internet|google|webpage|website|browser|search|click|open|scroll|bing)\b/i
 const commands=/(?:终端|命令|计算|算一下|多少行|几行|行数|字节数|字数|统计|求和|验算|校验和|排序|去重|大小)|\b(?:shell|terminal|run|grep|cat|sha256sum|calc|wc|ls|pwd|echo|date|head|tail|sort|uniq|du|cut)\b/i
 const blockWeb=/(?:(?<!分)别|禁止|无需|勿|不)[^，。,;\n]{0,9}(?:联网|上网|网搜|访问|浏览器|搜索|打开|外查|看网页|读网页|网页内容)|离线|offline|(?:don't|do not|never) (?:browse|open|visit|search)|(?:只|仅)(?:解释|分析|说明).{0,8}(?:网址|链接|url)/i
 const readOnlyView=/(?:只|仅)(?:读|看|查看|浏览|阅读)|(?:(?<!分)别|禁止|无需|勿|不)[^，。,;\n]{0,8}(?:点击|点开|输入|填写|操作|跳转)|read.?only|(?:don't|do not|never) (?:click|type|fill)/i
@@ -33,54 +32,43 @@ export function allowedTools(goal:string,pageUrl:string,files:FileInfo[],history
   if(/(?:别|不|禁止|勿|无需).{0,6}(?:实际|真的|真正)(?:操作|动手|做|执行)|(?:只|仅)(?:需|要)?(?:解释|说明|翻译|复述|分析|讨论|举例)|(?:解释|说明|翻译).{0,180}(?:什么意思|含义|这句话)|do not act|explain only/i.test(goal))return allow
   const positive=positiveClauses(goal).join('，')
   if(!positive)return allow
-  const web=website.test(positive)||/搜索框|搜索栏/.test(positive)
-  const local=/(?:本地|工作区|文件夹|上传的|导入的|本机|本地数据|[.](?:txt|csv|md|tsv|log|json)\b|\blocal\b)/i.test(goal)
-  const links=userLinks(goal)
-  const hasTarget=links.length>0||webIntent(goal)?.kind==='open'||/百度|必应|维基百科|\bbing\b|哔哩哔哩|b\s*站|\bbilibili\b/i.test(positive)
-  const search=!/(?:搜|检索|查找|查询).{0,8}(?:本机|本地|工作区|目录|文件夹)|(?:本机|本地|工作区|目录|文件夹).{0,8}(?:搜|检索|查找|查询)|(?:搜索框|搜索栏|输入框|填入|键入)/.test(goal)&&
-    (/(?:网搜|搜索|搜一下|搜一搜|搜下|上网|联网|research|search|lookup)/i.test(goal)||
-     (!hasTarget&&/官网/.test(positive))||(!local&&/(?:搜|检索|查找|查一下|帮我查|查询|find)/i.test(goal)))
-  const onlyFill=/(?:输入框|搜索栏|搜索框).{0,12}(?:填|输入|键入)/.test(positive)&&noPress.test(goal)&&!hasTarget
-  const publicEnabled=onlyFill||!blockWeb.test(goal)&&!forbidsLookup(goal)&&(hasTarget||search||web&&!local||/(?:网页|网站|浏览器|当前页|链接)/.test(positive))
-  const observeOnly=readOnlyView.test(goal)
+  // Bound the data domains and writes, not the model's browsing strategy.
+  // A named output by itself does not authorize disclosing any existing file.
   const save=fileIntent.test(positive)&&!noWrite.test(goal)
-  const atTarget=history.some(h=>h.source==='handoff')&&hasTarget&&directUrl(pageUrl,goal)
-  const needPage=publicEnabled&&(hasTarget||search)&&!atTarget&&!did(history,'open','search')
-  const lastWeb=history.findLast(h=>webTools.includes(h.action.tool)&&confirmed(h))
-  const read=lastWeb?.action.tool==='read'&&history.at(-1)?.result.startsWith('用户已接管')!==true
+  const {named,unread}=availableFiles(goal,files,history)
+  const localFiles=named.length>0||/(?:工作区|本地|本机|文件夹|目录|上传的|导入的|\blocal\b)/i.test(goal)||
+    !save&&/(?:文件|[.](?:txt|csv|md|tsv|log|json)\b|\bfile\b)/i.test(positive)
+  const local=localFiles||/终端|命令/.test(goal)||commandChoices(goal,history).specified.length>0
+  const hasTarget=userLinks(goal).length>0||webIntent(goal)?.kind==='open'
+  const onlyFill=/(?:输入框|搜索栏|搜索框).{0,12}(?:填|输入|键入)/.test(positive)&&noPress.test(goal)&&!hasTarget
+  const currentOnly=/(?:只|仅)(?:看|读|查看|阅读)(?:眼前|当前|这个|这)(?:的)?(?:网?页|窗口|标签)/.test(goal)
+  const publicEnabled=!local&&!unsafeWebText(goal)&&!blockWeb.test(goal)&&
+    (!forbidsLookup(goal)||currentOnly&&!forbidsLookup(goal.replace(/(?:只|仅)(?:看|读|查看|阅读)当前/g,'当前')))
+  const observeOnly=readOnlyView.test(goal)
   const wrote=did(history,'write_file')
-  const scroll=/(?:滚动|滑动|下滑|上滑|翻页|下一页|上一页|下翻|上翻|往下|往上|向下|向上|到底|顶部|scroll)/i.test(goal)
-  const explore=/(?:点击|点开|点一下|继续浏览|深入|跟进链接|点.{0,6}(?:进去|链接)|打开.{0,8}(?:结果|链接|第一条)|进入|找到|官网|对比|比较|调研|调查|研究|了解更多|查找|下载|follow|click|explore|research|compare)/i.test(goal)
-  const deep=/(?:深入|调研|调查|研究|比较|对比|分别|多个|再点|依次|逐个|research|compare)/i.test(goal)
+  // A promised web deliverable needs a real source receipt. A handoff or
+  // model correction alone must never unlock writing.
+  const needsWebSource=save&&(hasTarget||/(?:网搜|搜索|搜一下|搜一搜|搜下|上网|联网|网页|当前页|research|search|lookup)/i.test(positive))
+  const visited=did(history,'open','search')||did(history,'read')&&pageUrl!==home&&directUrl(pageUrl,goal)
+  const needPage=needsWebSource&&!(hasTarget?visited:did(history,'open','search','read','click'))
   const namesOnly=/(?:只|仅).{0,8}(?:列出|文件名|文件列表|文件清单)|(?:别|不|禁止|勿|无需).{0,10}(?:读|看).{0,8}(?:内容|文件)|names only/i.test(goal)
-  const workFiles=!namesOnly&&files.length>0&&/(工作区|文件|文档|报告|表格|内容|刚才|刚刚|之前|上次|它|[.]txt|[.]csv|[.]json|[.]md|[.]log|[.]tsv|file)/i.test(positive)
-  if(publicEnabled){
-    if(hasTarget&&!atTarget&&(!did(history,'open')||links.some(link=>!history.some(h=>h.action.tool==='open'&&h.action.target===link&&confirmed(h)))))allow.push('open')
-    if(search&&!onlyFill&&!did(history,'search')&&!observeOnly)allow.push('search')
-    if(!needPage&&!wrote){
-      if(!read)allow.push('read')
-      const scrollLimit=/(?:一|1)(?:次|页|屏)|\bonce\b/i.test(goal)?1:/(?:两|2)(?:次|页|屏)/.test(goal)?2:4
-      if((scroll||deep||explore&&!did(history,'click')||/(全文|完整网页|更多内容)/.test(goal))&&history.filter(h=>h.action.tool==='scroll').length<scrollLimit&&!/(?:(?<!分)别|勿|禁止|不|无需).{0,6}(滚|翻|滑)/.test(goal))allow.push('scroll')
-      if(!observeOnly){
-        if(explore&&!onlyFill&&(!did(history,'click')||deep))allow.push('click')
-        if((deep&&did(history,'click')||/后退|返回上一|回到上一|\bback\b/i.test(goal))&&!did(history,'back'))allow.push('back')
-        if(/输入|填入|键入|按下|回车|按键|type |press |fill /i.test(goal)){
-          const fillRequested=/输入|填入|键入|type |fill /i.test(goal)
-          if(fillRequested&&!did(history,'fill'))allow.push('fill')
-          if(!noPress.test(goal)&&!history.some(pressed)&&(!fillRequested||did(history,'fill'))&&/按下|回车|按键|press |enter/i.test(goal))allow.push('press')
-        }
-      }
+  const workFiles=!namesOnly&&localFiles&&files.length>0
+  if(publicEnabled&&!wrote){
+    allow.push('read')
+    if(!currentOnly&&!onlyFill&&!observeOnly)allow.push('open','search','click','back')
+    const scrollLimit=/(?:一|1)(?:次|页|屏)|\bonce\b/i.test(goal)?1:/(?:两|2)(?:次|页|屏)/.test(goal)?2:4
+    if(history.filter(h=>h.action.tool==='scroll').length<scrollLimit&&!/(?:(?<!分)别|勿|禁止|不|无需).{0,6}(滚|翻|滑)/.test(goal))allow.push('scroll')
+    if(!observeOnly){
+      const fillRequested=/输入|填入|键入|type |fill /i.test(positive)
+      if(fillRequested&&!did(history,'fill'))allow.push('fill')
+      if(!noPress.test(goal)&&!history.some(pressed)&&(!fillRequested||did(history,'fill'))&&/按下|回车|按键|press |enter/i.test(positive))allow.push('press')
     }
-  }else if(!blockWeb.test(goal)&&!forbidsLookup(goal)&&!local&&pageUrl&&pageUrl!==home&&/(当前|这页|刚才|前面|这里|眼前|刚刚)/.test(goal)){
-    if(!read)allow.push('read')
-    if(scroll&&!did(history,'scroll'))allow.push('scroll')
   }
   if(!needPage){
-    const {named,unread}=availableFiles(goal,files,history)
-    const requiresInput=workFiles&&!publicEnabled&&named.length&&unread.length&&/(?:读|看|比较|对比|依据|根据|合并|对照|提取|整理|归纳|总结|翻译|改写|read|compare|summarize)/i.test(positive)
-    if(save&&!requiresInput&&(!wrote||/分别|多份|两个文件|再保存/.test(positive))&&(!publicEnabled||did(history,...webTools)||pageUrl!==home&&!hasTarget))allow.push('write_file')
-    if(!did(history,'list')&&!publicEnabled&&/(列出|清单|哪些文件|文件夹|目录|文件名|\blist\b)/i.test(positive))allow.push('list')
-    if(unread.length&&workFiles&&(!publicEnabled||/核对文件|工作区.*文件/.test(positive))&&(!wrote||/核对|检查|读回/.test(positive)))allow.push('read_file')
+    const requiresInput=workFiles&&named.length&&unread.length&&/(?:读|看|比较|对比|依据|根据|合并|对照|提取|整理|归纳|总结|翻译|改写|read|compare|summarize)/i.test(positive)
+    if(save&&!requiresInput&&(!wrote||/分别|多份|两个文件|再保存/.test(positive)))allow.push('write_file')
+    if(localFiles&&!did(history,'list')&&/(列出|清单|哪些文件|文件夹|目录|文件名|\blist\b)/i.test(positive))allow.push('list')
+    if(unread.length&&workFiles&&(!wrote||/核对|检查|读回/.test(positive)))allow.push('read_file')
     if(!namesOnly&&commands.test(positive)&&!/(不|别|禁止|勿).{0,6}(执行|命令|终端)(?:[，。；\s]*$|任何|所有)/.test(goal)){
       const {specified,remaining}=commandChoices(goal,history)
       if(specified.length?remaining.length:!did(history,'terminal')||/(逐个|分别|再|然后|依次)/.test(goal))allow.push('terminal')
@@ -195,7 +183,7 @@ export async function drive(desk:Workspace|ScopedBrowserDesk,goal:string,previou
       const planTools=toolsFor(desk.visible.url)
       // A terminal or local file task need not collect unrelated browser text.
       // Similarly, a new navigation does not require the previous tab as input.
-      const observe=scoped&&!textOnly||checkPage||planTools.some(t=>webTools.includes(t)&&(last?.source==='handoff'||t!=='open'&&t!=='search'))
+      const observe=scoped&&!textOnly||checkPage||planTools.includes('fill')||last?.source==='handoff'&&planTools.includes('read')
       for(let retry=0;observe&&retry<3;retry++){
         stepSignal.throwIfAborted()
         try{page=await desk.inspect(stepSignal)}catch(e){
@@ -235,8 +223,13 @@ export async function drive(desk:Workspace|ScopedBrowserDesk,goal:string,previou
         desk.note('本机能力限制',text)
         return {text,refs,history,question:true}
       }
-      const input:PlanInput={goal,previous,history,page,files:allowed.some(t=>['list','read_file','write_file','terminal'].includes(t))?desk.documents:[],allowed,remaining,
-        ...(scoped?{siteOnly:true}:{})}
+      // A listing is a tool result, not free context for every command. For
+      // a named source or output, omit unrelated private file names.
+      const files=allowed.includes('read_file')||allowed.includes('write_file')
+        ?availableFiles(goal,desk.documents,history):undefined
+      const input:PlanInput={goal,previous,history,page,allowed,remaining,
+        files:files?.named.length?files.named:allowed.includes('read_file')?files?.unread??[]:[],
+        ...(scoped?{siteOnly:true}:allowed.includes('read')?{currentPage:!!url&&url!==home}:{})}
       stepSignal.throwIfAborted()
       desk.thinking()
       const next=await planner(input,stepSignal)
@@ -319,11 +312,14 @@ export async function respondComputer(pool:Pool,session:Context,thread:ThreadDat
     // unstructured questions let Codex choose a public lookup without
     // first collecting the contents of an unrelated page or file.
     const selecting=!!(!capability&&codex&&!navigation&&!localIntent(desk,task)&&!commandChoices(task,[]).specified.length&&browserMenu(task))
+    let initialRead=false
     if(selecting){
       const lease=await desk.acquire(s)
       await verify()
       desk.thinking()
-      navigation=await browserChoice(task,lease.signal)
+      const choice=await chooseBrowserAction(task,lease.signal,!!desk.visible.url&&desk.visible.url!==home)
+      initialRead=choice==='read'
+      navigation=choice==='read'?null:choice
       lease.signal.throwIfAborted()
       automatic=!!navigation
       if(automatic)summary='skipped'
@@ -346,7 +342,9 @@ export async function respondComputer(pool:Pool,session:Context,thread:ThreadDat
         ],{signal,maxTokens:600,temperature:0.1})
         summary='returned'
         return response
-      }):await drive(desk,task,previous,s,verify,decide,selecting)
+      }):await drive(desk,task,previous,s,verify,(input,signal)=>
+        initialRead&&!input.history.length&&input.allowed.includes('read')?Promise.resolve({tool:'read',target:'',value:''}):decide(input,signal),
+        selecting&&!initialRead)
     s.throwIfAborted()
     await verify()
     s.throwIfAborted()

@@ -1,5 +1,6 @@
 import type {CDPSession,Page} from 'playwright'
 import type {LinkBox} from './vision.ts'
+import {captureRegions,guardCapture,visibleRegions,type Regions} from './visual-frame.ts'
 import {visibleGate} from './handoff.ts'
 import type {DesktopObservation} from '../../shared/desktop.ts'
 import {clipAtWord} from '../upstream/orca/browser.ts'
@@ -8,7 +9,7 @@ import {walkAXNodes,type AXNode,type SnapshotEntry} from '../upstream/orca/snaps
 type TextReader=(labels?:Map<Element,string>)=>{title:string;text:string}|undefined
 type Link={ref:string;label:string;node:number;href:string;image:boolean}
 type VisibleLink=Pick<Link,'label'|'href'|'image'>&{box?:Omit<LinkBox,'ref'>}
-type Reading={title:string;text:string;links:VisibleLink[]}
+type Reading={title:string;text:string;links:VisibleLink[];regions?:Regions}
 type Screen={url:URL;title:string;text:string;links:Link[]}
 type View=()=>Promise<string|undefined>
 type Validate=(raw:string)=>URL
@@ -24,7 +25,7 @@ export function unseen(state:'stale'|'blocked'):DesktopObservation{
 
 // Runs only in an isolated world. Match actual hit-tested glyphs, or the alt
 // of an image whose on-screen portion is hit, not arbitrary page metadata.
-function visibleScreen(read:TextReader,visual?:{x:number;y:number}|true){
+function visibleScreen(read:TextReader,visual?:{x:number;y:number}|true,inspect?:typeof visibleRegions){
   if(document.visibilityState!=='visible')return
   const onscreen=(el:Element)=>{
     if(!el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false
@@ -75,14 +76,16 @@ function visibleScreen(read:TextReader,visual?:{x:number;y:number}|true){
   }
   // CDP supplies the real node identity for each element in this very call.
   // Never correlate two separately fetched, possibly reordered DOM lists.
-  return [JSON.stringify({...body,links}),...elements]
+  const regions=inspect?.(body.text,links,elements)
+  return [JSON.stringify({...body,links,regions}),...elements]
 }
 
-async function sample(session:CDPSession,read:TextReader,visual?:{x:number;y:number}|true){
+async function sample(session:CDPSession,read:TextReader,visual?:{x:number;y:number}|true,regions=false){
   const {frameTree:{frame}}=await session.send('Page.getFrameTree')
   const {executionContextId}=await session.send('Page.createIsolatedWorld',{frameId:frame.id})
   const {result,exceptionDetails}=await session.send('Runtime.evaluate',{
-    expression:'!('+visibleGate.toString()+')()&&('+visibleScreen.toString()+')('+read.toString()+','+JSON.stringify(visual)+')',
+    expression:'!('+visibleGate.toString()+')()&&('+visibleScreen.toString()+')('+read.toString()+','+JSON.stringify(visual)+
+      (regions?','+visibleRegions.toString():'')+')',
     contextId:executionContextId,serializationOptions:{serialization:'deep',maxDepth:2},timeout:1500
   })
   const values=result.deepSerializedValue?.value
@@ -132,7 +135,7 @@ export class DesktopObserver{
   private validate:Validate
   private sensitive:(value:string)=>boolean
   private next=0
-  private last?:{view:string;links:Link[]}
+  private last?:Screen&{view:string}
 
   constructor(read:TextReader,validate:Validate,sensitive:(value:string)=>boolean){
     this.read=read
@@ -159,6 +162,56 @@ export class DesktopObserver{
       }
       return boxes
     }finally{await session.detach().catch(()=>{})}
+  }
+
+  async visualCapture(page:Page,view:string,refs:readonly string[],signal:AbortSignal){
+    const last=this.last
+    if(last?.view!==view||refs.length>24||new Set(refs).size!==refs.length)throw Error()
+    const session=await page.context().newCDPSession(page)
+    const timer=setTimeout(()=>{void session.detach().catch(()=>{})},5000).unref()
+    const inspect=async()=>{
+      signal.throwIfAborted()
+      const {title,text,links,regions}=await sample(session,this.read,true,true)
+      if(this.last!==last||this.validate(page.url()).href!==last.url.href||
+        this.sensitive(title+'\n'+text)||/\d{11,}|[\w.+-]+@[\w.-]+\.\w+|\p{Cf}/u.test(title+'\n'+text)||
+        clipAtWord(title.replace(rawUrl,''),140)!==last.title||
+        text.replace(rawUrl,'').slice(0,1800).toWellFormed()!==last.text)throw Error()
+      const targets:LinkBox[]=[]
+      for(const ref of refs){
+        const original=last.links.find(x=>x.ref===ref)
+        if(!original)throw Error()
+        const index=links.findIndex(x=>x.node===original.node&&normalize(x.label)===original.label)
+        const link=links[index]
+        if(!link||this.destination(last.url,link.href).href!==original.href)throw Error()
+        const allowed=regions?.candidates.find(c=>c.index===index)
+        if(!allowed||!link.box)continue
+        try{
+          if(allowed.images.some(src=>this.validate(src).origin!==last.url.origin))continue
+        }catch{continue}
+        targets.push({ref,...link.box})
+      }
+      if(regions)return {regions,targets}
+    }
+    let verify:Awaited<ReturnType<typeof guardCapture>>|undefined
+    try{
+      verify=await guardCapture(session)
+      const before=await inspect()
+      if(!before||!before.targets.length&&!before.regions.content.length)return
+      const {targets,regions}=before
+      // A failed capture or short-lived ad invalidates the image. Always
+      // check the original observation again before allowing text fallback.
+      const image=await captureRegions(session,{targets,content:regions.content},signal).catch(()=>undefined)
+      if(JSON.stringify(before)!==JSON.stringify(await inspect()))throw Error()
+      const stable=await verify()
+      verify=undefined
+      signal.throwIfAborted()
+      if(!image||!stable)return
+      return {targets,image}
+    }finally{
+      clearTimeout(timer)
+      await verify?.().catch(()=>{})
+      await session.detach().catch(()=>{})
+    }
   }
 
   // Only the desktop adapter supplies the URL, either from a previously
@@ -223,31 +276,39 @@ export class DesktopObserver{
   private result(view:string,screen:Screen,state:DesktopObservation['state'],target?:string):DesktopObservation{
     const {url,title,text}=screen
     const links=screen.links.sort((a,b)=>Number(b.image)-Number(a.image)).slice(0,80)
-    this.last={view,links}
+    this.last={view,url,title,text,links}
     return {state,host:url.hostname,title,text,links:links.map(({ref,label})=>({ref,label})),...(target?{target}:{})}
   }
 
-  async run(page:Page,live:View,view:string,request:{target?:string;ref?:string;visited?:Visit},signal?:AbortSignal):Promise<DesktopObservation>{
+  async run(page:Page,live:View,view:string,request:{target?:string;ref?:string;visited?:Visit},signal?:AbortSignal,
+    visual?:LinkBox):Promise<DesktopObservation>{
     const {target,ref}=request
     const valid=async()=>!signal?.aborted&&await live()===view
     try{
       if(!await valid())return unseen('stale')
       const saved=this.last?.view===view?this.last.links.find(link=>link.ref===ref):undefined
       if(ref!==undefined&&!saved)return unseen('stale')
+      if(visual&&(!saved||saved.ref!==visual.ref))return unseen('stale')
       this.clear()
       const before=await this.capture(page)
       if(!await valid()||page.url()!==before.url.href)return unseen('stale')
       if(!saved&&target===undefined)return this.result(view,before,'seen')
       const key=identity(saved?.label??target??'')
-      const choices=before.links.filter(link=>identity(link.label)===key)
+      // Only a just-revalidated numbered frame may disambiguate equal labels.
+      const choices=before.links.filter(link=>identity(link.label)===key&&(!visual||link.node===saved?.node))
       if(saved&&!choices.some(link=>link.href===saved.href&&link.node===saved.node))return unseen('stale')
       if(choices.length!==1)return this.result(view,before,choices.length?'ambiguous':'missing')
       const link=choices[0]
       const allow=(raw:string)=>this.destination(before.url,raw)
       const stillVisible=async(session:CDPSession)=>{
         if(!await valid())return false
-        const fresh=await sample(session,this.read)
-        const matches=fresh.links.filter(item=>identity(item.label)===key)
+        const fresh=await sample(session,this.read,visual?true:undefined,!!visual)
+        const matches=fresh.links.filter(item=>identity(item.label)===key&&(!visual||item.node===link.node))
+        if(visual){
+          const box=matches[0]?.box,index=fresh.links.indexOf(matches[0])
+          if(!box||!fresh.regions?.candidates.some(c=>c.index===index)||
+            visual.left!==box.left||visual.top!==box.top||visual.right!==box.right||visual.bottom!==box.bottom)return false
+        }
         return matches.length===1&&matches[0].node===link.node&&allow(matches[0].href).href===link.href&&
           page.url()===before.url.href&&!this.sensitive(fresh.title+'\n'+fresh.text)
       }

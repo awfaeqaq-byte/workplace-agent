@@ -1,7 +1,7 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowUpRight,ChevronRight,ClipboardList,FileText,FolderOpen,Globe2,LoaderCircle,Play,RefreshCw,Square,Terminal,Upload,X} from 'lucide-react'
 import {desktopAddress,type DesktopHandoff,type DesktopIntent,type DesktopJob,type DesktopPage,type DesktopPlan,type DesktopState,type DesktopTask} from '../shared/desktop.ts'
-import {desktopBrowseIntent} from '../shared/desktop-view-intent.ts'
+import {allowsDesktopImage,desktopBrowseIntent} from '../shared/desktop-view-intent.ts'
 import {maxText} from '../shared/computer.ts'
 import {textFile} from '../shared/workspace.ts'
 import type {SavedFile} from '../shared/computer.ts'
@@ -9,7 +9,8 @@ import {workspaceFetch} from './workspace-intent.ts'
 import {DesktopTaskBar,desktopTaskText as taskSummary} from './DesktopTask.tsx'
 import {DesktopBrowser} from './DesktopBrowser.tsx'
 import {DesktopShell,type DesktopApp} from './DesktopShell.tsx'
-import {browserReceipt,gestureProgress,resumeDesktop,type BrowserGesture} from './desktop-navigation.ts'
+import {browseChoice,browserReceipt,gestureProgress,resumeDesktop,type BrowserGesture,type VisionCapabilities} from './desktop-navigation.ts'
+import {selectedGesture,type DesktopOffer} from './desktop-tool.ts'
 import {PairLocal} from './PairLocal.tsx'
 import './local-desktop.css'
 
@@ -17,7 +18,7 @@ export type DesktopRequest={id:string;action:Exclude<DesktopIntent,'status'|'hid
 type DesktopProps={
   owner:string;revision:number;request:DesktopRequest;shown:boolean;close:()=>void
   compose:(text:string)=>void;report:(id:string,reply:string)=>void
-  onFeed:(active:boolean)=>void;onView:(view:string)=>void
+  onFeed:(active:boolean)=>void;onView:(view:string,feed:boolean)=>void
 }
 type Preview={title:string;body:string;url?:string;digest?:string;copied?:boolean}
 const sample="python3 - <<'PY'\nfrom pathlib import Path\nfrom datetime import datetime\np = Path(datetime.now().strftime('运行记录-%Y%m%d-%H%M%S.txt'))\nwith p.open('x') as f:\n    f.write('Nexus · 云电脑运行成功')\nprint(p.name, p.read_text())\nPY"
@@ -29,11 +30,41 @@ function status(job:DesktopJob){
 async function request<T>(revision:number,body:{op:string;id?:string;interactive?:boolean;token?:string;view?:string},signal:AbortSignal):Promise<T>{
   const response=await workspaceFetch('/v1/chat/desktop',{method:'POST',body:JSON.stringify(body),
     headers:{'content-type':'application/json','x-session-revision':String(revision)},
-    signal:AbortSignal.any([signal,AbortSignal.timeout(body.interactive?490000:body.op==='plan'||body.op==='assist'?135000:45000)])})
+    signal:AbortSignal.any([signal,AbortSignal.timeout(body.interactive?490000:body.op==='plan'||body.op==='assist'||body.op==='choose'?135000:45000)])})
   if(response.status===204)return undefined as T
   const data=await response.json()
   if(!response.ok)throw Object.assign(new Error(data.message||'本机服务未响应，请刷新。'),{status:response.status})
   return data
+}
+
+export async function selectDesktopTool(revision:number,offer:DesktopOffer,signal:AbortSignal){
+  const body={op:'choose',goal:offer.goal,...offer.context}
+  const reply=await request<{choice:unknown}>(revision,body,signal)
+  signal.throwIfAborted()
+  return selectedGesture(offer,reply.choice)
+}
+
+// A named-site request can start in chat before the desktop is mounted.
+// This local probe sends no draft and retains only the two capability bits.
+export function useBrowseChoice(gesture:BrowserGesture|undefined,scope:string,revision:number,textOnly:boolean){
+  const [caps,setCaps]=useState<VisionCapabilities&{scope:string}>()
+  const browse=gesture?.op==='browse'?gesture:undefined
+  const probe=!!browse&&browse.view!==''&&allowsDesktopImage(browse.goal)
+  useEffect(()=>{
+    if(!probe)return
+    const ac=new AbortController()
+    const read=async()=>{
+      try{
+        const {visionSupported,codexVisionSupported}=await request<DesktopState>(revision,{op:'state'},AbortSignal.any([ac.signal,AbortSignal.timeout(5000)]))
+        if(!ac.signal.aborted)setCaps({scope,visionSupported:visionSupported===true,codexVisionSupported:codexVisionSupported===true})
+      }catch{
+        if(!ac.signal.aborted)setCaps({scope})
+      }
+    }
+    void read()
+    return ()=>{ac.abort();setCaps(undefined)}
+  },[probe,scope,revision])
+  return browse&&browseChoice(browse,caps?.scope===scope?caps:undefined,textOnly)
 }
 function base64(bytes:Uint8Array){
   let text=''
@@ -238,9 +269,9 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     assistance.current=''
     setNavigation('')
   },[report])
-  const changeView=useCallback((view:string,stop:boolean)=>{
+  const changeView=useCallback((view:string,stop:boolean,feed=false)=>{
     liveView.current=view
-    onView(view)
+    onView(view,!!view&&feed)
     if(stop)stopAssistance()
   },[onView,stopAssistance])
   const root=useRef<HTMLDivElement>(null)
@@ -271,7 +302,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     current.current=controller
     if(!poll){setBusy(data.op);setIssue('')}
     if(data.op==='plan')proposing.current=String(data.id)
-    const pageRequest=fromChat&&(data.op==='observe'||data.op==='assist'||data.op==='browse')
+    const pageRequest=fromChat&&(data.op==='observe'||data.op==='assist'||data.op==='browse'||data.op==='agent')
     const direct=data.op==='run'?state?.terminalTaskSupported:state?.operationsSupported&&['open','site','feed'].includes(data.op)
     // Each deliberate send gets an ID before the first network request.
     // Manual address-bar input has no chat bubble and owns a separate ID.
@@ -387,7 +418,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
             if(result.task.id!==operationId)throw Error('任务编号不匹配')
             accepted(operationId)
             setTask(result.task)
-            const detail=data.op==='browse'&&result.task.state==='failed'&&e instanceof Error&&'status' in e&&(e.status===409||e.status===422)
+            const detail=(data.op==='browse'||data.op==='agent')&&result.task.state==='failed'&&e instanceof Error&&'status' in e&&(e.status===409||e.status===422)
             report(operationId,detail?message:taskSummary(result.task)+(data.op==='run'?'。请核对终端和文件。':'。请核对当前画面。'))
           }catch{
             if(controller.signal.aborted)return
@@ -418,20 +449,24 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     const {id,action,goal,gesture}=invocation
     if(handled.current===id)return
     if(gesture){
-      // Only the explicit Send that displayed this exact destination or
-      // direction can issue it. Reopening, reconnecting and polling never do.
+      // A visible Send authorizes a direct action or a validated tool
+      // selection. Reopening, reconnecting and polling never do.
       if(!state&&!issue&&shown)return
       handled.current=id
-      if(gesture.op==='browse'&&desktopBrowseIntent(gesture.goal)?.visual&&!state?.visionSupported){
-        report(id,'本机尚未配置视觉定位模型。可以直接告诉我链接上显示的文字。')
-        return
-      }
-      const unavailable=gesture.op==='browse'?!state?.browsingSupported:'view' in gesture?!state?.observationSupported:
-        (gesture.op==='site'||gesture.op==='feed')&&!state?.feedSupported
+      const unavailable=gesture.op==='agent'?!state?.desktopChoiceSupported||!state.taskSupported||!state.handoffSupported:
+        gesture.op==='browse'?!state?.browsingSupported:
+        gesture.op==='site'||gesture.op==='feed'?!state?.feedSupported:'view' in gesture&&!state?.observationSupported
       if(!shown||!state||unavailable||running||busy||watching){
         report(id,!shown?'云电脑已收起，未操作浏览器。':busy||running||watching?'上一项操作还没结束，请稍后重新发送。':
           state&&unavailable?'本机服务尚未加载浏览器控制功能。请重启工作台后再试。':'云电脑未连接，请按桌面提示检查后重新发送。')
         return
+      }
+      if(gesture.op==='browse'&&(gesture.image||desktopBrowseIntent(gesture.goal)?.visual)){
+        const choice=browseChoice(gesture,state,false)
+        if(choice.mode!==(gesture.image?'codex':'local')){
+          report(id,'看图服务已变化，未发送截图。请刷新云电脑，核对后重新发送。')
+          return
+        }
       }
       if('view' in gesture&&(!gesture.view||gesture.view!==liveView.current||!state.connected||document.hidden)){
         report(id,gesture.view?'当前网页已变化。请核对实时画面后重新发送。':resumeDesktop)

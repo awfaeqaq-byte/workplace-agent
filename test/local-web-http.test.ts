@@ -30,6 +30,8 @@ fs.writeFileSync(__dirname+'/summary-input',input)
 if(input.includes('运动方向'))process.exit(3)
 const answer=input.includes('你能上网吗')&&input.includes('是否需要查阅公开网页')?JSON.stringify({action:'search',target:'上网'}):
   input.includes('你能上网吗')?'我无法上网。':
+  input.includes('刚才那个上都有啥呀')&&input.includes('是否需要查阅公开网页')?JSON.stringify({action:'read',target:''}):
+  input.includes('刚才那个上都有啥呀')&&input.includes('公开教培标题')?JSON.stringify({tool:'finish',target:'',value:'当前页有公开的招生标题。'}):
   input.includes('xiaohongshu')&&input.includes('小红书上教培')?JSON.stringify({action:'xiaohongshu',target:'教培'}):
   input.includes('xiaohongshu')&&input.includes('小红书上留学')?JSON.stringify({action:'xiaohongshu',target:'留学'}):
   input.includes('只返回一个 JSON 对象')?JSON.stringify({tool:'finish',target:'',value:'只依据提问回复。'}):
@@ -340,7 +342,11 @@ console.log(JSON.stringify({type:'turn.completed'}))
       assert.equal(lookup.steps.at(-1)?.web?.state,'verified')
       assert.ok(lookup.steps.some(s=>s.detail.includes('小红书')&&s.detail.includes('教培')))
       assert.equal(visited.length,12)
+      const current=await send('刚才那个上都有啥呀')
+      assert.match(current.output,/当前页有公开的招生标题/)
+      assert.equal(visited.length,12,'读取当前页不能重新搜索')
       const beforeQuestion=await readFile(record,'utf8')
+      assert.doesNotMatch(beforeQuestion,/核对\.txt|个人记忆样本/)
       const permission=await via('你能浏览网页吗？',automatic)
       assert.doesNotMatch(permission.body,/"type":"browser"/)
       assert.match((await read()).turns.at(-1)!.output,/独立浏览器/)

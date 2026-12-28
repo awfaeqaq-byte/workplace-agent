@@ -134,7 +134,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
   const paired=registerCodexAccess(app,instance)
   const desktop=registerDesktop(app,pool,auth,paired,instance)
   registerPeers(app,pool,auth,paired)
-  const workspaces=registerAssistant(app,pool,auth,paired,!!desktop)
+  const workspaces=registerAssistant(app,pool,auth,paired,!!desktop,desktop?.recent)
   await registerTeam(app,pool,auth,{key:cookieId,secure:!!proxy,expire:s=>{
     meetings.expire(s)
     return workspaces.expire(s)
@@ -200,7 +200,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
     // A fresh local cookie can have the same role and revision as the previous
     // one. Distinguish their in-memory forms without exposing a tenant or token.
     const localScope=localSessionLabel(s.tenant)
-    return {actor:s.actor,rev:s.rev,workers:workers(),runtime:health.snapshot().state,localScope,uiBuild,localDesktop:desktop?true:undefined,peerContacts:codexEnabled()||undefined}
+    return {actor:s.actor,rev:s.rev,workers:workers(),runtime:health.snapshot().state,localScope,uiBuild,localDesktop:desktop?true:undefined,desktopAgent:desktop?true:undefined,peerContacts:codexEnabled()||undefined}
   })
   // This is the one explicit simulator control, not an enterprise sign-in endpoint.
   app.post('/v1/demo/actor',async(req)=>{

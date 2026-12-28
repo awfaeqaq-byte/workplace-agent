@@ -23,7 +23,7 @@ function browserPrompts(last:Turn|undefined,browserOnly:boolean){
 }
 
 // Local UI events stay out of the persisted transcript and provider context.
-export type DesktopLine={id:string;anchor?:string;question:string;reply:string}
+export type DesktopLine={id:string;tool?:string;anchor?:string;question:string;reply:string}
 type Props={
   desktopLines?:DesktopLine[];desktopShown?:boolean;feedHere?:boolean;livePage?:boolean
   turns:Turn[];pending?:Live;disabled:boolean;edits:ReadonlyMap<string,string>
@@ -124,7 +124,7 @@ export function ChatHistory({
     messages.splice(anchor+1+offset,0,<article key={line.id} className="nx-turn ld-turn">
       <div className="nx-question"><div className="nx-human">{line.question}</div></div>
       <div className="nx-bot">{mark(23)}<div className="nx-reply">
-        <div className="nx-byline"><strong>Nexus 管家</strong></div>
+        <div className="nx-byline"><strong>Nexus 管家</strong>{line.tool&&<span>云电脑 · {line.tool}</span>}</div>
         <div role="status" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{line.reply}</div>
       </div></div>
     </article>)

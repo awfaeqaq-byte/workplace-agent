@@ -1,9 +1,13 @@
-import {desktopAddress,type DesktopObservation,type FeedAction,type FeedResult} from '../shared/desktop.ts'
-import {allowsPageNavigation,desktopBrowseIntent,desktopViewIntent,type DesktopViewIntent} from '../shared/desktop-view-intent.ts'
+import type {AgentRequest} from '../shared/desktop-choice.ts'
+import {desktopAddress,type DesktopObservation,type DesktopState,type FeedAction,type FeedResult} from '../shared/desktop.ts'
+import {allowsDesktopImage,allowsPageNavigation,desktopBrowseIntent,desktopViewIntent,type DesktopViewIntent} from '../shared/desktop-view-intent.ts'
 import {isKnownHomepage,publicSiteRequest} from '../shared/web-intent.ts'
 
 type ViewGesture=Exclude<DesktopViewIntent,{op:'open'}>&{view:string}
-export type BrowserGesture={op:'site';url:string}|{op:'feed';action:FeedAction}|{op:'open';url:string}|ViewGesture|{op:'browse';goal:string;view?:string}
+type BrowseGesture={op:'browse';goal:string;view?:string;image?:true}
+export type BrowserGesture=AgentRequest|{op:'site';url:string}|{op:'feed';action:FeedAction;view?:string}|{op:'open';url:string}|ViewGesture|BrowseGesture
+export type VisionCapabilities=Pick<DesktopState,'visionSupported'|'codexVisionSupported'>
+export type BrowseChoice={mode:'local'|'codex'|'text';toggle?:'仅文字'|'启用看图';blocked?:string}
 const douyin='https://www.douyin.com/'
 
 // Accept a literal home address only where the named site would be allowed.
@@ -24,8 +28,7 @@ export function browserGesture(text:string,shown:boolean,active:boolean):Browser
   if(url&&(shown||url===douyin||/云电脑|专属浏览器/.test(text)))return {op:'site',url}
   if(!active||!shown||text.length>80)return
   const q=text.trim().replace(/^(?:请你?|帮我|麻烦你|再)\s*/u,'').replace(/[。？?!！]$/u,'')
-  if(/^(?:抖音)?(?:切换?到?|看|换|刷|滑到)?下一(?:条|个)(?:视频)?[吧呢]?$/u.test(q)||
-    /^(?:换|刷|再来|来)一(?:条|个)(?:视频)?[吧呢]?$/u.test(q))return {op:'feed',action:'next'}
+  if(/^(?:抖音)?(?:切换?到?|看|换|刷|滑到)?下一(?:条|个)(?:视频)?[吧呢]?$/u.test(q))return {op:'feed',action:'next'}
   if(/^(?:抖音)?(?:切换?到?|回到|返回|看|换|滑到)?上一(?:条|个)(?:视频)?[吧呢]?$/u.test(q))return {op:'feed',action:'previous'}
   if(/^(?:抖音)?(?:视频)?(?:现在|目前)?(?:正在|在|有在|有没有在|是否在)?播放(?:了|中)?(?:吗|没|没有|了吗)?$|^(?:看看|检查|查看)?(?:抖音)?(?:视频)?播放状态$/u.test(q))
     return {op:'feed',action:'inspect'}
@@ -38,7 +41,7 @@ export function desktopGesture(text:string,shown:boolean,feed:boolean,view:strin
   if(fixed)return fixed
   const asksAboutPage=previous&&/网页|页面|这(?:一)?页|链接|看得?[到见]什么|当前画面/u.test(text)
   const browse=desktopBrowseIntent(text)
-  if(browse&&(shown||asksAboutPage||browse.url===douyin||/云电脑|专属浏览器/u.test(text))){
+  if(browse&&(shown||asksAboutPage||browse.visual||browse.visualRead||browse.url===douyin||/云电脑|专属浏览器/u.test(text))){
     const goal=text.trim()
     return browse.url?{op:'browse',goal}:{op:'browse',goal,view:shown?view:''}
   }
@@ -49,14 +52,46 @@ export function desktopGesture(text:string,shown:boolean,feed:boolean,view:strin
 }
 
 export const resumeDesktop='请先打开云电脑浏览器并恢复实时画面，再发送这条消息。'
-export function gesturePreview(gesture:BrowserGesture){
+// Resolve the provider before Send. In particular an explicit visual pick
+// with Midscene must never turn into a cloud image request on reconnect.
+export function browseChoice(gesture:BrowseGesture,caps:VisionCapabilities|undefined,textOnly:boolean):BrowseChoice{
+  const intent=desktopBrowseIntent(gesture.goal)
+  const visual=intent?.visual||intent?.visualRead
+  const local=!!intent?.visual&&!!caps?.visionSupported
+  if(gesture.view==='')return {mode:'text'}
+  if(!allowsDesktopImage(gesture.goal))return visual?
+    {mode:'text',blocked:'此请求不能使用截图，请直接告诉我链接上的文字。'}:{mode:'text'}
+  if(!caps)return {mode:'text',blocked:'正在确认云电脑的看图能力…'}
+  if(!caps.codexVisionSupported&&!local)return visual?
+    {mode:'text',blocked:'当前服务不支持看图，请直接告诉我链接上的文字。'}:{mode:'text'}
+  if(textOnly)return {mode:'text',toggle:'启用看图',blocked:visual?'按画面处理需要启用看图，也可以改用网页上的文字。':undefined}
+  return {mode:local?'local':'codex',toggle:'仅文字'}
+}
+
+// Build a fresh one-turn request. Never copy an old image flag from a draft,
+// nor silently change the provider when the visible preview no longer matches.
+export function confirmBrowse(gesture:BrowseGesture,choice?:BrowseChoice,previewed?:BrowseChoice['mode']):BrowseGesture|undefined{
+  if(!choice||choice.blocked||choice.mode!==previewed)return
+  const {op,goal,view}=gesture
+  const clean=view===undefined?{op,goal}:{op,goal,view}
+  if(previewed!=='codex')return clean
+  if(view!==''&&allowsDesktopImage(goal))return {...clean,image:true}
+}
+
+export function gesturePreview(gesture:BrowserGesture,choice?:BrowseChoice){
+  if(gesture.op==='agent')return '由管家根据实际网页选择下一步'
   if('view' in gesture&&!gesture.view)return resumeDesktop
   if(gesture.op==='browse'){
+    if(choice?.blocked)return choice.blocked
     const intent=desktopBrowseIntent(gesture.goal)
     if(intent?.videos)return '核对 '+intent.minPages+' 条抖音视频的播放状态和可见文案，仅向 Codex 提供过滤后的文字'
-    if(intent?.visual)return '把可访问的链接区域交给本机视觉模型定位，核对后打开一个链接'
+    if(choice?.mode==='local')return '本次仅用本机视觉模型查看链接区域截图，核对后打开一个链接'
+    const image=choice?choice.mode==='codex':gesture.image
+    if(intent?.visualRead)return image?'本次将网页局部截图和文字发给 Codex，仅查看当前页':'按画面回答需要启用看图。'
+    if(intent?.visual)return image?'本次将网页局部截图和文字发给 Codex，核对后打开一个链接':'按画面选链接需要启用看图。'
     const scope=intent?.url?new URL(intent.url).hostname:'当前网站'
-    return '在'+scope+'内浏览'+(intent?.canSearch?'，可向本站提交搜索词':'')+'，将过滤后的文字交给 Codex 分析'
+    return '在'+scope+'内浏览'+(intent?.canSearch?'，可向本站提交搜索词':'')+
+      (image?'。本次将网页局部截图和文字发给 Codex':'。仅向 Codex 提供过滤后的文字')
   }
   if(gesture.op==='site'||gesture.op==='open')return '发送后用云电脑浏览器打开 '+new URL(gesture.url).hostname
   if(gesture.op==='observe')return gesture.target?'在云电脑当前网页查找并打开「'+gesture.target+'」':'读取云电脑当前网页'
@@ -65,8 +100,13 @@ export function gesturePreview(gesture:BrowserGesture){
 }
 
 export function gestureProgress(gesture:BrowserGesture){
+  if(gesture.op==='agent')return '正在用云电脑操作并核实结果，你可以随时接管。'
   if('view' in gesture&&!gesture.view)return resumeDesktop
-  if(gesture.op==='browse')return '正在云电脑中逐页核对，你可以随时接管。'
+  if(gesture.op==='browse'){
+    if(gesture.image)return '正在用 Codex 结合网页画面核对，你可以随时接管。'
+    if(desktopBrowseIntent(gesture.goal)?.visual)return '正在本机定位画面中的链接。'
+    return '正在云电脑中逐页核对，你可以随时接管。'
+  }
   if(gesture.op==='observe')return gesture.target?'正在当前网页查找「'+gesture.target+'」…':'正在查看云电脑当前网页…'
   if(gesture.op==='assist')return '正在结合当前网页分析，你可以随时接管浏览器。'
   if(gesture.op==='feed')return '正在核对播放器…'
@@ -96,6 +136,7 @@ function observedPage(page?:DesktopObservation,target?:string){
 }
 
 export function browserReceipt(gesture:BrowserGesture,feed?:FeedResult,observation?:DesktopObservation,reply?:string){
+  if(gesture.op==='agent')return reply?.trim()||'暂时没有取得操作结果，请核对云电脑画面。'
   if(gesture.op==='observe')return observedPage(observation,gesture.target)
   if(gesture.op==='assist'||gesture.op==='browse')return reply?.trim()||'暂时没有拿到分析结果，请核对当前网页。'
   if(gesture.op==='open')return '已在云电脑浏览器中打开 '+new URL(gesture.url).hostname+'。'
@@ -116,6 +157,11 @@ export function browserReceipt(gesture:BrowserGesture,feed?:FeedResult,observati
   if(!site&&gesture.action!=='inspect'&&(feed.state==='playing'||feed.state==='paused')){
     if(!feed.changed)return '没有确认切换到其他视频。'
     return (gesture.action==='next'?'已切到下一条。':'已切到上一条。')+note
+  }
+  if(gesture.op==='feed'&&gesture.action==='inspect'&&gesture.view&&(feed.state==='playing'||feed.state==='paused')&&
+    observation?.state==='seen'&&observation.host==='www.douyin.com'){
+    const text=observation.text.replace(/\s+/gu,' ').trim().slice(0,160).toWellFormed()
+    if(text)return note+'\n网页可见文字 · '+text
   }
   return opening+note
 }

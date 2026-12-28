@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {allowedTools} from '../server/agent/loop.ts'
-import {browserChoice} from '../server/agent/browser-choice.ts'
+import {browserChoice,chooseBrowserAction} from '../server/agent/browser-choice.ts'
 import type {generate} from '../server/chat/interactive.ts'
 
 const signal=new AbortController().signal
@@ -64,4 +64,38 @@ test('明确禁止外查时，电脑模式不能再从旧规划路径发起搜�
     const allowed=allowedTools(text,'',[],[],12)
     assert.ok(!allowed.includes('search')&&!allowed.includes('open'),text)
   }
+})
+
+test('站点限定的是目的地，同一工具集合可选首页、站内搜索或不联网',async()=>{
+  const schemas:unknown[]=[]
+  for(const [question,action,target] of [
+    ['b站首页都有啥呗','open','https://www.bilibili.com/'],
+    ['B 站最近流行哪些露营装备','bilibili','露营装备'],
+    ['小红书首页有哪些内容','open','https://www.xiaohongshu.com/'],
+    ['今天机械臂报价怎么样','none',''],
+  ]){
+    const plan=await browserChoice(question,signal,async(_,opts)=>{
+      schemas.push(opts.jsonSchema)
+      return JSON.stringify({action,target})
+    })
+    if(action==='open')assert.equal(plan?.intent?.target,target)
+    if(action==='bilibili')assert.equal(new URL(plan!.intent!.target).searchParams.get('keyword'),target)
+    if(action==='none')assert.equal(plan,null)
+  }
+  for(const schema of schemas)assert.deepEqual(schema,schemas[0])
+  await assert.rejects(browserChoice('b站首页都有啥呗',signal,reply('open','https://www.bilibili.com/account')),/本轮/)
+  await assert.rejects(browserChoice('b站首页都有啥呗',signal,reply('search','首页')),/本轮/)
+})
+
+test('选择读当前页只需要页面存在标记，不向选择器提供网页资料',async()=>{
+  const question='刚才那个上都有啥呀'
+  const read=await chooseBrowserAction(question,signal,true,async messages=>{
+    assert.equal(messages[1].content,question)
+    assert.match(messages[0].content,/有已打开的页面/)
+    return JSON.stringify({action:'read',target:''})
+  })
+  assert.equal(read,'read')
+  await assert.rejects(chooseBrowserAction(question,signal,false,reply('read')),/本轮/)
+  await assert.rejects(chooseBrowserAction(question,signal,true,reply('read','1')),/本轮/)
+  await assert.rejects(chooseBrowserAction(question,signal,true,reply('open','https://example.org/')),/本轮/)
 })

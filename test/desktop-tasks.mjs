@@ -1,3 +1,4 @@
+// Legacy service: recover IDs for open, observe and assist without replay.
 // A real disposable database, desktop Chromium and chat UI. Network pages and
 // model replies come from the offline fixture. Reconnect must never click again.
 import assert from 'node:assert/strict'
@@ -121,4 +122,4 @@ if(process.platform==='darwin')await withTestWorkbench(async({root,p,pairHome,se
   await p.getByText(/42,000 元/).last().waitFor()
   await p.screenshot({path:out+'/desktop-quote.png',animations:'disabled'})
   console.log('网页任务通过 · 同号重放与冲突 · 断线继续 · 重新打开查进度 · 原画面不重放')
-},{codex:true,desktopFixture:true})
+},{codex:true,desktopFixture:true,legacyDesktop:true})

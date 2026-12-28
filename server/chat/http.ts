@@ -35,7 +35,8 @@ function failure(err:unknown):ChatEvent{
   return {type:'failure',message,expired}
 }
 
-export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean,hasDesktop=false){
+export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean,hasDesktop=false,
+  recent?:(s:Context,thread:string)=>Promise<{goal:string;result:string}[]>){
   const unpaired='此浏览器未配对，请在本机重新配对后再发消息。'
   function status(req:FastifyRequest){
     const value=engineStatus()
@@ -136,9 +137,13 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
           if(desk.snapshot(auto.client).owner!=='agent')fail(409,'有人正在接管工作区，请交还后再试。')
           return respondComputer(pool,s,thread,input.text,desk,emit,cancel,plan)
         }:undefined
+        // Only the paired, automatic chat may use the last few verified
+        // receipts. Neither the browser DOM nor the client supplies history.
+        const notes=recent&&!s.device&&paired(req)&&input.source==='auto'&&!input.computer&&!auto&&
+          !input.edited&&!thread.expired&&!thread.pins.companion?await recent(s,thread.id):[]
         const result=input.computer?
           await respondComputer(pool,s,thread,input.text,workspaces.ensure(s,input.computer.id),emit,cancel):
-          await respond(pool,s,thread,input,emit,cancel,browse,hasDesktop&&!s.device)
+          await respond(pool,s,thread,input,emit,cancel,browse,hasDesktop&&!s.device,notes)
         const last=result.turns.at(-1)
         if(last&&!last.workspace&&!cancel.aborted)await recordCompanionTurn(pool,s,last).catch(()=>{})
         await checkPins(pool,s,result.pins)

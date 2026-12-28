@@ -8,6 +8,7 @@ import {resolve} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
 import assert from 'node:assert/strict'
+import {useLegacyDesktopSession} from './fixtures/legacy-desktop-session.mjs'
 
 async function isolated(codex,run){
   const out='.local/research-check'
@@ -91,6 +92,8 @@ async function isolated(codex,run){
       }
       return route.continue()
     })
+    // Paired cases exercise the old /chat/send + autoBrowser contract.
+    if(codex)await useLegacyDesktopSession(ctx,root)
     const pair=async()=>{
       const ticket=randomBytes(24).toString('hex')
       await writeFile(resolve(dir.path,'.codex-pair-'+instance.instance+'-'+ticket),'',{mode:0o600,flag:'wx'})

@@ -78,7 +78,7 @@ const current=()=>{
   if(!name||name==='home')return 'home'
   return name==='assistant'||Object.hasOwn(personal,name)||Object.hasOwn(pages,name)?name:'today'
 }
-type Session={rev:number;actor:Actor;workers:number;runtime?:RuntimeState;team?:TeamIdentity|null;localScope?:string;uiBuild?:string;peerContacts?:boolean;localDesktop?:boolean}
+type Session={rev:number;actor:Actor;workers:number;runtime?:RuntimeState;team?:TeamIdentity|null;localScope?:string;uiBuild?:string;peerContacts?:boolean;localDesktop?:boolean;desktopAgent?:boolean}
 function sessionKey(s?:Session){
   return JSON.stringify([s?.team?.device,s?.localScope,s?.actor,s?.rev])
 }
@@ -330,7 +330,7 @@ function App(){
       if(data.team===null&&current()!=='team')location.hash='/team'
       if(data.team&&Object.hasOwn(pages,current()))location.hash='/today'
       sessionSet(prev=>prev&&sessionKey(prev)===sessionKey(data)&&prev.workers===data.workers&&prev.runtime===data.runtime&&
-        prev.uiBuild===data.uiBuild&&prev.localDesktop===data.localDesktop&&prev.peerContacts===data.peerContacts&&
+        prev.uiBuild===data.uiBuild&&prev.localDesktop===data.localDesktop&&prev.desktopAgent===data.desktopAgent&&prev.peerContacts===data.peerContacts&&
         prev.team?.expiresAt===data.team?.expiresAt?prev:data)
       setError('')
     }catch(err){
@@ -522,7 +522,7 @@ function App(){
              page==='handoff'?<Handoff actor={actor} sessionRev={session.rev} onDraft={onDraft}/>:
              page==='live'?<Live sessionRev={session.rev} actor={actor}/>:<LiveDesk sessionRev={session.rev} actor={actor}/>}
           </Suspense>):!active?<Loading/>:active.data===null?<Hidden change={change}/>:
-            chatting?<Chat home={page==='home'} runtime={session?.runtime} localDesktop={session?.localDesktop} team={!!session?.team} data={active.data as ChatView} actor={actor} sessionRev={active.sessionRev} reload={load}/>:
+            chatting?<Chat home={page==='home'} runtime={session?.runtime} localDesktop={session?.localDesktop} desktopAgent={session?.desktopAgent} team={!!session?.team} data={active.data as ChatView} actor={actor} sessionRev={active.sessionRev} reload={load}/>:
             <Screen key={resets[page]??0} data={active.data} actor={actor} busy={busy} ask={ask} chatHref={chatHref} send={(cmd,done)=>perform(cmd,false,done)} switchActor={change}/>}</Suspense>
         {!real&&!chatting&&<footer className="bottom"><ShieldCheck size={14}/>合成业务数据，未连接真实企业系统<span>·</span>所有操作只在本机演示</footer>}
       </main>

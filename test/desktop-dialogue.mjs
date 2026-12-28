@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {workspaceStamp} from '../shared/workspace-stamp.ts'
 import {withTestWorkbench} from './meeting-server.mjs'
 
-// Chat → the displayed Chromium document → local AX or scoped Codex → chat.
+// Legacy service: direct open, observe and assist from the chat composer.
 // Both site and model are offline fixtures. Never attach to an existing user.
 if(process.platform==='darwin')await withTestWorkbench(async({root,p,pairHome,session,ctx})=>{
   const endpoint=root+'/v1/chat/desktop'
@@ -114,4 +114,4 @@ if(process.platform==='darwin')await withTestWorkbench(async({root,p,pairHome,se
   assert.equal((await stale.json()).observation.state,'stale')
   assert.deepEqual(unexpected,[])
   console.log('云电脑对话通过 · 同一浏览器 · 跨页回读 · 结构化选择 · 旧画面与重复票据拦截')
-},{codex:true,desktopFixture:true})
+},{codex:true,desktopFixture:true,legacyDesktop:true})

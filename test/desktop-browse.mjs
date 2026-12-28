@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {withTestWorkbench} from './meeting-server.mjs'
 
+// Legacy service: the browse request owns the verification handoff.
 // Offline sites and offline Codex decisions, real Chrome on both sides.
 if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=>{
   const editor=p.getByLabel('给管家发消息',{exact:true})
@@ -67,4 +68,4 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=
   assert.equal(history.filter(x=>x.op==='resume').every(x=>x.id===result.task.id),true)
   assert.doesNotMatch(JSON.stringify(result),/INPUT_ONLY|HIDDEN_TEXT|data:image|fixture-private-query|不要发给模型/)
   console.log('通过 · 云电脑在聊天中搜教培，人工验证后继续，返回重排的列表，核对两笔价格')
-},{codex:true,desktopFixture:true})
+},{codex:true,desktopFixture:true,legacyDesktop:true})

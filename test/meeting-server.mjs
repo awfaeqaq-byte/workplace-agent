@@ -8,8 +8,9 @@ import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
 import assert from 'node:assert/strict'
+import {useLegacyDesktopSession} from './fixtures/legacy-desktop-session.mjs'
 
-export async function withTestWorkbench(check,{codex=false,desktopFixture=false,studioPeer,ticketPeer}={}){
+export async function withTestWorkbench(check,{codex=false,desktopFixture=false,legacyDesktop=false,studioPeer,ticketPeer}={}){
   const out='.local/research-check'
   await mkdir(out,{recursive:true})
   const build=process.env.NEXUS_UI_DIR ?? 'dist'
@@ -42,9 +43,11 @@ export async function withTestWorkbench(check,{codex=false,desktopFixture=false,
     env.NEXUS_INTEGRATIONS=resolve(dir,'test-integrations.json')
     await writeFile(env.NEXUS_INTEGRATIONS,JSON.stringify({models}),{mode:0o600,flag:'wx'})
   }
+  const desktopPages=desktopFixture==='choice'?'./fixtures/desktop-choice-pages.mjs':
+    desktopFixture==='options'?'./fixtures/desktop-agent-options.mjs':'./fixtures/desktop-pages.mjs'
   if(codex){
     const stub=resolve(dir,'fixture.cjs')
-    const fixture=new URL('./fixtures/desktop-pages.mjs',import.meta.url)
+    const fixture=new URL(desktopPages,import.meta.url)
     await writeFile(stub,desktopFixture?`#!${process.execPath}\nimport(${JSON.stringify(fixture.href)})\n`:`#!${process.execPath}
 if(process.argv[2]==='login')process.exit(0)
 const prompt=require('node:fs').readFileSync(0,'utf8')
@@ -57,7 +60,7 @@ console.log(JSON.stringify({type:'turn.completed'}))
 `,{mode:0o700,flag:'wx'})
     Object.assign(env,{NEXUS_CODEX_CHAT:'1',NEXUS_CODEX_BIN:stub})
   }
-  const preload=desktopFixture?['--import','./test/fixtures/desktop-pages.mjs']:[]
+  const preload=desktopFixture?['--import',new URL(desktopPages,import.meta.url).href]:[]
   const service=spawn(process.execPath,[...preload,'server/main.ts'],{stdio:['ignore','inherit','inherit'],env:{
     ...env,NEXUS_PORT:String(port),NEXUS_UI_DIR:build,NEXUS_DISABLE_LOCAL_MODEL:'1',NEXUS_DATA_DIR:dir,NEXUS_LIVE_MODEL:'0'
   }})
@@ -79,6 +82,7 @@ console.log(JSON.stringify({type:'turn.completed'}))
       errors.push('Unexpected external request')
       return route.abort()
     })
+    if(legacyDesktop)await useLegacyDesktopSession(ctx,root)
     const session=await (await ctx.request.get(root+'/v1/session')).json()
     const api=async(path,data,status=200,client=ctx,rev=session.rev)=>{
       const res=await client.request.fetch(root+'/v1/'+path,{method:data?'POST':'GET',headers:{'x-session-revision':String(rev)},data,maxRedirects:0})

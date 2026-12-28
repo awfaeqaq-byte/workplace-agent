@@ -6,7 +6,7 @@ import {workspaceFetch} from './workspace-intent.ts'
 type Props={
   revision:number;shown:boolean;connected:boolean;disabled:boolean;busy:string;screenSupported:boolean
   url:string;change:(s:string)=>void;open:()=>void;read:()=>void;close:()=>void;human?:boolean
-  issue:(message:string)=>void;navigation:string;onView:(view:string,stop:boolean)=>void
+  issue:(message:string)=>void;navigation:string;onView:(view:string,stop:boolean,feed?:boolean)=>void
 }
 type Phase='live'|'paused'|'loading'|'offline'
 const phases={live:'实时',paused:'已暂停',loading:'连接中',offline:'已断开'}
@@ -19,7 +19,7 @@ export function DesktopBrowser({revision,shown,connected,disabled,busy,screenSup
   const bar=useRef<HTMLFormElement>(null)
   const pending=useRef<AbortController|null>(null)
   const loading=!human&&(busy==='open'||busy==='site')
-  const display=screenSupported&&(connected||loading||busy==='browse'||!!human)
+  const display=screenSupported&&(connected||loading||busy==='browse'||busy==='agent'||!!human)
   const active=shown&&display&&!paused
   // A minimized window unmounts the screen. Never keep its last UUID as
   // a substitute for a live, visible document.
@@ -50,7 +50,7 @@ export function DesktopBrowser({revision,shown,connected,disabled,busy,screenSup
       else await bar.current?.closest('.ld-win-open')?.requestFullscreen()
     }catch{issue('当前浏览器无法进入全屏，可使用窗口右上角的最大化按钮。')}
   }
-  const readOnly=disabled&&!human&&busy!=='assist'&&busy!=='browse'
+  const readOnly=disabled&&!human&&busy!=='assist'&&busy!=='browse'&&busy!=='agent'
   const canMove=active&&frame.phase==='live'&&!!frame.view&&!moving&&!readOnly
   async function travel(action:'back'|'forward'|'reload'){
     if(!canMove||pending.current)return
@@ -91,7 +91,7 @@ export function DesktopBrowser({revision,shown,connected,disabled,busy,screenSup
         setFrame({phase,host,view})
         // Navigation can briefly have no frame. Do not target it or cancel
         // a model that is waiting for the new page to finish loading.
-        onView(phase==='live'&&active?view:'',phase==='paused'||phase==='offline')
+        onView(phase==='live'&&active?view:'',phase==='paused'||phase==='offline',host==='www.douyin.com')
       }}/>:
       <div className="ld-browser-start">
         <Compass size={34} strokeWidth={1.5}/>
@@ -103,7 +103,7 @@ export function DesktopBrowser({revision,shown,connected,disabled,busy,screenSup
         <i/>{display?phases[frame.phase]:'待打开'}
       </span>
       <span className="ld-host" title={display?frame.host:''}>{display?frame.host||(
-        loading?'正在打开网页…':frame.phase==='live'?'空白页':''):'画面仅在本机显示'}</span>
+        loading?'正在打开网页…':frame.phase==='live'?'空白页':''):'实时画面在本机预览'}</span>
       {display&&(connected||human)&&document.fullscreenEnabled&&<button aria-label={full?'退出全屏':'全屏查看网页'} title={full?'退出全屏':'全屏查看网页'}
         onClick={()=>void toggleFull()}>{full?<Minimize size={14}/>:<Maximize size={14}/>}</button>}
       {connected&&<>

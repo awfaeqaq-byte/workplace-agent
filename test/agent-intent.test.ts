@@ -19,12 +19,12 @@ const both='在终端执行 pwd，再运行 calc 125*8'
 const claim='已执行 pwd 和 calc 125*8，结果为 /work 和 1000。'
 type Variant={properties:{tool:{const:Tool};target:{enum?:string[]}}}
 
-async function play(goal:string,script:Action[],handoff=false,sourceText='A'){
+async function play(goal:string,script:Action[],handoff=false,sourceText='A',initialUrl=home){
   let lease=new AbortController()
   const calls:Action[]=[],pages:string[]=[]
   const written=new Map<string,Buffer>(),readBack:string[]=[]
   const fixture={
-    version:1,documents:[...docs],visible:{url:home},
+    version:1,documents:[...docs],visible:{url:initialUrl},
     async acquire(){return {epoch:fixture.version,signal:lease.signal}},
     async inspect(){return '标题 示例站点\n网址 '+fixture.visible.url+'\n[1] searchbox 搜索\n[2] link 帮助\n正文\n交还时的最新正文。本站提供下载入口与使用说明。'},
     async act(a:Action){
@@ -57,6 +57,7 @@ async function play(goal:string,script:Action[],handoff=false,sourceText='A'){
   const result=await drive(fixture as unknown as Parameters<typeof drive>[0],goal,[],new AbortController().signal,async()=>{},
     async(input,signal)=>{
       pages.push(input.page)
+      if(initialUrl!==home)assert.deepEqual(input.files,[],'浏览页面不需要本机文件名')
       assert.ok(pages.length<=8,'模型反复提议无依据的完成声明时，复核必须有界')
       if(handoff&&pages.length===1){
         // The user reached the requested URL while the first plan was pending.
@@ -195,3 +196,29 @@ for(const [goal,output] of [
     assert.ok(!result.text.includes(output),result.text)
   })
 }
+
+test('同一浏览状态下口语、明确操作和普通提问都得到相同的浏览工具，模型可以一个也不用',async()=>{
+  for(const goal of ['都有啥','我让你点个视频看看','点开当前网页的第一条视频链接','聊聊露营']){
+    const allowed=allowedTools(goal,'https://www.bilibili.com/',docs,[],12)
+    assert.deepEqual(allowed.slice().sort(),['ask','back','click','finish','open','read','scroll','search'],goal)
+  }
+  const r=await play('聊聊露营',[finish('可以先选一个营地。')],false,'A',site)
+  assert.deepEqual(r.calls,[])
+  assert.deepEqual(r.pages,[''])
+})
+
+test('模型选择读取后才交付页面，可以接着点开真实链接并核对结果',async()=>{
+  const r=await play('我让你点个视频看看',[action('read'),action('click','2'),finish('看到了使用说明。')],false,'A',site)
+  assert.deepEqual(r.calls,[action('read'),action('click','2')])
+  assert.equal(r.pages[0],'')
+  assert.match(r.pages[1],/\[2\] link/)
+})
+
+test('主动浏览不能泄露工作区资料、违反明确限制或使用未授权表单操作',()=>{
+  for(const goal of ['看看内部合同','本地资料里有啥','不要联网，帮我看看 B 站','翻译“请浏览 B 站”']){
+    assert.ok(!allowedTools(goal,site,docs,[],12).some(t=>['read','click','search','open','scroll','back'].includes(t)),goal)
+  }
+  for(const goal of ['看看视频','点个视频看看','查下首页']){
+    assert.ok(!allowedTools(goal,site,docs,[],12).some(t=>['read_file','write_file','terminal','press','fill'].includes(t)),goal)
+  }
+})

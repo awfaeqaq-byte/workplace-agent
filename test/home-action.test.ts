@@ -65,3 +65,10 @@ test('对话里的进度、协作、记忆和未办结事项只接受单独问�
   for(const text of ['不要看我的记忆','告诉 @同事 谁回复了我','转发我的记忆','“我的协作”','我还有什么没做完？帮我催他','我的事项','根据我的记忆写周报','帮我查一下会议里的任务进度','我的记忆 https://example.org','删除我的记忆'])
     assert.equal(runtimeView(text),undefined,text)
 })
+
+test('主页由 Agent 处理自由输入，只有面板入口使用本地快捷方式',()=>{
+  for(const text of ['观察一下B站首页','核对一下当前网页的数据','帮我分析价格表格','每天跟进课程报价']){
+    assert.equal(homeAction(text,true),undefined)
+  }
+  assert.equal(homeAction('打开主动调查',true)?.kind,'watch')
+})

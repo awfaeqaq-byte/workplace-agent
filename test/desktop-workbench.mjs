@@ -1,3 +1,4 @@
+// Legacy service: direct desktop state, file and terminal plan requests.
 // Real macOS process, throwaway PostgreSQL, isolated browser, fixture Codex only.
 import assert from 'node:assert/strict'
 import {withTestWorkbench} from './meeting-server.mjs'
@@ -305,4 +306,4 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,btn,pairHome,out
   assert.equal(after.files.length,1)
   assert.match(after.files[0].path,/^运行记录-.*\.txt$/)
   console.log('Mac desktop: single chat composer, desktop apps, terminal, approvals, persistence, stop, scopes and responsive layout passed')
-},{codex:true})
+},{codex:true,legacyDesktop:true})

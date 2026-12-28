@@ -1,3 +1,4 @@
+// Legacy service: site/feed requests with and without operation IDs.
 // Isolated UI replay. The temporary workbench owns pairing and state. Only
 // synthetic responses can open a site or advance the feed in this test.
 import assert from 'node:assert/strict'
@@ -125,4 +126,4 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=
   assert.equal(chatPosts.at(-1).autoBrowser,undefined)
   assert.equal(actions.length,8)
   console.log('PASS 专属浏览器口语指令、单次切换、播放核验、验证停步和上下文隔离（模拟站点）')
-},{codex:true})
+},{codex:true,legacyDesktop:true})

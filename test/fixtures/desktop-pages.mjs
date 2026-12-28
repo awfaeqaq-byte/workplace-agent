@@ -16,21 +16,55 @@ if(process.argv[1].endsWith('fixture.cjs')){
   if(!schema){
     const messages=JSON.parse(prompt.split('\n').at(-1))
     const input=JSON.parse(messages.at(-1).content)
-    assert.match(input.本轮用户要求,/在抖音搜教培/)
-    assert.doesNotMatch(prompt,/不要发给模型|HIDDEN_FORM|\/course\/[ab]|\/search\/|HIDDEN_TEXT/)
-    const page=input.当前网页
-    const click=label=>{
-      const target=page.split('\n').find(s=>s.startsWith('[')&&s.endsWith(label))?.match(/^\[(\d+)\]/)?.[1]
-      assert.ok(target,'当前名单里应有目标')
-      return {tool:'click',target,value:''}
-    }
-    if(page.startsWith('标题 教培首页'))result={tool:'search',target:'教培',value:''}
-    else if(page.startsWith('标题 教培结果'))result=click(prompt.includes('120 元')?'乙课程':'甲课程')
-    else if(page.startsWith('标题 甲课程'))result={tool:'back',target:'',value:''}
-    else{
-      assert.match(page,/95 元/)
-      assert.match(prompt,/120 元/)
-      result={tool:'finish',target:'',value:'甲课程 120 元，乙课程 95 元，相差 25 元。'}
+    const imageIndex=process.argv.indexOf('--image')
+    const reading=input.本轮用户要求==='按画面告诉我哪个链接是蓝色的？'
+    if(reading||input.本轮用户要求==='按画面打开蓝色课程链接'){
+      assert.ok(imageIndex>0)
+      assert.doesNotMatch(prompt,/\/variant\/|frame\.jpg/)
+      const {default:jpeg}=await import('jpeg-js')
+      const image=jpeg.decode(readFileSync(process.argv[imageIndex+1]))
+      assert.deepEqual([image.width,image.height],[1200,760])
+      const pixel=(x,y)=>[...image.data.subarray((y*image.width+x)*4,(y*image.width+x)*4+3)]
+      if(input.已执行步数===0){
+        // The two labels and their DOM order cannot identify the correct
+        // course. Read the actual pixels from this CLI invocation.
+        const targets=input.截图链接编号
+        assert.equal(targets.length,2)
+        assert.equal((input.当前网页.match(/link 查看课程/g)||[]).length,2)
+        assert.ok(pixel(200,510).every(x=>x>245),'输入框需要遮住')
+        const blue=[180,690].map(x=>pixel(x,320)).map(([r,,b])=>b>205&&r<80)
+        assert.equal(blue.filter(Boolean).length,1)
+        if(reading){
+          assert.doesNotMatch(prompt,/"const":"(?:click|scroll|search|back)"/)
+          result={tool:'finish',target:'',value:blue[0]?'左侧是蓝色。':'右侧是蓝色。'}
+        }else result={tool:'click',target:targets[blue.indexOf(true)],value:''}
+      }else{
+        assert.ok(pixel(180,320).every(x=>x>245)&&pixel(690,320).every(x=>x>245),'不复用目录图')
+        assert.match(input.当前网页,/共有七节课/)
+        assert.deepEqual(input.截图链接编号,[])
+        result={tool:'finish',target:'',value:'已打开蓝色课程，共有七节课。'}
+      }
+    }else if(input.本轮用户要求==='在当前网页浏览一条课程详情'){
+      assert.equal(imageIndex,-1)
+      assert.equal(input.截图链接编号,undefined)
+      result={tool:'ask',target:'',value:'请提供具体的课程名称。'}
+    }else{
+      assert.match(input.本轮用户要求,/在抖音搜教培/)
+      assert.doesNotMatch(prompt,/不要发给模型|HIDDEN_FORM|\/course\/[ab]|\/search\/|HIDDEN_TEXT/)
+      const page=input.当前网页
+      const click=label=>{
+        const target=page.split('\n').find(s=>s.startsWith('[')&&s.endsWith(label))?.match(/^\[(\d+)\]/)?.[1]
+        assert.ok(target,'当前名单里应有目标')
+        return {tool:'click',target,value:''}
+      }
+      if(page.startsWith('标题 教培首页'))result={tool:'search',target:'教培',value:''}
+      else if(page.startsWith('标题 教培结果'))result=click(prompt.includes('120 元')?'乙课程':'甲课程')
+      else if(page.startsWith('标题 甲课程'))result={tool:'back',target:'',value:''}
+      else{
+        assert.match(page,/95 元/)
+        assert.match(prompt,/120 元/)
+        result={tool:'finish',target:'',value:'甲课程 120 元，乙课程 95 元，相差 25 元。'}
+      }
     }
   }else if(schema.properties.ref){
     assert.match(prompt,/拼图挑战/)
@@ -64,9 +98,19 @@ if(process.argv[1].endsWith('fixture.cjs')){
   }
   chromium.launchPersistentContext=async(...args)=>{
     const context=await launch(...args)
-    let results=0,first=0
+    let results=0,first=0,variant=0
     await context.route('**/*',route=>{
       const url=new URL(route.request().url())
+      if(url.origin==='https://course.example.org'){
+        if(!route.request().isNavigationRequest())return route.abort()
+        const link=(n,x)=>'<a href="/variant/'+n+'" style="left:'+x+'px;background:'+(n===variant?'#1758eb':'#ed742a')+'">查看课程</a>'
+        if(url.pathname==='/')variant=1-variant
+        const body=url.pathname==='/'?'<title>课程目录</title><h1>测试课程</h1>'+link(0,110)+link(1,655)+
+          '<input value="INPUT_ONLY" style="position:absolute;left:150px;top:470px;background:black;height:80px;width:400px">':
+          '<title>课程介绍</title><h1>课程内容</h1><p>课程共有'+(url.pathname==='/variant/'+variant?'七':'三')+'节课。</p>'
+        return route.fulfill({contentType:'text/html;charset=utf-8',body:'<!doctype html><style>body{margin:100px;font:28px system-ui}h1{font-size:40px}'+
+          'a{position:absolute;top:245px;width:385px;height:184px;color:white;text-align:center;line-height:184px;font-size:36px}</style>'+body})
+      }
       if(url.origin==='https://www.douyin.com'){
         const courses=['<a href="/course/a">甲课程</a>','<a href="/course/b">乙课程</a>']
         const body=url.pathname==='/'?'<title>教培首页</title><h1>搜索课程</h1><input type=search placeholder="搜索" value="INPUT_ONLY">':

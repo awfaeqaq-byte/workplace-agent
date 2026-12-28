@@ -1,4 +1,5 @@
 import {existsSync} from 'node:fs'
+import {hash} from 'node:crypto'
 import {chmod,lstat,mkdir,readdir,writeFile} from 'node:fs/promises'
 import {once} from 'node:events'
 import {createConnection,createServer,type Socket} from 'node:net'
@@ -13,7 +14,8 @@ import {DesktopObserver,unseen,type Visit} from './observe.ts'
 import {controlFeed,feedSequence} from './feed.ts'
 import {visibleGate} from './handoff.ts'
 import {siteSearch} from './search.ts'
-import {locateLink} from './vision.ts'
+import {locateLink,type LinkBox} from './vision.ts'
+import type {DesktopVisualFrame} from './visual-frame.ts'
 import {BrowserDisplay,displaySize,type BrowserFrame} from './display.ts'
 
 const invalid='请使用公开网页地址，不能访问本机、私网或保留域名。'
@@ -193,7 +195,32 @@ function visibleText(labels?:Map<Element,string>){
   return {title:document.title.slice(0,200),text:text.slice(0,4000)}
 }
 
-async function inspect(page:Page,expression:string){
+// Observe only one unobstructed, visible player. Never send media URLs,
+// frame pixels or audio. A loaded element alone cannot prove playback.
+async function playerState(){
+  const current=()=>{
+    if(document.visibilityState!=='visible')return
+    const players=Array.from(document.querySelectorAll('video')).filter(video=>{
+      if(!video.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false
+      const box=video.getBoundingClientRect()
+      const left=Math.max(0,box.left),top=Math.max(0,box.top)
+      const width=Math.min(innerWidth,box.right)-left,height=Math.min(innerHeight,box.bottom)-top
+      return width>=240&&height>=135&&width*height>=box.width*box.height*.5&&
+        [.35,.65].every(x=>document.elementFromPoint(left+width*x,top+height*.45)===video)
+    })
+    if(players.length===1)return players[0]
+  }
+  const player=current()
+  if(!player)return
+  const src=player.currentSrc||player.srcObject
+  const start=player.currentTime
+  await new Promise(resolve=>setTimeout(resolve,300))
+  if(player!==current()||!src||src!==(player.currentSrc||player.srcObject))return
+  if(player.seeking||player.error||player.readyState<2||!player.videoWidth)return 'loading'
+  return player.paused||player.ended?'paused':player.currentTime>start?'playing':'loading'
+}
+
+async function inspect(page:Page,expression:string,awaitPromise=false){
   const session=await page.context().newCDPSession(page)
   try{
     // Playwright otherwise reports every background tab as focused.
@@ -201,7 +228,7 @@ async function inspect(page:Page,expression:string){
     const {frameTree:{frame}}=await session.send('Page.getFrameTree')
     const {executionContextId}=await session.send('Page.createIsolatedWorld',{frameId:frame.id})
     const {result,exceptionDetails}=await session.send('Runtime.evaluate',{
-      expression,contextId:executionContextId,returnByValue:true,timeout:1200
+      expression,contextId:executionContextId,returnByValue:true,timeout:1200,awaitPromise
     })
     if(exceptionDetails)throw Error(unreadable)
     return result.value
@@ -325,12 +352,13 @@ export class LocalDesktopBrowser{
   hasFrame(view:string){
     return !!this.display?.hasFrame(view)
   }
-  private async bound(view:string,signal:AbortSignal){
+  private async bound(view:string,signal:AbortSignal,retained=false){
     signal.throwIfAborted()
     const context=this.context
-    if(!context||!this.headless||!this.hasFrame(view))throw Error(unreadable)
+    const valid=()=>this.hasFrame(view)||retained&&this.display?.holds(view)
+    if(!context||!this.headless||!valid())throw Error(unreadable)
     const page=await this.visible(context)
-    if(!this.display?.matches(page)||!this.hasFrame(view))throw Error(unreadable)
+    if(!this.display?.matches(page)||!valid())throw Error(unreadable)
     return page
   }
   // Raw addresses remain internal to the operation. The model receives the
@@ -378,6 +406,37 @@ export class LocalDesktopBrowser{
   destinationFor(view:string,ref:string){
     return this.observer.destinationFor(view,ref)
   }
+  async visualFrame(view:string,refs:string[],signal:AbortSignal):Promise<DesktopVisualFrame|undefined>{
+    const requested=[...refs]
+    const changed='网页或可见链接已经变化，已停止使用之前的画面。'
+    const capture=async(active:AbortSignal)=>{
+      try{
+        const page=await this.bound(view,active,true)
+        const frame=await this.observer.visualCapture(page,view,requested,active)
+        if(page!==await this.bound(view,active,true))throw Error()
+        active.throwIfAborted()
+        return frame
+      }catch{active.throwIfAborted();throw Error(changed)}
+    }
+    const frame=await this.serialize(()=>capture(signal))
+    if(!frame)return
+    const signature=hash('sha256',frame.image),targets=JSON.stringify(frame.targets)
+    const checked=async(checkSignal:AbortSignal)=>{
+      const fresh=await capture(checkSignal)
+      if(!fresh||JSON.stringify(fresh.targets)!==targets||hash('sha256',fresh.image)!==signature)throw Error(changed)
+      return fresh.targets
+    }
+    return {...frame,
+      recheck:(active=signal)=>this.serialize(async()=>{await checked(active)}),
+      // Revalidate inside inspectScreen's lock. Never trust a mutable ref or
+      // rectangle returned to the planner, or a previous standalone recheck.
+      follow:(ref,active)=>this.inspectScreen(view,{ref},active,async()=>{
+        const target=(await checked(active)).find(box=>box.ref===ref)
+        if(!target)throw Error(changed)
+        return target
+      })
+    }
+  }
   async locate(view:string,goal:string,signal:AbortSignal,check:()=>Promise<void>){
     const current=async()=>{
       const page=await this.bound(view,signal)
@@ -402,7 +461,8 @@ export class LocalDesktopBrowser{
       return target.ref
     })
   }
-  private inspectScreen(view:string,request:{target?:string;ref?:string;visited?:Visit},signal?:AbortSignal){
+  private inspectScreen(view:string,request:{target?:string;ref?:string;visited?:Visit},signal?:AbortSignal,
+    visual?:()=>Promise<LinkBox>){
     return this.serialize(async()=>{
       const context=this.context
       if(!context||!this.headless||!view||signal?.aborted)return unseen('stale')
@@ -413,11 +473,19 @@ export class LocalDesktopBrowser{
           const frame=await this.frame()
           if(!signal?.aborted&&this.display?.matches(page))return frame?.view
         }
-        return await this.observer.run(page,liveView,view,request,signal)
+        return await this.observer.run(page,liveView,view,request,signal,await visual?.())
       }catch{return unseen('stale')}
     })
   }
-  async feed(action:'inspect'|'next'|'previous',signal?:AbortSignal,resume?:()=>Promise<string|undefined>):Promise<FeedResult>{
+  playback(view:string,signal:AbortSignal):Promise<FeedResult|undefined>{
+    return this.serialize(async()=>{
+      const page=await this.bound(view,signal)
+      const state=await inspect(page,'!('+visibleGate.toString()+')()&&('+playerState.toString()+')()',true)
+      if(page!==await this.bound(view,signal))throw Error(unreadable)
+      if(state==='playing'||state==='paused'||state==='loading')return {state,changed:false}
+    })
+  }
+  async feed(action:'inspect'|'next'|'previous',signal?:AbortSignal,resume?:()=>Promise<string|undefined>,view?:string):Promise<FeedResult>{
     let sequence:ReturnType<typeof feedSequence>|undefined,pinned:Page|undefined
     const advance=()=>this.serialize(async():Promise<FeedResult>=>{
       signal?.throwIfAborted()
@@ -425,6 +493,7 @@ export class LocalDesktopBrowser{
       if(!context||!this.connected)return {state:'wrongPage',changed:false}
       try{
         const page=await current(context)
+        if(view&&(!this.hasFrame(view)||!this.display?.matches(page)))return {state:'wrongPage',changed:false}
         if(!page.url().startsWith('https://www.douyin.com/'))return {state:'wrongPage',changed:false}
         if(pinned&&pinned!==page)return {state:'wrongPage',changed:false}
         let result:FeedResult

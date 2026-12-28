@@ -1,17 +1,20 @@
 import {setTimeout as wait} from 'node:timers/promises'
-import {desktopBrowseIntent} from '../../shared/desktop-view-intent.ts'
+import {allowsDesktopImage,desktopBrowseIntent} from '../../shared/desktop-view-intent.ts'
 import type {FeedResult} from '../../shared/desktop.ts'
 import type {Action,Tool} from '../../shared/workspace.ts'
 import {drive,type ScopedBrowserDesk} from '../agent/loop.ts'
 import {decide} from '../agent/planner.ts'
+import {codexGenerate} from '../chat/codex.ts'
 import {fail} from '../store.ts'
+import {visionConfig} from './vision.ts'
+import type {DesktopVisualFrame} from './visual-frame.ts'
 import {safe,snapshot} from './assist.ts'
 import type {LocalDesktopBrowser} from './browser.ts'
 import type {Progress} from './handoff.ts'
 import type {Access} from './turn.ts'
 
-export type BrowseIntent={op:'browse';view?:string;goal:string}
-type Browser=Pick<LocalDesktopBrowser,'open'|'frame'|'retainDocument'|'position'|'observe'|'destinationFor'|'follow'|'travel'|'input'|'locate'|'feed'|'checkpoint'>
+export type BrowseIntent={op:'browse';view?:string;goal:string;image?:true}
+type Browser=Pick<LocalDesktopBrowser,'open'|'frame'|'retainDocument'|'position'|'observe'|'destinationFor'|'follow'|'travel'|'input'|'locate'|'visualFrame'|'feed'|'checkpoint'>
 const changed='云电脑画面已变化，原操作已停止。请核对当前页面。'
 const normalize=(text:string)=>text.replace(/\s+/gu,' ').trim()
 const placeholder=/^(?:(?:正在)?(?:加载(?:中)?|跳转(?:中)?)|请稍(?:等|候)|loading|please wait)[…。. !！]*$/iu
@@ -43,15 +46,29 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
   const {goal}=data
   const scope=desktopBrowseIntent(goal)??fail(400,'请指定一个公开站点或当前页面，并说明要查阅的内容。')
   if(!!scope.url===!!data.view||!safe(goal))fail(400,'任务与网页范围不匹配，未开始浏览。')
+  if(scope.visualRead&&!data.image)fail(400,'按画面回答需要启用看图。')
+  if((data.image||scope.visual)&&!allowsDesktopImage(goal))fail(400,'该任务不能附带网页截图。')
+  if(data.image&&scope.visual&&visionConfig())fail(409,'视觉服务配置已变化，请重新核对发送方式。')
   if(scope.minPages>4)fail(400,'本轮最多核对四条详情，请缩小范围。')
   let view=data.view??'',origin=scope.url?new URL(scope.url).origin:'',url=''
   let release:(()=>void)|undefined,loading=false,searched=false,attemptedSearch=false
   let followTo='',returnTo='',searchFrom='',prior='',scrolls=0
   let beforeScroll:string|undefined,readMore=false
+  // A decision may outlive the inference signal. Bind it to this view until
+  // dispatch and discard it on takeover, including during the click delay.
+  let decisionFrame:DesktopVisualFrame|undefined
+  let textOnlySteps=0
+  async function verifyImage(active:AbortSignal){
+    active.throwIfAborted()
+    if(!decisionFrame)return
+    try{await decisionFrame.recheck(active)}catch{active.throwIfAborted();fail(409,changed)}
+    await verify()
+    active.throwIfAborted()
+  }
   let playback:FeedResult|undefined
   let links=new Map<string,string>(),lastText=''
   const stack:string[]=[],notes=new Map<string,string>()
-  const ready=()=>!!lastText&&(!scope.search||searched)&&notes.size>=scope.minPages&&
+  const ready=()=>scope.visualRead?!!lastText||links.size>0:!!lastText&&(!scope.search||searched)&&notes.size>=scope.minPages&&
     (!scope.url||searched||notes.size>0||readMore)
   const seen=async()=>{
     const frame=await browser.frame()
@@ -148,8 +165,12 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
     browserTools(_history,remaining){
       const tools:Tool[]=['ask']
       if(ready())tools.push('finish')
-      if(!remaining||loading)return tools
+      if(!remaining||loading||scope.visualRead)return tools
       tools.push('read')
+      if(scope.visual){
+        if(!notes.size&&links.size)tools.push('click')
+        return tools
+      }
       if(scope.videos){
         if(notes.size<scope.minPages)tools.push('scroll')
         return tools
@@ -168,6 +189,7 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
       // A modal can also mount in the gap between planning and dispatch.
       const handed=await access(view)
       if(handed){
+        decisionFrame=undefined
         release?.();release=undefined
         view=handed
         if(await browser.position(view,signal)!==url)fail(409,changed)
@@ -189,6 +211,7 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
           return '已核实播放器切换，接下来读取新文案。'
         }
         await progress('scrolling')
+        await verifyImage(signal)
         scrolls++
         await browser.input(view,{kind:'wheel',x:.52,y:.58,deltaX:0,deltaY:target==='up'?-520:520},signal)
         beforeScroll=lastText
@@ -197,6 +220,7 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
       if(tool==='search'){
         if(attemptedSearch||!goal.includes(target)||target.length>80||!/^[\p{L}\p{N} ·_-]+$/u.test(target))fail(409,'搜索词须来自这条消息。')
         await progress('searching')
+        await verifyImage(signal)
         attemptedSearch=true
         await browser.travel(view,url,{search:target},signal)
         searchFrom=url
@@ -207,6 +231,7 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
         const back=stack.at(-1)
         if(!back)fail(409,changed)
         await progress('returning')
+        await verifyImage(signal)
         await browser.travel(view,url,{back},signal)
         returnTo=back;stack.pop()
         reset()
@@ -216,7 +241,11 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
       const destination=ref&&browser.destinationFor(view,ref)
       if(tool!=='click'||!ref||!destination)fail(409,changed)
       await progress('opening')
-      const result=await browser.follow(view,ref,signal)
+      await check()
+      signal.throwIfAborted()
+      // The image-bound version rechecks pixels and the link in the
+      // browser's input queue, including for same-name targets.
+      const result=decisionFrame?await decisionFrame.follow(ref,signal):await browser.follow(view,ref,signal)
       if(result.state!=='opened'&&result.state!=='blocked')fail(409,changed)
       stack.push(url);followTo=destination
       reset()
@@ -231,18 +260,43 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
       await wait(240,undefined,{signal})
     }
     const result=await drive(desk,goal,[],signal,verify,async(input,step)=>{
+      decisionFrame=undefined
       await progress(scope.visual?'locating':'thinking')
       await verify()
       const next=await guardedDecision(browser,view,step,async active=>{
-        if(!scope.visual)return planner({...input,siteNotes:[...notes.values()],videoCount:scope.videos?scope.minPages:undefined},active)
-        if(notes.size)return {tool:'finish',target:'',value:[...notes.values()].join(' ')}
-        const ref=await browser.locate(view,goal,active,verify)
-        return {tool:'click',target:ref.slice(2),value:''}
+        if(scope.visual&&!data.image){
+          if(notes.size)return {tool:'finish',target:'',value:[...notes.values()].join(' ')}
+          const ref=await browser.locate(view,goal,active,verify)
+          return {tool:'click',target:ref.slice(2),value:''}
+        }
+        const request={...input,siteNotes:[...notes.values()],videoCount:scope.videos?scope.minPages:undefined}
+        if(!data.image)return planner(request,active)
+        const frame=await browser.visualFrame(view,[...links.values()],active)
+        active.throwIfAborted()
+        if(scope.visual&&!notes.size&&!frame?.targets.length)
+          return {tool:'ask',target:'',value:'当前画面没有可安全识别的链接，请将目标滚动到可见位置。'}
+        if(!frame&&scope.visualRead)
+          return {tool:'ask',target:'',value:'当前页面没有可安全分析的画面，请核对网页后重试。'}
+        if(!frame||!frame.targets.length&&input.allowed.includes('click')){
+          textOnlySteps++
+          return planner({...request,visualIds:null},active)
+        }
+        decisionFrame=frame
+        const ids=frame.targets.map(t=>t.ref.slice(2)).filter(id=>links.get(id)==='@e'+id)
+        // Pixel data stays in this call, never in PlanInput, a tool result,
+        // the task journal, or a subsequent model turn.
+        const proposal=await planner({...request,visualIds:ids},active,async(messages,opts)=>{
+          await verifyImage(active)
+          return codexGenerate(messages,{...opts,image:frame.image})
+        })
+        if(proposal.tool==='click'&&!ids.includes(proposal.target))fail(409,changed)
+        return proposal
       })
       await verify()
       step.throwIfAborted()
       const handed=await access(view)
       if(handed||!next){
+        decisionFrame=undefined
         // Discard a decision made before the user interacted with a challenge.
         release?.();release=undefined
         view=handed??view
@@ -250,12 +304,14 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
         return {tool:'read',target:'',value:''}
       }
       if(await seen()!==view||await browser.position(view,signal)!==url)fail(409,changed)
+      if(next.tool==='finish'||next.tool==='ask')await verifyImage(step)
       return next
     })
     const valid=!!result.text.trim()&&safe(result.text)&&result.text.length<=2400&&!/@e\d+/.test(result.text)
     const complete=valid&&ready()&&!result.question&&!result.text.includes('尚不能确认')
     const receipt=notes.size?'已核对 '+notes.size+(scope.videos?' 条视频的可见文案。':' 条详情。'):''
+    const reply=complete?receipt+result.text:'未核实全部内容。'+(valid&&result.question?result.text:'请核对云电脑画面后再试。')
     return {complete,feed:complete?playback:undefined,
-      reply:complete?receipt+result.text:'未核实全部内容。'+(valid&&result.question?result.text:'请核对云电脑画面后再试。')}
+      reply:textOnlySteps?reply+'（有 '+textOnlySteps+' 步仅核对了网页文字。）':reply}
   }finally{release?.()}
 }
