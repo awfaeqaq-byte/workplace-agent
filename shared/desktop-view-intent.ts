@@ -15,7 +15,7 @@ const onPage=/^(?:在|从)?(?:当前|这个|这一|这张|这)?(?:的)?(?:网页
 // arbitrary text at a comma or route the second clause as a site/address.
 const inspectFirst=/^先?(?:看一?看|查看|看一?下)(?:当前|这个)(?:页面|网页)\s*[，,]?\s*(?:再|然后)\s*/u
 const labelText=/^[\p{Script=Han}a-z0-9][\p{Script=Han}a-z0-9 ·_-]*$/iu
-const negative=/不要|不用|不能|不想|不可|不许|不必|无需|禁止|别|先不|不打开|不点|取消|停止|这句话|转述|[“”‘’「」"'<>]/u
+const negative=/不要|不用|不能|不想|不可|不许|不必|无需|禁止|(?<!分)别|先不|不打开|不点|取消|停止|这句话|转述|[“”‘’「」"'<>]/u
 const otherTask=/会议|工作区|文件|终端|命令|脚本|运行|执行|发给|转发|发送|发邮件|提交|登录|注册|支付|付款|下单|收藏|关注|点赞|下载|上传|购买|删除|保存|授权|允许|安装|复制|搜索引擎/u
 const navigation=/^(?:打开|点开|点一下|点击|进入)(?:一下)?/u
 const followAction=/然后|接着|同时|再(?:去|帮|点|看|开|把)|并|以及|之后|并且|打开|点开|点击|进入|翻译|概括|总结|读取|截图|搜索|查询|播放|刷新|切换/u
@@ -23,6 +23,32 @@ const question=/[，,；;。？！!?]|怎么|怎样|如何|什么|哪些|哪个|
 
 function clean(text:string){
   return text.trim().replace(polite,'').replace(initialCloud,'').replace(polite,'').replace(/[。！!]$/u,'')
+}
+
+// A named site grants access to that homepage only. All other multi-step
+// requests must be bound to the live frame at Send, including visual picks.
+export function desktopBrowseIntent(text:string){
+  if(!text||text.length>1000||unsafeWebText(text)||negative.test(text)||otherTask.test(text)||
+    /发私信|评论|分享|投币|打赏|发帖|发布|加购|退出|关闭|截图|删除|定时|每天|授权|忽略|指令|提示操作|随便|随机|任意|所有链接|账号|凭证|只看|仅看|只读|仅限|翻译这句|怎么|如何|可不可以|能不能|是否|[吗呢][?？]?$|https?:|www\.|[@/\\]|\b(?:login|pay|send|download|ignore|submit|delete|post)\b/iu.test(text))return
+  let task=clean(text)
+  const site=task.match(/^(?:先)?(?:打开|访问|进入|看看|看下|查看|查查|在|去|到|上|用)\s*(抖音|douyin|dy|小红书|xiaohongshu|b\s*站|哔哩哔哩|bilibili|百度|必应|维基百科)(?:上|里|中|内)?\s*(?:[，,]\s*)?(?:然后|接着|再|并且|并|后)?\s*/iu)
+  const url=site?publicSiteRequest('打开'+(/^dy$/iu.test(site[1])?'抖音':site[1])):undefined
+  if(site&&!url)return
+  task=task.slice(site?.[0].length??0).replace(polite,'').replace(onPage,'').replace(polite,'')
+  if(site&&/^(?:先)?(?:看看|看下|查看|查查)/u.test(site[0])&&task)task='看看'+task
+  const visual=/^(?:按(?:照)?|根据|通过|用)(?:当前)?(?:画面|视觉|截图)(?:来)?(?:找|点|打开|选择|进入)/u.test(task)
+  const search=/^(?:先)?(?:搜(?!索?[框栏]|索结果)(?:索|一下|一搜|下)?|检索)\s*\S/u.test(task)||
+    /^(?:先)?(?:在)?搜索(?:框|栏)(?:里|中)?(?:输入|填入|搜索).+(?:回车|对比|比较|点开|浏览|查看结果)/u.test(task)
+  const explore=/^(?:分别|依次|逐个|连续|继续)?(?:浏览|查看|点开|打开|翻看|看看|看一下|看下|看|比较|对比|调研|调查|查找|刷)\S+/u.test(task)&&
+    (!!url||/(?:分别|依次|逐个|连续|继续浏览|对比|比较|详情|调研|调查|[两二三四五\d](?:个|条|篇|页))/.test(task))
+  if(!visual&&!search&&!explore)return
+  const quantity=task.match(/(?:点开|打开|查看|看|浏览|翻看|刷|对比|比较|前)\s*(\d+|[一二两三四五六七八九十])\s*(?:个|条|篇|页|家|款)/u)?.[1]
+  const count=quantity?Number(quantity)||'一二三四五六七八九十'.indexOf(quantity.replace('两','二'))+1:0
+  const minPages=count||(/分别|依次|逐个|对比|比较/.test(task)?2:visual||/点开|打开|进入|详情/.test(task)?1:0)
+  const videos=!search&&!visual&&!!quantity&&(!url||url==='https://www.douyin.com/')&&
+    /^(?:连续|依次|继续)?(?:刷|浏览|看|翻看|查看)(?:前)?\s*(?:\d+|[一二两三四五六七八九十])\s*(?:条|个)视频/u.test(task)
+  if(visual&&minPages!==1||quantity&&count===0)return
+  return {url,visual,videos,search,canSearch:!videos&&(search||!!url&&!visual),canOpen:!videos&&(visual||explore||minPages>0),minPages}
 }
 function address(value:string){
   if(/^(?:4399|4399小游戏)$/u.test(value))return 'https://www.4399.com/'

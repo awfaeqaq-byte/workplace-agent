@@ -689,7 +689,8 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
       normal={()=>{showPeer(false);setSource('general');focus()}}
       sent={to=>{window.dispatchEvent(new Event('nexus-peers-changed'));showPeer(false);setText('');setReceipt({to,scope});setNotice(undefined);focus()}}/>}
     {inspectDesktop?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">{gesture&&'view' in gesture&&!gesture.view?
-      '当前没有实时画面。不会读取其他网页或把消息交给模型。':gesture?.op==='assist'?
+      '当前没有实时画面。不会读取其他网页或把消息交给模型。':gesture?.op==='browse'?
+      '仅在本站浏览。文字分析按步骤使用 Codex 额度，视觉选链仅调用本机视觉服务。登录和验证由你完成。':gesture?.op==='assist'?
       '发送后将问题和已过滤的当前网页信息交给 Codex，使用账户额度。请勿提交敏感信息。':gesture?.op==='observe'?
       (gesture.target?'只在当前页查找匹配链接。打开后网站会收到访问请求。':'只读取当前页的文字和链接，不会发送给模型。'):gesture?
       '使用管家的专属浏览器，网站可能使用已有登录状态。不会发送聊天内容。':inspectDesktop==='plan'?

@@ -44,6 +44,9 @@ export class BrowserDisplay{
   hasFrame(view:string){
     return this.matches(this.page)&&this.latest?.view===view
   }
+  holds(view:string){
+    return this.retained&&this.view===view&&this.matches(this.page)
+  }
   // An accepted link choice can outlive the viewing tab. Keep the document
   // listeners, never the pixels. Navigation, crash and close still invalidate it.
   retain(view:string){
@@ -137,6 +140,22 @@ export class BrowserDisplay{
     const valid=()=>!signal?.aborted&&this.matches(page)&&this.latest?.view===view
     if(!valid())throw Error()
     switch(input.kind){
+      case 'drag':{
+        // Relay only the pointer path the human actually drew. Neither
+        // planner has a drag action or access to this manual trajectory.
+        if(input.points.length<2||input.points.length>128)throw Error()
+        const [from,...path]=input.points.map(({x,y})=>({x:coordinate(x,displaySize.width),y:coordinate(y,displaySize.height)}))
+        await page.mouse.move(from.x,from.y)
+        if(!valid())throw Error()
+        await page.mouse.down()
+        try{
+          for(const p of path){
+            if(!valid())throw Error()
+            await page.mouse.move(p.x,p.y)
+          }
+        }finally{await page.mouse.up().catch(()=>{})}
+        return
+      }
       case 'move':case 'click':case 'wheel':{
         const x=coordinate(input.x,displaySize.width),y=coordinate(input.y,displaySize.height)
         if(input.kind==='click')return page.mouse.click(x,y)

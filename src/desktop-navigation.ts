@@ -1,9 +1,9 @@
 import {desktopAddress,type DesktopObservation,type FeedAction,type FeedResult} from '../shared/desktop.ts'
-import {allowsPageNavigation,desktopViewIntent,type DesktopViewIntent} from '../shared/desktop-view-intent.ts'
+import {allowsPageNavigation,desktopBrowseIntent,desktopViewIntent,type DesktopViewIntent} from '../shared/desktop-view-intent.ts'
 import {isKnownHomepage,publicSiteRequest} from '../shared/web-intent.ts'
 
 type ViewGesture=Exclude<DesktopViewIntent,{op:'open'}>&{view:string}
-export type BrowserGesture={op:'site';url:string}|{op:'feed';action:FeedAction}|{op:'open';url:string}|ViewGesture
+export type BrowserGesture={op:'site';url:string}|{op:'feed';action:FeedAction}|{op:'open';url:string}|ViewGesture|{op:'browse';goal:string;view?:string}
 const douyin='https://www.douyin.com/'
 
 // Accept a literal home address only where the named site would be allowed.
@@ -20,7 +20,7 @@ function namedAddress(text:string){
 // A full message with a known destination can open a site. A relative
 // instruction only applies to the active feed in this conversation.
 export function browserGesture(text:string,shown:boolean,active:boolean):BrowserGesture|undefined{
-  const url=publicSiteRequest(text)??namedAddress(text)
+  const url=publicSiteRequest(text)??namedAddress(text)??(/^(?:请|帮我)?打开\s*dy[。！!]?$/iu.test(text.trim())?douyin:undefined)
   if(url&&(shown||url===douyin||/云电脑|专属浏览器/.test(text)))return {op:'site',url}
   if(!active||!shown||text.length>80)return
   const q=text.trim().replace(/^(?:请你?|帮我|麻烦你|再)\s*/u,'').replace(/[。？?!！]$/u,'')
@@ -37,6 +37,11 @@ export function desktopGesture(text:string,shown:boolean,feed:boolean,view:strin
   const fixed=browserGesture(text,shown,feed)
   if(fixed)return fixed
   const asksAboutPage=previous&&/网页|页面|这(?:一)?页|链接|看得?[到见]什么|当前画面/u.test(text)
+  const browse=desktopBrowseIntent(text)
+  if(browse&&(shown||asksAboutPage||browse.url===douyin||/云电脑|专属浏览器/u.test(text))){
+    const goal=text.trim()
+    return browse.url?{op:'browse',goal}:{op:'browse',goal,view:shown?view:''}
+  }
   const intent=desktopViewIntent(text,shown||asksAboutPage)
   if(!intent)return
   if(intent.op==='open')return shown||/云电脑|专属浏览器/u.test(text)?intent:undefined
@@ -46,6 +51,13 @@ export function desktopGesture(text:string,shown:boolean,feed:boolean,view:strin
 export const resumeDesktop='请先打开云电脑浏览器并恢复实时画面，再发送这条消息。'
 export function gesturePreview(gesture:BrowserGesture){
   if('view' in gesture&&!gesture.view)return resumeDesktop
+  if(gesture.op==='browse'){
+    const intent=desktopBrowseIntent(gesture.goal)
+    if(intent?.videos)return '核对 '+intent.minPages+' 条抖音视频的播放状态和可见文案，仅向 Codex 提供过滤后的文字'
+    if(intent?.visual)return '把可访问的链接区域交给本机视觉模型定位，核对后打开一个链接'
+    const scope=intent?.url?new URL(intent.url).hostname:'当前网站'
+    return '在'+scope+'内浏览'+(intent?.canSearch?'，可向本站提交搜索词':'')+'，将过滤后的文字交给 Codex 分析'
+  }
   if(gesture.op==='site'||gesture.op==='open')return '发送后用云电脑浏览器打开 '+new URL(gesture.url).hostname
   if(gesture.op==='observe')return gesture.target?'在云电脑当前网页查找并打开「'+gesture.target+'」':'读取云电脑当前网页'
   if(gesture.op==='assist')return '将问题和已过滤的当前网页信息交给 Codex'+(allowsPageNavigation(gesture.goal)?'，可打开一个站内链接':'')
@@ -54,6 +66,7 @@ export function gesturePreview(gesture:BrowserGesture){
 
 export function gestureProgress(gesture:BrowserGesture){
   if('view' in gesture&&!gesture.view)return resumeDesktop
+  if(gesture.op==='browse')return '正在云电脑中逐页核对，你可以随时接管。'
   if(gesture.op==='observe')return gesture.target?'正在当前网页查找「'+gesture.target+'」…':'正在查看云电脑当前网页…'
   if(gesture.op==='assist')return '正在结合当前网页分析，你可以随时接管浏览器。'
   if(gesture.op==='feed')return '正在核对播放器…'
@@ -84,7 +97,7 @@ function observedPage(page?:DesktopObservation,target?:string){
 
 export function browserReceipt(gesture:BrowserGesture,feed?:FeedResult,observation?:DesktopObservation,reply?:string){
   if(gesture.op==='observe')return observedPage(observation,gesture.target)
-  if(gesture.op==='assist')return reply?.trim()||'暂时没有拿到分析结果，请核对当前网页。'
+  if(gesture.op==='assist'||gesture.op==='browse')return reply?.trim()||'暂时没有拿到分析结果，请核对当前网页。'
   if(gesture.op==='open')return '已在云电脑浏览器中打开 '+new URL(gesture.url).hostname+'。'
   const site=gesture.op==='site'
   if(site&&gesture.url!==douyin)return '已在云电脑浏览器中打开 '+new URL(gesture.url).hostname+'。'

@@ -77,6 +77,15 @@ function observer(){
 const result=(state:FeedResult['state'],changed=false):FeedResult=>({state,changed})
 
 export async function controlFeed(page:Page,action:'inspect'|'next'|'previous',signal?:AbortSignal):Promise<FeedResult>{
+  const feed=feedSequence(page,action,signal)
+  try{return (await feed.next()).value}
+  finally{await feed.return(result('unavailable'))}
+}
+
+// Only yield after a wheel event. Keeping the isolated observer alive lets us
+// compare media identities after a manual verification without sending a
+// second wheel event or exposing a media URL to the planner.
+export async function* feedSequence(page:Page,action:'inspect'|'next'|'previous',signal?:AbortSignal):AsyncGenerator<FeedResult,FeedResult>{
   signal?.throwIfAborted()
   if(!['inspect','next','previous'].includes(action))return result('unavailable')
   const session=await page.context().newCDPSession(page)
@@ -113,12 +122,20 @@ export async function controlFeed(page:Page,action:'inspect'|'next'|'previous',s
       signal?.throwIfAborted()
       await session.send('Input.dispatchMouseEvent',{type:'mouseWheel',x:target.x,y:target.y,deltaX:0,deltaY:action==='next'?120:-120})
     }
-    const deadline=Date.now()+(moving?3000:1100)
+    let deadline=Date.now()+(moving?3000:1100),handed=false
     let last:Observation=first
     do{
       await wait(160,undefined,{signal})
       const current=await sample()
       if(current.state!=='video'){
+        if(moving&&!handed&&(current.state==='verification'||current.state==='login')){
+          yield result(current.state)
+          signal?.throwIfAborted()
+          handed=true
+          deadline=Date.now()+3000
+          last=first
+          continue
+        }
         if(current.state!=='loading')return result(current.state)
       }else if(last.state==='video'&&last.id===current.id&&last.ready&&current.ready&&(!moving||current.id!==first.id)){
         if(last.paused&&current.paused)return result('paused',moving)

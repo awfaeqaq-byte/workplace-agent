@@ -10,11 +10,29 @@ if(process.argv[1].endsWith('fixture.cjs')){
   const prompt=readFileSync(0,'utf8')
   assert.doesNotMatch(prompt,/INPUT_ONLY|HIDDEN_TEXT|data:image|fixture-private-query/)
   const index=process.argv.indexOf('--output-schema')
-  assert.ok(index>0)
-  const schema=JSON.parse(readFileSync(process.argv[index+1],'utf8'))
+  const schema=index>0?JSON.parse(readFileSync(process.argv[index+1],'utf8')):undefined
   let result
   if(prompt.includes('模拟故障'))process.exit(1)
-  if(schema.properties.ref){
+  if(!schema){
+    const messages=JSON.parse(prompt.split('\n').at(-1))
+    const input=JSON.parse(messages.at(-1).content)
+    assert.match(input.本轮用户要求,/在抖音搜教培/)
+    assert.doesNotMatch(prompt,/不要发给模型|HIDDEN_FORM|\/course\/[ab]|\/search\/|HIDDEN_TEXT/)
+    const page=input.当前网页
+    const click=label=>{
+      const target=page.split('\n').find(s=>s.startsWith('[')&&s.endsWith(label))?.match(/^\[(\d+)\]/)?.[1]
+      assert.ok(target,'当前名单里应有目标')
+      return {tool:'click',target,value:''}
+    }
+    if(page.startsWith('标题 教培首页'))result={tool:'search',target:'教培',value:''}
+    else if(page.startsWith('标题 教培结果'))result=click(prompt.includes('120 元')?'乙课程':'甲课程')
+    else if(page.startsWith('标题 甲课程'))result={tool:'back',target:'',value:''}
+    else{
+      assert.match(page,/95 元/)
+      assert.match(prompt,/120 元/)
+      result={tool:'finish',target:'',value:'甲课程 120 元，乙课程 95 元，相差 25 元。'}
+    }
+  }else if(schema.properties.ref){
     assert.match(prompt,/拼图挑战/)
     if(prompt.includes('益智类'))await wait(3500)
     const refs=[...new Set(prompt.match(/@e\d+/g))]
@@ -46,8 +64,25 @@ if(process.argv[1].endsWith('fixture.cjs')){
   }
   chromium.launchPersistentContext=async(...args)=>{
     const context=await launch(...args)
+    let results=0,first=0
     await context.route('**/*',route=>{
       const url=new URL(route.request().url())
+      if(url.origin==='https://www.douyin.com'){
+        const courses=['<a href="/course/a">甲课程</a>','<a href="/course/b">乙课程</a>']
+        const body=url.pathname==='/'?'<title>教培首页</title><h1>搜索课程</h1><input type=search placeholder="搜索" value="INPUT_ONLY">':
+          decodeURIComponent(url.pathname)==='/search/教培'?'<title>教培结果</title><h1>教培课程</h1>'+
+            (results++?courses.reverse():courses).join('<br>'):
+          url.pathname==='/course/a'&&!first++?
+            '<title>甲课程</title><body onclick="document.body.innerHTML=\'<h1>甲课程</h1>价格 120 元\'"><div role="dialog"><small>离线测试页 · 人工接管</small><h1>请完成安全验证</h1><p>点击页面模拟本人完成验证</p><span hidden>不要发给模型</span></div>':
+          url.pathname==='/course/b'&&results===2?'<title>乙课程</title><h1>乙课程</h1>价格 95 元':''
+        if(!body)return route.abort()
+        return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><style>'+
+          'body{margin:0;min-height:100vh;background:#f0f5f8;display:grid;place-content:center;text-align:center;color:#15364b;font:36px/1.5 system-ui}'+
+          'div{padding:56px 90px;background:white;border:1px solid #dbe4eb;border-radius:24px}'+
+          'h1{font-size:52px;margin:14px 0}small{color:#126951;font-size:26px;font-weight:600}p{font-size:30px;margin:4px;color:#506074}'+
+          'body:after{content:"课程目录  /  演示数据";font:24px system-ui;color:#657888;position:fixed;bottom:42px;left:0;right:0}'+
+          '</style>'+body+'<span hidden>HIDDEN_TEXT</span>'})
+      }
       if(url.origin==='https://quotes.example.org'&&Object.hasOwn(quotes,url.pathname)){
         return route.fulfill({contentType:'text/html;charset=utf-8',body:`<!doctype html><style>
           body{margin:0;background:#f3f6f6;color:#183c48;font:26px/1.6 system-ui}

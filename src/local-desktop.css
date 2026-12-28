@@ -57,7 +57,18 @@
 .ld-task time{font-size:12px;font-variant-numeric:tabular-nums}
 .ld-root .ld-task button{min-height:30px;padding:4px 7px;gap:5px}
 .ld-task.live button{background:white;border:1px solid #b7ded1}
-@container desktop (max-width:510px){.ld-task b{display:none}.ld-task{gap:6px;font-size:12px}}
+.ld-task.live.waiting{flex-wrap:wrap;background:#fff3dd;color:#794618}
+.ld-task.waiting>span{flex:1 1 138px}
+.ld-root .ld-task button.ld-resume{background:#06684f;color:#fff;border-color:#06684f;font-weight:600}
+.ld-root .ld-task button.ld-resume:hover{background:#05543f}
+@container desktop (max-width:510px){
+  .ld-task b{display:none}
+  .ld-task{gap:6px;font-size:12px}
+  .ld-task.live.waiting{display:grid;grid-template-columns:16px minmax(0,1fr) auto;padding:8px 10px}
+  .ld-task.waiting time{text-align:right}
+  .ld-task.waiting button.ld-resume{grid-column:1/3}
+  .ld-root .ld-task.waiting button{justify-content:center;min-height:36px}
+}
 .ld-identity{margin:0 auto 0 4px;gap:10px}
 .ld-identity strong{font-size:15px}
 .ld-identity span{font-size:12px;color:#526965}

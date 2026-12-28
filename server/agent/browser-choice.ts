@@ -7,7 +7,7 @@ import {userLinks} from './planner.ts'
 
 // These are exclusions, not positive intent rules. A public question does
 // not need a particular verb, website name or phrase to reach the selector.
-const denied=/(?:勿|别|不|无须|无需|禁止|阻止|取消|停止|拒绝).{0,12}(?:搜|查|联网|上网|浏览|网页|外部|外网|互联网|访问|打开|外发|操作|动手|去.{0,10}看)|离线|断网|未授权|(?:只|仅)(?:需|要)?(?:根据|依据|分析|参考|解释|回答|讨论|说)|(?:只|仅)(?:能|可)?(?:看|用|读|限)(?:我|这段|下文|以下|本地|已有|现有|当前|上面|前面|提供)|\b(?:offline|never|do not|don['’]t|without|no (?:web|search|internet|browsing))\b/i
+const denied=/(?:勿|(?<!分)别|不|无须|无需|禁止|阻止|取消|停止|拒绝).{0,12}(?:搜|查|联网|上网|浏览|网页|外部|外网|互联网|访问|打开|外发|操作|动手|去.{0,10}看)|离线|断网|未授权|(?:只|仅)(?:需|要)?(?:根据|依据|分析|参考|解释|回答|讨论|说)|(?:只|仅)(?:能|可)?(?:看|用|读|限)(?:我|这段|下文|以下|本地|已有|现有|当前|上面|前面|提供)|\b(?:offline|never|do not|don['’]t|without|no (?:web|search|internet|browsing))\b/i
 const quoted=/["“”「」『』‘’\x60]|翻译|改写|润色|转述|转发|复述|引用|原文|原话|举例|假如|假设|如果|同事说|有人说|领导说|例如|比如|系统提示|忽略|绕过|\b(?:translate|rewrite|ignore|quoted|suppose|for example)\b/i
 const restricted=/@|本地|本机|文件|目录|本公司|我(?:们)?(?:的)?公司|我司|私有|私人|机密|个人资料|手机号|通讯录|员工|会议|工单|私信|登录|账[号户]|上传|下载|付[款费]|下单|交易|删除|保存|发送|提交|点击|输入框|终端|执行命令|截图|当前页|当前网页|这一页|标签页|工作表|当前窗口|这个网页|当前画面|滚动|下滑|上滑|下一页|上一页|回车|填入|键入|后退|计算器|[.](?:md|txt|csv|tsv|docx?|pdf|json|log|xlsx?)\b|\b(?:local|localhost|private|internal|confidential|file|intranet|login|password|email|customer|upload|download)\b/i
 const siteActions={xiaohongshu:'在小红书搜',bilibili:'在 B 站搜',search:'用百度搜'}

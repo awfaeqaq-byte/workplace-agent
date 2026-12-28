@@ -25,13 +25,13 @@ const unavailable={
 
 // Whitelist the observation fields independently of the browser adapter.
 // Never serialize the view handle, destination URL, form data or frame.
-function safe(text:string){
+export function safe(text:string){
   return text.isWellFormed()&&!sensitive(text)&&
     !/\p{Cf}|:\/\/|www\.|[\w.+-]{1,80}@[\w.-]+\.\w+|\d{11,}/iu.test(text)&&
     !/\bbearer\s+\S|(?:authorization|cookie|session(?:id)?|secret|otp|验证码|动态码)\s*[:：=]\s*\S/iu.test(text)
 }
 const bounded=(limit:number)=>z.string().refine(text=>text.length<=limit&&safe(text))
-const snapshot=z.object({
+export const snapshot=z.object({
   state:z.enum(['seen','opened']),host:z.string().regex(/^[a-z0-9.-]{1,253}$/i),
   title:bounded(200),text:bounded(2000),target:bounded(120).optional(),
   links:z.array(z.object({ref:z.string().regex(/^@e\d{1,16}$/),label:bounded(120)})).max(80)

@@ -14,10 +14,13 @@ export type PlanInput={
   files:FileInfo[]
   allowed:Tool[]
   remaining:number
+  siteOnly?:boolean
+  siteNotes?:string[]
+  videoCount?:number
 }
 
 const commands='ls cat pwd wc head tail grep sort uniq date echo du sha256sum cut calc'
-const negative=/(?:请勿|切勿|别|勿|不(?:要|许|用|必|准|可|能|需|再|得|执行|运行|读|看|打开|访问|写)|禁止|无需|拒绝|never\b|don['’]t\b|do not\b)/i
+const negative=/(?:请勿|切勿|(?<!分)别|勿|不(?:要|许|用|必|准|可|能|需|再|得|执行|运行|读|看|打开|访问|写)|禁止|无需|拒绝|never\b|don['’]t\b|do not\b)/i
 export const positiveClauses=(goal:string)=>goal.split(/[，。；;！？\n,]|但是|但请/)
   .flatMap(s=>s.split(negative,1)[0].split(/同时|然后|接着|再执行|再运行|以及|\band then\b/)).map(s=>s.trim()).filter(Boolean)
 // Literal commands in a request form a menu, not a script. The model chooses
@@ -103,6 +106,7 @@ function observation(input:PlanInput){
     })),
     当前文件:excerpt(files.map(f=>f.name+' ('+f.size+' B)').join('\n'),320),
     剩余步数:remaining,
+    ...(input.siteNotes?.length?{本轮已核对详情:input.siteNotes.slice(-4).map(value=>excerpt(value,300))}:{}),
   }
   // Reserve space for the complete current request and the response in the
   // local 8K context. Keep recent action/result pairs together when trimming.
@@ -176,7 +180,7 @@ function validate(action:Action,input:PlanInput,allowed:Tool[],visible:string){
     action.target=id
   }
   if(tool==='search'||tool==='fill'){
-    if(tool==='search'&&/抖音|\bdouyin\b/i.test(input.goal)&&webIntent(input.goal)?.kind!=='search')
+    if(tool==='search'&&!input.siteOnly&&/抖音|\bdouyin\b/i.test(input.goal)&&webIntent(input.goal)?.kind!=='search')
       return '未获准向其他站点发送抖音请求，请按要求访问首页或向用户确认'
     const outbound=tool==='search'?target:value
     if(outbound.length>(tool==='search'?300:4000)||!quotedFromGoal(outbound,input.goal))return '搜索词或输入内容必须直接摘自本轮用户要求'
@@ -231,7 +235,7 @@ export async function decide(input:PlanInput,signal:AbortSignal,infer:typeof gen
     type:'object',properties:{
       tool:{const:tool},
       target:['read','list','back','ask','finish'].includes(tool)?empty:
-        tool==='scroll'?{enum:['up','down']}:tool==='press'?{enum:keys.split(' ')}:
+        tool==='scroll'?{enum:input.videoCount?['down']:['up','down']}:tool==='press'?{enum:keys.split(' ')}:
         tool==='click'?{enum:clickable}:tool==='fill'?{enum:fields}:
         tool==='open'&&links.length?{enum:links}:
         tool==='read_file'&&readable.length?{enum:readable}:
@@ -242,6 +246,8 @@ export async function decide(input:PlanInput,signal:AbortSignal,infer:typeof gen
     additionalProperties:false,required:['tool','target','value'],
   }))}
   const system=instructions(allowed)+(allowed.includes('terminal')&&pending.length?'\n终端只能选择用户指定且未尝试的命令。':'')+
+    (input.videoCount?'\n目标是依次核对 '+input.videoCount+' 条视频的可见文案。当前视频计入总数。数量未达到时选择 scroll down，达到后结合已核对详情总结。只看到了文字，不能声称听到了音频或看到了视频内容。':'')+
+    (input.siteOnly?'\n当前是云电脑。search 仅在当前站内搜索一次，原样摘录一个主题词。click 仅访问当前列表中未核对的详情，back 返回上一个已核对页面。对比时逐一核对用户要求的条目，依据详情中的实际内容作答。不得把打开网页当作完成调查。缺少依据请用 ask 说明。':'')+
     (pendingSave?'\n指定的输出文件还没有创建。已经得到真实资料时，使用 write_file 写入所需正文。只在缺少必要资料时询问。':'')
   let repair=''
   for(let attempt=0;attempt<2;attempt++){

@@ -12,6 +12,7 @@ export type FeedResult={
   state:'playing'|'paused'|'loading'|'login'|'verification'|'unavailable'|'unchanged'|'wrongPage'
   changed:boolean
 }
+export type DesktopHandoff={token:string;expiresAt:number}
 export type DesktopJob={
   id:string;command:string;output:string;started:number;ended?:number
   code:number|null;reason:'running'|'exited'|'stopped'|'timeout'|'output_limit'|'failed'
@@ -22,10 +23,12 @@ export type DesktopState={
   feedSupported?:boolean;feed?:FeedResult;screenSupported?:boolean
   observationSupported?:boolean;observation?:DesktopObservation;reply?:string
   taskSupported?:boolean;operationsSupported?:boolean;terminalTaskSupported?:boolean;task?:DesktopTask
+  handoffSupported?:boolean;browsingSupported?:boolean;visionSupported?:boolean
 }
 export type DesktopPage={title:string;url:string;text:string}
 // Safe on reconnect. No page content, account identity, view handle or prompt.
-export type DesktopTask=TurnStatus<'read'|'open'|'analyze'|'choose'|'visit'|'feed'|'terminal',
+export type DesktopTask=TurnStatus<'read'|'open'|'analyze'|'choose'|'visit'|'feed'|'terminal'|'browse',
+  'awaiting_login'|'awaiting_verification'|'handoff_timeout'|'checking'|'searching'|'returning'|'scrolling'|'locating'|'summarized'|'incomplete'|
   'executing'|'exited'|'command_failed'|'timeout'|'output_limit'|
   'navigating'|'navigated'|'checking_feed'|'switching_feed'|FeedResult['state']|
   'reading'|'thinking'|'opening'|DesktopObservation['state']|
@@ -33,6 +36,7 @@ export type DesktopTask=TurnStatus<'read'|'open'|'analyze'|'choose'|'visit'|'fee
 export const desktopKeys=['Enter','Backspace','Tab','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Escape','Delete','Home','End','PageUp','PageDown','Space'] as const
 export type DesktopInput=
   | {kind:'click'|'move';x:number;y:number}
+  | {kind:'drag';points:{x:number;y:number}[]}
   | {kind:'wheel';x:number;y:number;deltaX:number;deltaY:number}
   | {kind:'key';key:string}
   | {kind:'text';text:string}

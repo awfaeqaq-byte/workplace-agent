@@ -18,7 +18,7 @@ const clamp=(delta:number)=>Math.max(-2000,Math.min(2000,Math.round(delta)))
 // Attach events only to the viewport and its transient IME field. A new
 // document gets new listeners, a fresh queue and no pending keystrokes.
 function controls(canvas:HTMLCanvasElement,ime:HTMLInputElement,send:(input:DesktopInput)=>void,signal:AbortSignal){
-  let start:(Point&{id:number;touch:boolean})|undefined
+  let start:(Point&{id:number;touch:boolean;points:Point[]})|undefined
   let hover=0,scroll=0,deltaX=0,deltaY=0,composing=false
   const point=(event:MouseEvent)=>{
     const box=canvas.getBoundingClientRect()
@@ -47,10 +47,18 @@ function controls(canvas:HTMLCanvasElement,ime:HTMLInputElement,send:(input:Desk
     const p=point(e)
     if(!p||!e.isPrimary||e.button!==0){start=undefined;return}
     e.preventDefault()
-    start={...p,id:e.pointerId,touch:e.pointerType==='touch'}
+    start={...p,id:e.pointerId,touch:e.pointerType==='touch',points:[p]}
     canvas.setPointerCapture(e.pointerId)
   },{signal})
   canvas.addEventListener('pointermove',e=>{
+    if(start?.id===e.pointerId){
+      const p=point(e)
+      if(p){
+        if(start.points.length>=127)start.points=start.points.filter((_,i)=>i%2===0)
+        start.points.push(p)
+      }
+      return
+    }
     if(e.pointerType!=='mouse'||start||e.buttons)return
     const p=point(e)
     clearTimeout(hover)
@@ -64,7 +72,8 @@ function controls(canvas:HTMLCanvasElement,ime:HTMLInputElement,send:(input:Desk
     if(!origin||origin.id!==e.pointerId||!p)return
     const dx=origin.x-p.x,dy=origin.y-p.y
     if(Math.hypot(dx*canvas.clientWidth,dy*canvas.clientHeight)>(origin.touch?9:5)){
-      if(origin.touch)wheel({x:origin.x,y:origin.y},dx*canvas.width,dy*canvas.height)
+      if(origin.touch&&Math.abs(dy)>Math.abs(dx))wheel({x:origin.x,y:origin.y},dx*canvas.width,dy*canvas.height)
+      else send({kind:'drag',points:[...origin.points,p]})
       return
     }
     ime.style.left=canvas.offsetLeft+p.x*canvas.clientWidth+'px'

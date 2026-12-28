@@ -9,8 +9,11 @@ import {home,publicAddress,resolvePublic} from '../agent/network.ts'
 import {sensitive} from '../chat/content.ts'
 import {linkCarriesCredential} from '../upstream/orca/support.ts'
 import {desktopAddress,type DesktopInput,type DesktopObservation,type FeedResult} from '../../shared/desktop.ts'
-import {DesktopObserver,unseen} from './observe.ts'
-import {controlFeed} from './feed.ts'
+import {DesktopObserver,unseen,type Visit} from './observe.ts'
+import {controlFeed,feedSequence} from './feed.ts'
+import {visibleGate} from './handoff.ts'
+import {siteSearch} from './search.ts'
+import {locateLink} from './vision.ts'
 import {BrowserDisplay,displaySize,type BrowserFrame} from './display.ts'
 
 const invalid='请使用公开网页地址，不能访问本机、私网或保留域名。'
@@ -313,8 +316,8 @@ export class LocalDesktopBrowser{
       }catch{throw Error('画面已变化或操作未完成，请核对当前页面后重试。')}
     })
   }
-  observe(view:string,target?:string,signal?:AbortSignal):Promise<DesktopObservation>{
-    return this.inspectScreen(view,{target},signal)
+  observe(view:string,target?:string,signal?:AbortSignal,visited?:Visit):Promise<DesktopObservation>{
+    return this.inspectScreen(view,{target,visited},signal)
   }
   retainDocument(view:string){
     return this.display?.retain(view)
@@ -322,10 +325,84 @@ export class LocalDesktopBrowser{
   hasFrame(view:string){
     return !!this.display?.hasFrame(view)
   }
-  follow(view:string,ref:string,signal?:AbortSignal):Promise<DesktopObservation>{
-    return this.inspectScreen(view,{ref},signal)
+  private async bound(view:string,signal:AbortSignal){
+    signal.throwIfAborted()
+    const context=this.context
+    if(!context||!this.headless||!this.hasFrame(view))throw Error(unreadable)
+    const page=await this.visible(context)
+    if(!this.display?.matches(page)||!this.hasFrame(view))throw Error(unreadable)
+    return page
   }
-  private inspectScreen(view:string,request:{target?:string;ref?:string},signal?:AbortSignal){
+  // Raw addresses remain internal to the operation. The model receives the
+  // public origin and the observer's filtered text, never search parameters.
+  position(view:string,signal:AbortSignal){
+    return this.serialize(async()=>{
+      const page=await this.bound(view,signal)
+      const url=address(publicAddress(page.url()))
+      if(privatePage.test(decodeURIComponent(url.href)))throw Error(unreadable)
+      return url.href
+    })
+  }
+  travel(view:string,from:string,choice:{back:string}|{search:string},signal:AbortSignal){
+    return this.serialize(async()=>{
+      const page=await this.bound(view,signal)
+      const target='back' in choice?choice.back:
+        await inspect(page,'('+siteSearch.toString()+')('+JSON.stringify(choice.search)+')')
+      if(!target)throw Error('当前页没有可确认的公开站内搜索框，未提交搜索词。')
+      const valid=async()=>page===await this.bound(view,signal)&&!await inspect(page,'('+visibleGate.toString()+')()')
+      await this.observer.travel(page,from,target,valid,signal)
+    })
+  }
+  // Do not keep the browser lock while the human is in control. Pin the
+  // original tab and destination, but allow a reload after verification.
+  checkpoint(signal:AbortSignal,view?:string){
+    return this.serialize(async()=>{
+      signal.throwIfAborted()
+      const context=this.context
+      if(!context||!this.connected||!this.headless)return
+      const page=await this.visible(context),url=page.url()
+      if(view&&(!(this.hasFrame(view)||this.display?.holds(view))||!this.display?.matches(page)))throw Error('当前网页已经变化，请重新核对。')
+      const gateOnPage=async()=>inspect(page,'('+visibleGate.toString()+')()') as Promise<ReturnType<typeof visibleGate>>
+      const gate=await gateOnPage()
+      if(!gate)return
+      return {gate,cleared:(currentView:string)=>this.serialize(async()=>{
+        const same=()=>!signal.aborted&&context===this.context&&!page.isClosed()&&page.url()===url&&
+          this.display?.matches(page)&&this.hasFrame(currentView)
+        return !!(same()&&page===await this.visible(context)&&!await gateOnPage()&&same())
+      }).catch(()=>false)}
+    })
+  }
+  follow(view:string,ref:string,signal?:AbortSignal,visited?:Visit):Promise<DesktopObservation>{
+    return this.inspectScreen(view,{ref,visited},signal)
+  }
+  destinationFor(view:string,ref:string){
+    return this.observer.destinationFor(view,ref)
+  }
+  async locate(view:string,goal:string,signal:AbortSignal,check:()=>Promise<void>){
+    const current=async()=>{
+      const page=await this.bound(view,signal)
+      if(await inspect(page,'('+visibleGate.toString()+')()'))throw Error('验证页面不可用于视觉定位。')
+      return page
+    }
+    const frame=await this.serialize(async()=>{
+      const page=await current()
+      const boxes=await this.observer.visualLinks(page,view)
+      const jpeg=await page.screenshot({type:'jpeg',quality:88,timeout:2500})
+      if(!boxes.length||page!==await current()||JSON.stringify(boxes)!==JSON.stringify(await this.observer.visualLinks(page,view)))
+        throw Error('链接区域已经变化或无法安全定位。')
+      return {boxes,jpeg}
+    })
+    await check()
+    const target=await locateLink(frame,goal,signal)
+    await check()
+    return this.serialize(async()=>{
+      const boxes=await this.observer.visualLinks(await current(),view,{x:target.x,y:target.y})
+      const original=frame.boxes.find(box=>box.ref===target.ref)
+      if(boxes.length!==1||JSON.stringify(boxes[0])!==JSON.stringify(original))throw Error('视觉定位后链接已变化，未打开。')
+      return target.ref
+    })
+  }
+  private inspectScreen(view:string,request:{target?:string;ref?:string;visited?:Visit},signal?:AbortSignal){
     return this.serialize(async()=>{
       const context=this.context
       if(!context||!this.headless||!view||signal?.aborted)return unseen('stale')
@@ -340,20 +417,36 @@ export class LocalDesktopBrowser{
       }catch{return unseen('stale')}
     })
   }
-  async feed(action:'inspect'|'next'|'previous',signal?:AbortSignal):Promise<FeedResult>{
-    return this.serialize(async():Promise<FeedResult>=>{
+  async feed(action:'inspect'|'next'|'previous',signal?:AbortSignal,resume?:()=>Promise<string|undefined>):Promise<FeedResult>{
+    let sequence:ReturnType<typeof feedSequence>|undefined,pinned:Page|undefined
+    const advance=()=>this.serialize(async():Promise<FeedResult>=>{
       signal?.throwIfAborted()
       const context=this.context
       if(!context||!this.connected)return {state:'wrongPage',changed:false}
       try{
         const page=await current(context)
         if(!page.url().startsWith('https://www.douyin.com/'))return {state:'wrongPage',changed:false}
-        const result=await controlFeed(page,action,signal)
+        if(pinned&&pinned!==page)return {state:'wrongPage',changed:false}
+        let result:FeedResult
+        if(resume&&action!=='inspect'){
+          pinned=page
+          sequence??=feedSequence(page,action,signal)
+          const step=await sequence.next()
+          if(step.done)sequence=undefined
+          result=step.value
+        }else result=await controlFeed(page,action,signal)
         signal?.throwIfAborted()
         if(page===await current(context))return result
       }catch{signal?.throwIfAborted()}
       return {state:'unavailable',changed:false}
     })
+    try{
+      const result=await advance()
+      // Manual input and checkpoint reads also use serialize. Never wait
+      // for the owner inside that critical section.
+      if(sequence&&(result.state==='login'||result.state==='verification')&&await resume?.())return await advance()
+      return result
+    }finally{await sequence?.return({state:'unavailable',changed:false})}
   }
   async open(raw:string,{reuse=false,signal}:{reuse?:boolean;signal?:AbortSignal}={}):Promise<void>{
     const target=desktopAddress(raw)

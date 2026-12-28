@@ -20,9 +20,9 @@ const fileIntent=/(?:保存|存成|存为|存到|写到|写入|另存|放入|放
 const noWrite=/(?:别|勿|不|不要|不许|不用|无需|不必|不能|不想|拒绝|禁止|先不|不准)[^，。,;\n]{0,10}(?:写|存|建|导出|生成)|仅读|只(?:读|查看|浏览|看看|看一眼)|\b(?:never|don't|do not)\s+(?:write|save|create)/i
 const website=/https?:\/\/|www\.|(?:网页|网站|浏览器|上网|公网|搜[索一]|搜下|查询|检索|主页|页面|链接|当前页|百度|维基|搜狗|必应|网址|点[击开]|点一下|滚动|翻页|下滑|上滑|下翻|上翻|输入框|地址栏|官网|标签页|后退|下一页|上一页|返回上一|回到上一|下载|按回车)|\b(?:browse|internet|google|webpage|website|browser|search|click|open|scroll|bing)\b/i
 const commands=/(?:终端|命令|计算|算一下|多少行|几行|行数|字节数|字数|统计|求和|验算|校验和|排序|去重|大小)|\b(?:shell|terminal|run|grep|cat|sha256sum|calc|wc|ls|pwd|echo|date|head|tail|sort|uniq|du|cut)\b/i
-const blockWeb=/(?:别|禁止|无需|勿|不)[^，。,;\n]{0,9}(?:联网|上网|网搜|访问|浏览器|搜索|打开|外查|看网页|读网页|网页内容)|离线|offline|(?:don't|do not|never) (?:browse|open|visit|search)|(?:只|仅)(?:解释|分析|说明).{0,8}(?:网址|链接|url)/i
-const readOnlyView=/(?:只|仅)(?:读|看|查看|浏览|阅读)|(?:别|禁止|无需|勿|不)[^，。,;\n]{0,8}(?:点击|点开|输入|填写|操作|跳转)|read.?only|(?:don't|do not|never) (?:click|type|fill)/i
-const noPress=/(?:别|勿|禁止|不|无需)[^，。,;；\n]{0,10}(?:按|回车|提交|搜索|发送|enter)|(?:只|仅)(?:输入|填)|(?:don't|do not|never) (?:press|submit|hit|send)/i
+const blockWeb=/(?:(?<!分)别|禁止|无需|勿|不)[^，。,;\n]{0,9}(?:联网|上网|网搜|访问|浏览器|搜索|打开|外查|看网页|读网页|网页内容)|离线|offline|(?:don't|do not|never) (?:browse|open|visit|search)|(?:只|仅)(?:解释|分析|说明).{0,8}(?:网址|链接|url)/i
+const readOnlyView=/(?:只|仅)(?:读|看|查看|浏览|阅读)|(?:(?<!分)别|禁止|无需|勿|不)[^，。,;\n]{0,8}(?:点击|点开|输入|填写|操作|跳转)|read.?only|(?:don't|do not|never) (?:click|type|fill)/i
+const noPress=/(?:(?<!分)别|勿|禁止|不|无需)[^，。,;；\n]{0,10}(?:按|回车|提交|搜索|发送|enter)|(?:只|仅)(?:输入|填)|(?:don't|do not|never) (?:press|submit|hit|send)/i
 const confirmed=(step:RecordStep)=>!step.source&&!(/^(失败|用户已接管|页面未变化)/.test(step.result))
 const pressed=(step:RecordStep)=>step.action.tool==='press'&&!step.source&&!step.result.startsWith('失败')
 const did=(history:RecordStep[],...tools:Tool[])=>history.some(h=>tools.includes(h.action.tool)&&confirmed(h))
@@ -60,7 +60,7 @@ export function allowedTools(goal:string,pageUrl:string,files:FileInfo[],history
     if(!needPage&&!wrote){
       if(!read)allow.push('read')
       const scrollLimit=/(?:一|1)(?:次|页|屏)|\bonce\b/i.test(goal)?1:/(?:两|2)(?:次|页|屏)/.test(goal)?2:4
-      if((scroll||deep||explore&&!did(history,'click')||/(全文|完整网页|更多内容)/.test(goal))&&history.filter(h=>h.action.tool==='scroll').length<scrollLimit&&!/(?:别|勿|禁止|不|无需).{0,6}(滚|翻|滑)/.test(goal))allow.push('scroll')
+      if((scroll||deep||explore&&!did(history,'click')||/(全文|完整网页|更多内容)/.test(goal))&&history.filter(h=>h.action.tool==='scroll').length<scrollLimit&&!/(?:(?<!分)别|勿|禁止|不|无需).{0,6}(滚|翻|滑)/.test(goal))allow.push('scroll')
       if(!observeOnly){
         if(explore&&!onlyFill&&(!did(history,'click')||deep))allow.push('click')
         if((deep&&did(history,'click')||/后退|返回上一|回到上一|\bback\b/i.test(goal))&&!did(history,'back'))allow.push('back')
@@ -104,7 +104,7 @@ function unverified(text:string,goal:string,history:RecordStep[],allowed:Tool[])
   // The browser can acknowledge a key even if the page did not change.
   // That proves the key was pressed, not that a search completed.
   const enter=history.some(h=>pressed(h)&&h.action.target==='Enter')
-  const affirmative=text.split(/[，。,;；！!？\n]/).filter(s=>!/(?:没|未|不|勿|无需|禁止|别|without|did not|didn't).{0,12}(?:回车|提交|搜索|Enter)/i.test(s))
+  const affirmative=text.split(/[，。,;；！!？\n]/).filter(s=>!/(?:没|未|不|勿|无需|禁止|(?<!分)别|without|did not|didn't).{0,12}(?:回车|提交|搜索|Enter)/i.test(s))
   if(!enter&&affirmative.some(s=>/(?:按|敲|使用).{0,6}(?:回车|Enter)|回车(?:了|提交|搜索)|pressed (?:return|enter)/i.test(s)))return true
   if(!saw('search','click','open','press')&&affirmative.some(s=>/搜索(?:完成|成功|了)|已.{0,6}(?:完成搜索|搜索了)|搜到.{0,8}(?:结果|条)/.test(s)))return true
   const complete=/(?:已|成功|完成|结果|搜到|查到|读取了|保存了|执行了|运行了|打开了|\b(?:saved|created|opened|executed|searched|completed|done)\b)/i.test(text)
@@ -132,12 +132,24 @@ function terminalReceipt(steps:RecordStep[],text:string){
   return '\n\n终端实际输出\n'+missing.map(h=>'$ '+plain(h.action.target,150)+'\n'+plain(h.result,320)).join('\n')
 }
 
+// A scoped browser can reuse the decision loop without acquiring the
+// workspace's terminal, filesystem, history or arbitrary URL tools.
+export type ScopedBrowserDesk={
+  version:number;visible:{url:string};documents:[];browserOnly:true
+  acquire:(signal:AbortSignal)=>Promise<{epoch:number;signal:AbortSignal}>
+  inspect:(signal:AbortSignal)=>Promise<string>
+  act:(action:RecordStep['action'],epoch:number,signal:AbortSignal,verify:()=>Promise<void>)=>Promise<string>
+  thinking:()=>void;note:(title:string,detail?:string)=>void
+  browserTools:(history:RecordStep[],remaining:number)=>Tool[]
+}
+
 // The model proposes an action, the runtime checks the current lease and
 // authority before dispatch. Browser contents never enter a privileged prompt.
-export async function drive(desk:Workspace,goal:string,previous:PlanInput['previous'],signal:AbortSignal,
+export async function drive(desk:Workspace|ScopedBrowserDesk,goal:string,previous:PlanInput['previous'],signal:AbortSignal,
   verify:()=>Promise<void>,planner:typeof decide=decide,textOnly=false):Promise<RunResult>{
   const history:RecordStep[]=[],refs:Ref[]=[]
-  if(!textOnly&&localIntent(desk,goal)){
+  const scoped='browserTools' in desk
+  if(!scoped&&!textOnly&&localIntent(desk,goal)){
     try{
       const text=await work(desk,goal,signal,verify)
       return {text,refs,history,question:false}
@@ -178,14 +190,18 @@ export async function drive(desk:Workspace,goal:string,previous:PlanInput['previ
       const checkPage=!!last&&confirmed(last)&&webTools.includes(last.action.tool)
       // A negative browser decision is final for this turn. Do not let a
       // keyword match in the legacy planner read a tab or attach filenames.
-      const toolsFor=(url:string):Tool[]=>textOnly?['finish','ask']:allowedTools(goal,url,desk.documents,history,remaining)
+      const toolsFor=(url:string):Tool[]=>textOnly?['finish','ask']:scoped?desk.browserTools(history,remaining):
+        allowedTools(goal,url,desk.documents,history,remaining)
       const planTools=toolsFor(desk.visible.url)
       // A terminal or local file task need not collect unrelated browser text.
       // Similarly, a new navigation does not require the previous tab as input.
-      const observe=checkPage||planTools.some(t=>webTools.includes(t)&&(last?.source==='handoff'||t!=='open'&&t!=='search'))
+      const observe=scoped&&!textOnly||checkPage||planTools.some(t=>webTools.includes(t)&&(last?.source==='handoff'||t!=='open'&&t!=='search'))
       for(let retry=0;observe&&retry<3;retry++){
         stepSignal.throwIfAborted()
-        try{page=await desk.inspect(stepSignal)}catch(e){if(retry===2)page=localMessage(e)}
+        try{page=await desk.inspect(stepSignal)}catch(e){
+          if(scoped)throw e
+          if(retry===2)page=localMessage(e)
+        }
         if(page&&!page.includes('标题 正在跳转')&&!page.includes('暂未读到可见正文'))break
         await delay(450,undefined,{signal:stepSignal})
       }
@@ -219,7 +235,8 @@ export async function drive(desk:Workspace,goal:string,previous:PlanInput['previ
         desk.note('本机能力限制',text)
         return {text,refs,history,question:true}
       }
-      const input:PlanInput={goal,previous,history,page,files:allowed.some(t=>['list','read_file','write_file','terminal'].includes(t))?desk.documents:[],allowed,remaining}
+      const input:PlanInput={goal,previous,history,page,files:allowed.some(t=>['list','read_file','write_file','terminal'].includes(t))?desk.documents:[],allowed,remaining,
+        ...(scoped?{siteOnly:true}:{})}
       stepSignal.throwIfAborted()
       desk.thinking()
       const next=await planner(input,stepSignal)

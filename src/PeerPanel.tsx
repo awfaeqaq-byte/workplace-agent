@@ -1,10 +1,12 @@
 import {useEffect,useRef,useState} from 'react'
-import {ArrowRight,ChevronDown,CornerDownRight,Network,RefreshCw,Send} from 'lucide-react'
+import {ArrowRight,Bot,ChevronDown,CornerDownRight,Network,RefreshCw,Send} from 'lucide-react'
 import {time} from './HandoffScope.tsx'
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import type {Actor} from '../shared/flows.ts'
 import {peerToStudio} from './studio-client.ts'
 import type {PeerAttempt,PeerCommand,PeerDelegate,PeerWork} from '../shared/peer-work.ts'
+import type {PeerAutonomy,PeerAutonomyItem,PeerFollowUp} from '../shared/peer-autonomy.ts'
+import {FollowChoice,FollowPreview,OfflineAutonomy,PeerAutonomyDialog,PeerProgress,peerAccess} from './PeerAutonomy.tsx'
 import {Delegate,Investigation,OfflineWork,sources,usePeerSubmission} from './PeerInvestigation.tsx'
 import {Invite,Join} from './PeerEnrollment.tsx'
 import {PairLocal} from './PairLocal.tsx'
@@ -13,8 +15,8 @@ import './peers.css'
 export type Ticket={id:string;from:string;to:string;question:string;answer?:string
   status:'pending'|'answered'|'cancelled';created:number;expires:number}
 type State={enabled:true;origin:string;name?:string;peerBinding?:string;peers:string[];tickets:Ticket[];offline?:boolean;revoked?:boolean;canInvite?:boolean;pending?:boolean
-  replayed?:boolean;work?:PeerWork[];delegate?:PeerDelegate;permit?:{from:string;question:string;expires:number}}
-type Command=PeerCommand|{op:'join';code:string;origin?:string}|{op:'ask';id:string;to:string;question:string}
+  replayed?:boolean;work?:PeerWork[];delegate?:PeerDelegate;permit?:{from:string;question:string;expires:number};autonomy?:PeerAutonomy}
+type Command=PeerCommand|{op:'join';code:string;origin?:string}|{op:'ask';id:string;to:string;question:string;followUp?:PeerFollowUp}
   |{op:'reply';id:string;answer:string}|{op:'cancel';id:string}
   |{op:'permit';from:string;question:string;answer:string;attempt?:PeerAttempt}|{op:'revoke'|'leave'}
 type SendCommand=(cmd:Command)=>Promise<boolean>
@@ -154,7 +156,7 @@ export function PeerPanel({actor,sessionRev,dedicated=false,ticket}:{actor:Actor
       {!busy&&!stale&&state.replayed&&<p role="status" className="ho-hint">本机已受理过这次操作，未重复调查或授权。</p>}
       <div hidden={stale}>
         <p className="live-fine">中继管理员可读取问答，消息最多保留 24 小时。只发送可共享的文字。</p>
-        {state.name?<Members ticket={ticket||linked} key={binding} state={state} busy={busy} send={load}
+        {state.name?<Members ticket={ticket||linked} key={binding} state={state} busy={busy} send={load} visible={!stale&&open}
           openStudio={value=>void load(undefined,value)}/>:
           open&&!stale&&<Join key={binding} origin={state.origin} pending={state.pending} busy={busy} send={load}/>}
       </div>
@@ -162,21 +164,38 @@ export function PeerPanel({actor,sessionRev,dedicated=false,ticket}:{actor:Actor
   </details>
 }
 
-function Members({state,send,busy,openStudio,ticket}:Actions&OpenStudio&{state:State;ticket?:string}){
+function Members({state,send,busy,openStudio,ticket,visible}:Actions&OpenStudio&{state:State;ticket?:string;visible:boolean}){
   const [leaving,setLeaving]=useState(false)
   const [tab,setTab]=useState<'ask'|'task'|'auto'>('ask')
   const [fixed,setFixed]=useState(false)
+  const [settings,configure]=useState<{name:string;target?:Ticket}>()
   const waiting=busy||!!state.offline
   const current=Date.now()
   const permit=state.permit&&state.permit.expires>current?state.permit:undefined
   const delegate=state.delegate&&state.delegate.expires>current?state.delegate:undefined
   const messages=state.tickets.filter(t=>t.expires>current).sort((a,b)=>b.created-a.created)
   const work=new Map(state.work?.map(w=>[w.id,w]))
+  const tasks=new Map(state.autonomy?.items.map(t=>[t.id,t]))
+  const grants=state.autonomy?.grants.filter(g=>g.expires>current)??[]
+  const available=state.peers.filter(n=>!grants.some(g=>g.from===n))
+  const name=settings&&state.peers.includes(settings.name)?settings.name:''
+  const showSettings=visible&&!state.offline&&!state.revoked&&!!state.peers.length
+  useEffect(()=>{if(!showSettings)configure(undefined)},[showSettings])
   return <div className="peer-members">
+    {showSettings&&<div className="pa-group">
+      <button type="button" className="pa-open" disabled={busy} aria-haspopup="dialog" data-enabled={grants.length||undefined}
+        onClick={()=>configure({name:state.peers.length===1?state.peers[0]:''})}><Bot size={17}/>自主协作</button>
+      <small>按联系人授权自动答复、查看进度或撤销。</small>
+      {grants.map(g=><button type="button" key={g.id} className="text-button" disabled={busy}
+        onClick={()=>configure({name:g.from})}>{g.from} · 剩余 {g.remaining} 次 · {time(g.expires)} 到期</button>)}
+    </div>}
+    {showSettings&&settings&&(!settings.target||name)&&<PeerAutonomyDialog self={state.name!} name={name} busy={busy} run={send}
+      choose={settings.target||state.peers.length===1?undefined:{names:state.peers,select:v=>configure({name:v})}}
+      target={settings.target} access={peerAccess(state,name)} tickets={messages} close={()=>configure(undefined)}/>}
     {!!state.peers.length&&<div className="ho-tools ho-tabs" role="group" aria-label="小组互通方式">
       <button aria-pressed={tab==='ask'} onClick={()=>setTab('ask')}>向队友提问</button>
       <button aria-pressed={tab==='task'} onClick={()=>setTab('task')}>发起委托</button>
-      <button aria-pressed={tab==='auto'} onClick={()=>setTab('auto')}>自动答复</button>
+      <button aria-pressed={tab==='auto'} onClick={()=>setTab('auto')}>一次性答复</button>
     </div>}
     {permit&&<div className="ho-preview">
       <div className="ho-line"><b>已授权自动答复 {permit.from} 一次</b>
@@ -190,6 +209,7 @@ function Members({state,send,busy,openStudio,ticket}:Actions&OpenStudio&{state:S
       <small>{time(delegate.expires)} 到期。已开始的调查请在对应问题下取消。</small>
     </div>}
     {state.offline&&state.work&&<OfflineWork work={state.work} busy={busy} send={send}/>}
+    {state.offline&&state.autonomy&&<OfflineAutonomy data={state.autonomy} busy={busy} run={send}/>}
     {!state.offline&&!state.peers.length&&<p className="peer-welcome">{state.canInvite?
       '小组里暂时只有你。点「邀请队友」，为每位队友生成一份邀请。队友加入后就可以互相提问、委托调查和设置自动答复。':
       '小组里暂时只有你。其他队友使用各自的邀请码加入后，就能互相提问和委托调查。'}</p>}
@@ -198,8 +218,9 @@ function Members({state,send,busy,openStudio,ticket}:Actions&OpenStudio&{state:S
         <button className="btn" aria-pressed={!fixed} onClick={()=>setFixed(false)}>后台调查</button>
         <button className="btn" aria-pressed={fixed} onClick={()=>setFixed(true)}>固定答复</button>
       </div>
-      {fixed?<Compose peers={state.peers} kind="auto" send={send} busy={waiting}/>:
-        <Delegate peers={state.peers} send={send} busy={waiting}/>}
+      {!available.length?<p>你已为所有联系人开启自主协作。请先撤销对应授权，再设置一次性答复。</p>:
+        fixed?<Compose peers={available} kind="auto" send={send} busy={waiting}/>:
+        <Delegate peers={available} send={send} busy={waiting}/>}
     </div>}
     <div hidden={tab!=='ask'}><Compose peers={state.peers} kind="ask" send={send} busy={waiting}/></div>
     <div hidden={tab!=='task'}><Compose peers={state.peers} kind="task" send={send} busy={waiting}/></div>
@@ -208,6 +229,8 @@ function Members({state,send,busy,openStudio,ticket}:Actions&OpenStudio&{state:S
       {!messages.length&&<p className="live-fine">暂无有效消息。队友上线后可接收尚未到期的提问。</p>}
       {ticket&&!state.offline&&!messages.some(t=>t.id===ticket)&&<p className="ho-hint" role="status">当前列表中没有可查看的对应委托。</p>}
       {messages.map(t=><Message key={t.id} selected={t.id===ticket} item={t} work={work.get(t.id)} own={t.from===state.name}
+        task={tasks.get(t.id)} authorize={!t.question.startsWith('【委托】')&&!work.has(t.id)&&available.includes(t.from)&&t.from!==permit?.from&&t.from!==delegate?.from?
+          ()=>configure({name:t.from,target:t}):undefined}
         openStudio={openStudio} busy={waiting} send={send}/>)}
     </div>
     <div className="ho-tools peer-leave">{leaving?<><small>本机解绑后将停止收发，不能删除对方已收到的内容。重新加入需向管理员申请新代号。</small>
@@ -220,9 +243,9 @@ function Members({state,send,busy,openStudio,ticket}:Actions&OpenStudio&{state:S
 // Keep the original ID across a network retry, including follow-up questions.
 function useAsk(send:SendCommand){
   const attempt=useRef<Extract<Command,{op:'ask'}>|undefined>(undefined)
-  return async(to:string,question:string)=>{
-    if(attempt.current?.to!==to||attempt.current.question!==question)
-      attempt.current={op:'ask',id:crypto.randomUUID(),to,question}
+  return async(to:string,question:string,followUp?:PeerFollowUp)=>{
+    if(attempt.current?.to!==to||attempt.current.question!==question||attempt.current.followUp!==followUp)
+      attempt.current={op:'ask',id:crypto.randomUUID(),to,question,followUp}
     if(!await send(attempt.current))return false
     attempt.current=undefined
     return true
@@ -233,6 +256,7 @@ function Compose({peers,kind,send,busy}:Actions&{peers:string[];kind:'auto'|'tas
   const [peer,setPeer]=useState('')
   const [question,setQuestion]=useState('')
   const [answer,setAnswer]=useState('')
+  const [followUp,setFollowUp]=useState<PeerFollowUp>()
   const ask=useAsk(send)
   const permit=usePeerSubmission(send)
   const auto=kind==='auto',task=kind==='task'
@@ -241,20 +265,20 @@ function Compose({peers,kind,send,busy}:Actions&{peers:string[];kind:'auto'|'tas
   async function submit(){
     if(!selected)return
     const text=question.trim()
-    const ok=auto?await permit({op:'permit',from:selected,question:text,answer:answer.trim()}):await ask(selected,prefix+text)
-    if(ok){setQuestion('');setAnswer('')}
+    const ok=auto?await permit({op:'permit',from:selected,question:text,answer:answer.trim()}):await ask(selected,prefix+text,followUp)
+    if(ok){setQuestion('');setAnswer('');setFollowUp(undefined)}
   }
   if(!peers.length)return null
   return <fieldset disabled={busy}>
     <label className="live-field">{auto?'允许谁提问':task?'委托给':'收件管家'}
-      <select value={selected} onChange={e=>{setPeer(e.target.value);setQuestion('');setAnswer('')}}>
+      <select value={selected} onChange={e=>{setPeer(e.target.value);setQuestion('');setAnswer('');setFollowUp(undefined)}}>
         <option value="">选择队友的管家</option>
         {peers.map(p=><option key={p} value={p}>{p}</option>)}
       </select>
     </label>
     {auto&&<p className="live-fine">接下来 8 小时内，仅对指定队友新发来的完全相同的问题答复一次。
       若队友先撤回来信，原文已清空，无法核对时会结束授权。关闭网页后，请保持本机 Nexus 运行。</p>}
-    {task&&<p className="live-fine">发给对方一条标有「委托」的问题。对方决定是否调用管家、核查哪些资料和如何答复。</p>}
+    {task&&<p className="live-fine">委托由对方本人处理。对方决定是否调用管家、核查哪些资料和如何答复。</p>}
     {selected&&<>
       <label className="live-field">{auto?'指定问题原文':task?'委托内容':'要发给 '+selected+' 的问题'}
         <textarea rows={task?3:2} maxLength={300-prefix.length} value={question} onChange={e=>setQuestion(e.target.value)}
@@ -264,13 +288,17 @@ function Compose({peers,kind,send,busy}:Actions&{peers:string[];kind:'auto'|'tas
         <textarea rows={2} maxLength={600} value={answer} placeholder="仅保存在本机，匹配后经中继发送"
           onChange={e=>setAnswer(e.target.value)}/>
       </label>}
+      {!auto&&!task&&<FollowChoice value={followUp} change={setFollowUp} disabled={busy}/>}
+      {followUp&&<FollowPreview topic={followUp}/>}
       <button className="btn primary" disabled={!question.trim()||auto&&!answer.trim()} onClick={()=>void submit()}>
-        {!auto&&<Send size={15}/>}{auto?'授权自动答复一次':task?'发送委托':'发送问题'}</button>
+        {!auto&&<Send size={15}/>}{auto?'授权自动答复一次':followUp?'确认发送并授权追问':task?'发送委托':'发送问题'}</button>
     </>}
   </fieldset>
 }
 
-function Message({item,work,own,busy,send,openStudio,selected}:Actions&OpenStudio&{item:Ticket;work?:PeerWork;own:boolean;selected:boolean}){
+function Message({item,work,own,busy,send,openStudio,selected,task,authorize}:Actions&OpenStudio&{
+  item:Ticket;work?:PeerWork;own:boolean;selected:boolean;task?:PeerAutonomyItem;authorize?:()=>void
+}){
   const target=useRef<HTMLElement>(null)
   useEffect(()=>{
     if(!selected)return
@@ -279,18 +307,22 @@ function Message({item,work,own,busy,send,openStudio,selected}:Actions&OpenStudi
   },[selected])
   const pending=item.status==='pending'
   const complete=work?.status==='ready'||work?.status==='sent'
-  const automatic=work?.mode==='receipt'&&['queued','running','confirming','sending'].includes(work.status)
+  const automatic=task?.state==='thinking'||work?.mode==='receipt'&&['queued','running','confirming','sending'].includes(work.status)
+  const awaiting=own?(item.question.startsWith('【委托】')?'等对方处理委托':'等对方或其授权管家答复'):automatic?'管家处理中':'待我答复'
   return <article className="ho-item" ref={target} tabIndex={-1} aria-current={selected||undefined}>
     <div className="ho-line">
       <div className="ho-tools"><b>{own?'我':item.from}</b><ArrowRight size={14} aria-label="发送给"/>
         <b>{own?item.to:'我'}</b>
-        <span className={'ho-tag '+item.status}>{pending?(own?'等待对方答复':'待我答复'):item.status==='answered'?'已答复':'已撤回'}</span>
+        <span className={'ho-tag '+item.status}>{pending?awaiting:item.status==='answered'?'已答复':'已撤回'}</span>
       </div><small>{time(item.created)} · {time(item.expires)} 到期</small>
     </div>
     {item.status!=='cancelled'&&<>
       <p className="ho-question">{item.question}</p>
       {item.status==='answered'&&<div className="ho-answer"><b>{own?item.to:'我'} 的答复</b><p>{item.answer}</p></div>}
-      <Investigation item={item} work={work} own={own} busy={busy} send={send}/>
+      {task&&<PeerProgress task={task} busy={busy} run={send}/>}
+      {pending&&!own&&!automatic&&authorize&&<button className="text-button" disabled={busy} type="button" onClick={authorize}>
+        <Bot size={16}/>交给管家</button>}
+      {(work||task?.state!=='thinking')&&<Investigation item={item} work={work} own={own} busy={busy} send={send}/>}
       {pending&&own&&<button className="text-button ho-danger" disabled={busy}
         onClick={()=>void send({op:'cancel',id:item.id})}>撤回问题</button>}
       {pending&&!own&&!automatic&&<Reply item={item} work={work} busy={busy} send={send}/>}

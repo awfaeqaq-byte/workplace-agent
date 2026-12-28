@@ -67,7 +67,8 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=
     assert.equal(await input.inputValue(),'')
     assert.equal(chatPosts.length,chatCount)
     assert.equal(actions.length,count+1,'one action per submitted prompt')
-    const {operationId,...issued}=actions.at(-1)
+    const {operationId,interactive,...issued}=actions.at(-1)
+    assert.equal(interactive,state.operationsSupported&&state.handoffSupported?true:undefined)
     if(state.operationsSupported){
       assert.match(operationId,/^[0-9a-f-]{36}$/)
       assert.equal(actions.filter(a=>a.operationId===operationId).length,1)

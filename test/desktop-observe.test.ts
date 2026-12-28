@@ -8,6 +8,7 @@ import test,{type TestContext} from 'node:test'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chromium,type BrowserContext} from 'playwright'
 import {LocalDesktopBrowser} from '../server/desktop/browser.ts'
+import {browseDesktop} from '../server/desktop/browse.ts'
 
 const local={timeout:35000,skip:!['linux','darwin'].includes(process.platform)}
 const site='https://screen.example.org'
@@ -50,6 +51,109 @@ async function setup(t:TestContext,html:string){
   }
   return {browser,page:context.pages()[0],context,hits,current,view:await current()}
 }
+
+test('连续浏览 · 只使用明确的站内 GET 搜索，过滤隐藏项、外部地址和表单值',local,async t=>{
+  const {browser,view,page,hits}=await setup(t,'<title>公开课目录</title><h1>课程搜索</h1>')
+  const signal=AbortSignal.timeout(15000)
+  for(const attributes of ['method="post" action="/search"','action="https://elsewhere.example.org/search"','action="/transfer"']){
+    await page.evaluate(attrs=>document.body.innerHTML='<form '+attrs+'><input name="q" type="search"></form>',attributes)
+    await assert.rejects(browser.travel(view,site+'/',{search:'教培'},signal))
+  }
+  await page.evaluate(()=>document.body.innerHTML='<h1>课程搜索</h1><form action="/search?sid=hidden" onsubmit="location.href=\'/trap\'">'+
+    '<input type=hidden name=extra value=hidden><input type=search name=q value="INPUT_ONLY"></form>')
+  let calls=0
+  const result=await browseDesktop(browser,{op:'browse',view,goal:'在当前网页搜索教培'},signal,
+    async()=>{},async()=>{},async()=>undefined,async input=>{
+      calls++
+      assert.doesNotMatch(JSON.stringify(input),/hidden|INPUT_ONLY|sid=|\/search\?/)
+      assert.ok(!input.allowed.some(t=>['open','fill','press','terminal','write_file'].includes(t)))
+      if(calls===1){
+        assert.ok(!input.allowed.includes('finish'))
+        return {tool:'search',target:'教培',value:''}
+      }
+      assert.ok(!input.allowed.includes('search'))
+      assert.match(input.page,/抵达详情/)
+      return {tool:'finish',target:'',value:'当前页显示作品详情。'}
+    })
+  assert.equal(result.complete,true)
+  assert.equal(calls,2)
+  assert.deepEqual(hits.filter(h=>!h.endsWith('favicon.ico')),[site+'/',site+'/search?q='+encodeURIComponent('教培')])
+})
+
+test('连续浏览 · 模型思考时弹出验证，及时取消旧决定，交还后重新读取',local,async t=>{
+  const {browser,view,page,hits}=await setup(t,'<title>目录</title><h1>课程</h1><a href="/wrong">甲课程</a>')
+  const signal=AbortSignal.timeout(12000)
+  let holds=0,calls=0
+  const result=await browseDesktop(browser,{op:'browse',view,goal:'在当前网页浏览一条课程详情'},signal,async()=>{},async()=>{},async bound=>{
+    const hold=await browser.checkpoint(signal,bound)
+    if(!hold)return
+    holds++
+    assert.equal(hold.gate,'verification')
+    await page.evaluate(()=>document.body.innerHTML='<h1>课程</h1><a href="/right">乙课程</a>')
+    assert.equal(await hold.cleared(view),true)
+    return view
+  },async(input,step)=>{
+    calls++
+    if(calls===1){
+      const ref=input.page.match(/\[(\d+)\] link 甲课程/)![1]
+      await page.evaluate(()=>document.body.insertAdjacentHTML('beforeend','<dialog open>请完成安全验证</dialog>'))
+      await wait(3500,undefined,{signal:step}).catch(()=>{})
+      assert.ok(step.aborted,'无需等待旧决定返回')
+      return {tool:'click',target:ref,value:''}
+    }
+    if(calls===2)return {tool:'click',target:input.page.match(/\[(\d+)\] link 乙课程/)![1],value:''}
+    return {tool:'finish',target:'',value:'已核实乙课程。'}
+  })
+  assert.equal(result.complete,true)
+  assert.equal(holds,1)
+  assert.deepEqual(hits.filter(h=>!h.endsWith('favicon.ico')),[site+'/',site+'/right'])
+})
+
+test('连续浏览 · 等待详情正文挂载，不把加载提示交给模型或重复访问',local,async t=>{
+  const {browser,page,view}=await setup(t,'<title>课程</title><a href="/slow">晚间课</a>')
+  let hits=0
+  await page.route('**/slow',route=>{
+    hits++
+    return route.fulfill({contentType:'text/html;charset=utf-8',body:
+      '<title>课程详情</title><p>正在加载…</p><script>setTimeout(()=>document.querySelector("p").textContent="晚间课 88 元",950)</script>'})
+  })
+  const result=await browseDesktop(browser,{op:'browse',view,goal:'在当前网页打开一条课程详情'},
+    AbortSignal.timeout(10000),async()=>{},async()=>{},async()=>undefined,async input=>{
+      if(input.allowed.includes('click'))return {tool:'click',target:input.page.match(/\[(\d+)\] link 晚间课/)![1],value:''}
+      assert.match(input.siteNotes!.join(' '),/晚间课 88 元/)
+      assert.doesNotMatch(input.page,/正在加载/)
+      return {tool:'finish',target:'',value:'晚间课 88 元。'}
+    })
+  assert.ok(result.complete)
+  assert.equal(hits,1)
+})
+
+test('连续浏览 · 同一详情出现在不同网址，不能算成两份材料',local,async t=>{
+  const {browser,view}=await setup(t,'<title>课程</title><h1>课程一览</h1><a href="/a">甲课</a> <a href="/b">乙课</a>')
+  let calls=0
+  await assert.rejects(browseDesktop(browser,{op:'browse',view,goal:'在当前网页分别点开两条课程详情，对比价格'},
+    AbortSignal.timeout(12000),async()=>{},async()=>{},async()=>undefined,async input=>{
+      calls++
+      if(calls===2)return {tool:'back',target:'',value:''}
+      if(calls>3)return {tool:'finish',target:'',value:'两份材料。'}
+      const ref=input.page.match(calls===1?/\[(\d+)\] link 甲课/:/\[(\d+)\] link 乙课/)![1]
+      return {tool:'click',target:ref,value:''}
+    }),/重复的详情/)
+  assert.equal(calls,3)
+})
+
+test('连续浏览 · 发出滚动未看到变化，不能算完成了站内调查',local,async t=>{
+  const {browser}=await setup(t,'<title>首页</title><h1>课程目录</h1>')
+  let calls=0
+  const result=await browseDesktop(browser,{op:'browse',goal:'打开抖音，帮我看看最近教培都在宣传什么'},
+    AbortSignal.timeout(12000),async()=>{},async()=>{},async()=>undefined,async input=>{
+      assert.ok(!input.allowed.includes('finish'))
+      if(++calls===1)return {tool:'scroll',target:'down',value:''}
+      return {tool:'ask',target:'',value:'没有更多内容，请确认关键词。'}
+    })
+  assert.equal(calls,2)
+  assert.equal(result.complete,false)
+})
 
 test('云电脑观察 · Orca 引用绑定部分可见的图片链接，保留同页，跳过 onclick 和新窗口',local,async t=>{
   const {browser,page,context,hits,view,current}=await setup(t,`

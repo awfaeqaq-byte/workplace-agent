@@ -60,7 +60,7 @@ export function registerPeers(app:FastifyInstance,pool:Pool,auth:(req:FastifyReq
     }
     const cmd=peerAction.parse(req.body)
     const out=await client.invoke(s,cmd,binding(req,cmd.op!=='join'))
-    if((cmd.op==='investigate'||cmd.op==='delegate')&&!('replayed' in out))void client.tick().catch(()=>{})
+    if((cmd.op==='investigate'||cmd.op==='delegate'||cmd.op==='autonomy')&&!('replayed' in out))void client.tick().catch(()=>{})
     return out
   })
 }

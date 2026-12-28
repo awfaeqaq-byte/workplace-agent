@@ -10,6 +10,7 @@ import net from 'node:net'
 import {createServer} from 'node:http'
 import {chromium,type BrowserContext} from 'playwright'
 import {LocalDesktopBrowser} from '../server/desktop/browser.ts'
+import {browseDesktop} from '../server/desktop/browse.ts'
 
 async function setup(t:TestContext){
   const profile=await mkdtemp(join(tmpdir(),'nexus-browser-test-'))
@@ -245,7 +246,7 @@ async function feedFixture(t:TestContext){
   await browser.open('')
   await context().route('**/*',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:`
     <!doctype html><style>body{margin:0} video{width:100vw;height:100vh}</style>
-    <video muted autoplay playsinline></video>
+    <video muted autoplay playsinline></video><p style="position:fixed;left:2em;bottom:0;color:white"></p>
     <script>
       const video=document.querySelector('video')
       const canvas=document.createElement('canvas')
@@ -253,6 +254,7 @@ async function feedFixture(t:TestContext){
       setInterval(()=>{pen.fillStyle='rgb('+Date.now()%255+',30,60)';pen.fillRect(0,0,300,150)},33)
       const streams=[canvas.captureStream(25),canvas.captureStream(25)]
       const show=index=>{
+        document.querySelector('p').innerText=index?'乙讲师 · 实验班秋季课程':'甲讲师 · 体验课春季招生'
         video.dataset.awemeId=String(130000+index)
         video.srcObject=streams[index]
         video.play()
@@ -273,6 +275,57 @@ async function feedFixture(t:TestContext){
   const moves=()=>page.evaluate('window.moves')
   return {page,browser,moves}
 }
+
+test('抖音 · 连续浏览时先核对播放器和文案，达到指定条数才可总结',local,async t=>{
+  const {browser,moves}=await feedFixture(t)
+  let decisions=0
+  const result=await browseDesktop(browser,{op:'browse',goal:'在抖音连续看两条视频，总结文案'},AbortSignal.timeout(10000),
+    async()=>{},async()=>{},async()=>undefined,async input=>{
+      decisions++
+      assert.ok(!input.allowed.includes('search')&&!input.allowed.includes('click'))
+      if(decisions===1){
+        assert.match(input.page,/体验课/)
+        assert.ok(!input.allowed.includes('finish')&&input.allowed.includes('scroll'))
+        return {tool:'scroll',target:'down',value:''}
+      }
+      assert.match(input.page,/实验班/)
+      assert.match(input.siteNotes!.join(' '),/体验课.*实验班/)
+      assert.ok(input.allowed.includes('finish')&&!input.allowed.includes('scroll'))
+      return {tool:'finish',target:'',value:'第一条推广春季体验课，第二条介绍秋季实验班。'}
+    })
+  assert.equal(result.complete,true)
+  assert.match(result.reply,/2 条视频/)
+  assert.equal(result.feed?.state,'playing','原对话可以继续用“下一条”')
+  assert.deepEqual(await moves(),[1])
+})
+
+test('抖音 · 切换途中弹出验证，手动交还后只核对新视频，不重复滚动',local,async t=>{
+  const {browser,page,moves}=await feedFixture(t)
+  const signal=AbortSignal.timeout(10000)
+  let holds=0
+  const result=await browseDesktop(browser,{op:'browse',goal:'在抖音连续看两条视频，总结文案'},signal,
+    async()=>{},async()=>{},async bound=>{
+      const checkpoint=await browser.checkpoint(signal,bound)
+      if(!checkpoint)return
+      holds++
+      assert.equal(checkpoint.gate,'verification')
+      await page.evaluate(()=>document.querySelector('dialog')!.remove())
+      const view=(await browser.frame())!.view
+      assert.ok(await checkpoint.cleared(view))
+      return view
+    },async input=>{
+      if(input.allowed.includes('scroll')){
+        await page.evaluate(()=>addEventListener('wheel',()=>document.body.insertAdjacentHTML('beforeend',
+          '<dialog open>请完成安全验证</dialog>'),{once:true}))
+        return {tool:'scroll',target:'down',value:''}
+      }
+      assert.match(input.siteNotes!.join(' '),/体验课.*实验班/)
+      return {tool:'finish',target:'',value:'已核实两条视频的可见文字。'}
+    })
+  assert.equal(holds,1)
+  assert.equal(result.complete,true)
+  assert.deepEqual(await moves(),[1])
+})
 
 test('抖音 · 真实静音视频只滚动一条，核对播放、暂停和未切换',local,async t=>{
   const {page,browser,moves}=await feedFixture(t)

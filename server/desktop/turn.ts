@@ -1,16 +1,21 @@
 import {allowsPageNavigation} from '../../shared/desktop-view-intent.ts'
+import {setTimeout as wait} from 'node:timers/promises'
+import type {Visit} from './observe.ts'
 import type {DesktopJob,DesktopObservation,DesktopTask,FeedAction} from '../../shared/desktop.ts'
 import type {Context} from '../store.ts'
 import type {RuntimeTurns} from '../runtime/turns.ts'
 import {investigateDesktop} from './assist.ts'
 import type {LocalDesktopBrowser} from './browser.ts'
+import {HandoffTimeout,type BrowserHandoff,type Progress} from './handoff.ts'
+import {browseDesktop,type BrowseIntent} from './browse.ts'
 
 type PageIntent={view:string}&({op:'observe';target?:string}|{op:'assist';goal:string})
 type DirectIntent={op:'open'|'site';url:string}|{op:'feed';action:FeedAction}
 
-export function submission(id:string,data:PageIntent|DirectIntent|{op:'run';command:string}){
+export function submission(id:string,data:PageIntent|DirectIntent|BrowseIntent|{op:'run';command:string}):{id:string;kind:DesktopTask['kind'];input:string[]}{
   // Bind a retry to this exact command without retaining it in task history.
   if(data.op==='run')return {id,kind:'terminal' as const,input:[id,data.command]}
+  if(data.op==='browse')return {id,kind:'browse',input:[data.view??'',data.goal]}
   if(data.op==='feed')return {id,kind:'feed' as const,input:[data.action]}
   if('url' in data)return {id,kind:'visit' as const,input:[data.op,data.url]}
   const kind:DesktopTask['kind']=data.op==='assist'?
@@ -37,11 +42,11 @@ export function terminalTurn(turns:RuntimeTurns<DesktopTask>,s:Context,id:string
   }
 }
 
-type Progress=(step:DesktopTask['step'])=>Promise<void>
+export type Access=(view?:string)=>Promise<string|undefined>
 // A completed navigation is distinct from verification of the video player.
 // A successful wheel dispatch alone never confirms the item has changed.
 export async function directRound(browser:LocalDesktopBrowser,data:DirectIntent,signal:AbortSignal,
-  check:()=>Promise<void>,progress?:Progress){
+  check:()=>Promise<void>,progress?:Progress,access?:Access){
   async function before(step:DesktopTask['step']){
     signal.throwIfAborted()
     await progress?.(step)
@@ -52,25 +57,46 @@ export async function directRound(browser:LocalDesktopBrowser,data:DirectIntent,
     await before('navigating')
     await browser.open(data.url,{reuse:true,signal})
     await progress?.('navigated')
-    if(data.op!=='site'||data.url!=='https://www.douyin.com/')return
-  }
+    const resumed=await access?.()
+    if(data.op!=='site'||data.url!=='https://www.douyin.com/'){
+      // Client-side login sheets can mount just after DOMContentLoaded.
+      if(access&&!resumed&&data.url){
+        await wait(600,undefined,{signal})
+        await access()
+      }
+      return
+    }
+  }else await access?.()
   const action=data.op==='feed'?data.action:'inspect'
   await before(action==='inspect'?'checking_feed':'switching_feed')
-  const feed=await browser.feed(action,signal)
+  let feed=await browser.feed(action,signal,access)
+  if((feed.state==='login'||feed.state==='verification')&&await access?.()){
+    // A gate may have appeared after a wheel dispatch. Never repeat the wheel.
+    await before('checking_feed')
+    feed=await browser.feed('inspect',signal)
+  }
   if(action!=='inspect'&&!feed.changed&&(feed.state==='playing'||feed.state==='paused'))
     return {state:'unchanged' as const,changed:false}
   return feed
 }
 
 export async function pageRound(browser:LocalDesktopBrowser,data:PageIntent,signal:AbortSignal,
-  check:()=>Promise<void>,progress?:Progress){
-  const {view}=data
-  async function operation(navigate:boolean,invoke:()=>Promise<DesktopObservation>){
+  check:()=>Promise<void>,progress?:Progress,access?:Access){
+  const view=await access?.(data.view)??data.view
+  async function operation(navigate:boolean,invoke:(visited:Visit)=>Promise<DesktopObservation>){
     signal.throwIfAborted()
     await progress?.(navigate?'opening':'reading')
     await check()
     signal.throwIfAborted()
-    const result=await invoke()
+    let reached:{url:string;label:string}|undefined
+    let result=await invoke((url,label)=>{reached={url,label}})
+    if(access&&result.state==='blocked'&&(!navigate||reached)){
+      const current=await access()
+      if(current&&(!reached||await browser.position(current,signal)===reached.url)){
+        const fresh=await browser.observe(current,undefined,signal)
+        result=fresh.state==='seen'&&reached?{...fresh,state:'opened',target:reached.label}:fresh
+      }
+    }
     // Keep a confirmed navigation even if the subsequent summary is cancelled.
     if(result.state==='opened')await progress?.('opened')
     await check()
@@ -79,31 +105,47 @@ export async function pageRound(browser:LocalDesktopBrowser,data:PageIntent,sign
     return result
   }
   if(data.op==='observe'){
-    const observation=await operation(!!data.target,()=>browser.observe(view,data.target,signal))
+    const observation=await operation(!!data.target,visited=>browser.observe(view,data.target,signal,visited))
     return {observation}
   }
   return investigateDesktop(data.goal,{
     readView:()=>operation(false,()=>browser.observe(view,undefined,signal)),
     openVisible:allowsPageNavigation(data.goal)?
-      ref=>operation(true,()=>browser.follow(view,ref,signal)):undefined
+      ref=>operation(true,visited=>browser.follow(view,ref,signal,visited)):undefined
   },signal)
 }
 
 // The browser serializes physical input. This function owns only the accepted
 // operation, independently of the HTTP connection that first submitted it.
 export async function trackedRound(turns:RuntimeTurns<DesktopTask>,s:Context,id:string,browser:LocalDesktopBrowser,
-  data:PageIntent|DirectIntent,signal:AbortSignal,check:()=>Promise<void>,stopped:AbortSignal){
+  data:PageIntent|DirectIntent|BrowseIntent,signal:AbortSignal,check:()=>Promise<void>,stopped:AbortSignal,handoff?:BrowserHandoff){
   const release=data.op==='assist'&&allowsPageNavigation(data.goal)?browser.retainDocument(data.view):undefined
   try{
     const progress:Progress=async step=>{await turns.step(s,id,step)}
+    const access:Access|undefined=handoff?async view=>{
+      await check()
+      const checkpoint=await browser.checkpoint(signal,view)
+      if(!checkpoint)return
+      const live=await handoff.wait(checkpoint,progress,signal)
+      await check()
+      await progress('checking')
+      return live
+    }:undefined
+    if(data.op==='browse'){
+      if(!access)throw Error('连续浏览需要可接管的云电脑。')
+      const {complete,reply,feed}=await browseDesktop(browser,data,signal,check,progress,access)
+      await check()
+      const task=await turns.finish(s,id,complete?'done':'failed',complete?'summarized':'incomplete')
+      return {task,reply,feed}
+    }
     if(!('view' in data)){
-      const feed=await directRound(browser,data,signal,check,progress)
+      const feed=await directRound(browser,data,signal,check,progress,access)
       await check()
       const verified=!feed||feed.state==='playing'||feed.state==='paused'
       const task=await turns.finish(s,id,verified?'done':'failed',feed?.state??'navigated')
       return {task,feed}
     }
-    const result=await pageRound(browser,data,signal,check,progress)
+    const result=await pageRound(browser,data,signal,check,progress,access)
     await check()
     const outcome='outcome' in result?result.outcome:undefined
     const step=outcome==='summary_unavailable'&&result.observation.state==='opened'?
@@ -112,7 +154,8 @@ export async function trackedRound(turns:RuntimeTurns<DesktopTask>,s:Context,id:
     const task=await turns.finish(s,id,failed?'failed':'done',step)
     return {...result,task}
   }catch(error){
-    await turns.finish(s,id,stopped.aborted?'stopped':signal.aborted?'interrupted':'failed').catch(()=>{})
+    await turns.finish(s,id,stopped.aborted?'stopped':signal.aborted?'interrupted':'failed',
+      error instanceof HandoffTimeout?'handoff_timeout':undefined).catch(()=>{})
     throw error
   }finally{release?.()}
 }

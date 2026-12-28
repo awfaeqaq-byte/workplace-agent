@@ -11,7 +11,7 @@ const receipt=attempt.extend({fingerprint:z.string().regex(/^[a-f0-9]{64}$/)})
 export const submitted={attempt:attempt.optional()}
 export const submissions=z.strictObject({through:time.optional(),entries:z.array(receipt).max(capacity)}).optional()
 type Device={submissions?:z.infer<typeof submissions>}
-type Command=Extract<PeerCommand,{op:'investigate'|'delegate'}>|
+type Command=Extract<PeerCommand,{op:'investigate'|'delegate'|'autonomy'}>|
   {op:'permit';from:string;question:string;answer:string;attempt?:PeerAttempt}
 
 export function expireSubmissions(device:Device){
@@ -36,7 +36,7 @@ export function checkSubmission(device:Device,revision:number,cmd:Command){
   const expired='这次操作已过期，请刷新并重新确认。'
   if(issuedAt<=now-lifetime||issuedAt>now+60_000)fail(409,expired)
   const fields=cmd.op==='investigate'?[cmd.id,cmd.source]:cmd.op==='delegate'?
-    [cmd.from,cmd.source,cmd.mode]:[cmd.from,cmd.question,cmd.answer]
+    [cmd.from,cmd.source,cmd.mode]:cmd.op==='autonomy'?[cmd.from,cmd.source,cmd.id]:[cmd.from,cmd.question,cmd.answer]
   const fingerprint=createHash('sha256').update(JSON.stringify([revision,id,issuedAt,cmd.op,...fields])).digest('hex')
   const history=device.submissions
   const previous=history?.entries.find(entry=>entry.id===id)

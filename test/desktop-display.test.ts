@@ -88,6 +88,18 @@ test('云电脑画面 · 私有窗口实时出图，用户可直接操作，登�
   await assert.rejects(browser.input(a.view,{kind:'key',key:'Space'}))
 })
 
+test('云电脑画面 · 手动拖动传递本人轨迹，页面改变后不接受旧轨迹',local,async t=>{
+  const {browser,page}=await setup(t)
+  const {view}=await sample(browser)
+  await page.evaluate(`window.events=[];for(const type of ['mousedown','mousemove','mouseup'])addEventListener(type,e=>events.push([type,e.clientX,e.clientY,e.buttons]))`)
+  const points=[{x:.25,y:.25},{x:.5,y:.5},{x:.75,y:.25}]
+  await browser.input(view,{kind:'drag',points})
+  assert.deepEqual(await page.evaluate('events.slice(-4)'),[
+    ['mousedown',300,190,1],['mousemove',600,380,1],['mousemove',900,190,1],['mouseup',900,190,0]])
+  await page.reload()
+  await assert.rejects(browser.input(view,{kind:'drag',points}))
+})
+
 test('云电脑画面 · 切换网页和标签后不沿用旧画面、输入或网址中的私有参数',local,async t=>{
   const {browser,context,page}=await setup(t)
   const a=await sample(browser)

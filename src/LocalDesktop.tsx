@@ -1,6 +1,7 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowUpRight,ChevronRight,ClipboardList,FileText,FolderOpen,Globe2,LoaderCircle,Play,RefreshCw,Square,Terminal,Upload,X} from 'lucide-react'
-import {desktopAddress,type DesktopIntent,type DesktopJob,type DesktopPage,type DesktopPlan,type DesktopState,type DesktopTask} from '../shared/desktop.ts'
+import {desktopAddress,type DesktopHandoff,type DesktopIntent,type DesktopJob,type DesktopPage,type DesktopPlan,type DesktopState,type DesktopTask} from '../shared/desktop.ts'
+import {desktopBrowseIntent} from '../shared/desktop-view-intent.ts'
 import {maxText} from '../shared/computer.ts'
 import {textFile} from '../shared/workspace.ts'
 import type {SavedFile} from '../shared/computer.ts'
@@ -25,10 +26,11 @@ function status(job:DesktopJob){
   if(job.reason==='exited')return job.code===0?'已完成':'执行失败'
   return {stopped:'已停止',running:'运行中',failed:'启动失败',timeout:'运行超时',output_limit:'输出超限'}[job.reason]
 }
-async function request<T>(revision:number,body:{op:string;id?:string},signal:AbortSignal):Promise<T>{
+async function request<T>(revision:number,body:{op:string;id?:string;interactive?:boolean;token?:string;view?:string},signal:AbortSignal):Promise<T>{
   const response=await workspaceFetch('/v1/chat/desktop',{method:'POST',body:JSON.stringify(body),
     headers:{'content-type':'application/json','x-session-revision':String(revision)},
-    signal:AbortSignal.any([signal,AbortSignal.timeout(body.op==='plan'||body.op==='assist'?135000:45000)])})
+    signal:AbortSignal.any([signal,AbortSignal.timeout(body.interactive?490000:body.op==='plan'||body.op==='assist'?135000:45000)])})
+  if(response.status===204)return undefined as T
   const data=await response.json()
   if(!response.ok)throw Object.assign(new Error(data.message||'本机服务未响应，请刷新。'),{status:response.status})
   return data
@@ -139,6 +141,9 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
   const tracking=useRef<{id:string;job:string}|undefined>(undefined)
   const [state,setState]=useState<DesktopState>()
   const [task,setTask]=useState<DesktopTask>()
+  const [hold,setHold]=useState<DesktopHandoff&{id:string}>()
+  const [resuming,setResuming]=useState(false)
+  const handoff=task?.state==='running'&&hold?.id===task.id?hold:undefined
   const [dismissed,setDismissed]=useState('')
   const [submitting,setSubmitting]=useState('')
   // Running terminal jobs already receive their receipt with the output poll.
@@ -167,16 +172,18 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     let timer:number,failures=0
     const read=async()=>{
       try{
-        const {task:next}=await request<{task:DesktopTask}>(revision,{op:'task',id:watching},AbortSignal.any([ac.signal,AbortSignal.timeout(5000)]))
+        const {task:next,handoff}=await request<{task:DesktopTask;handoff?:DesktopHandoff}>(revision,{op:'task',id:watching},AbortSignal.any([ac.signal,AbortSignal.timeout(5000)]))
         if(ac.signal.aborted)return
         if(next.id!==watching)throw Error('任务编号不匹配')
         failures=0
         setTask(next)
+        setHold(handoff?{...handoff,id:watching}:undefined)
+        if(handoff)setNow(Date.now())
         if(next.state!=='running'){
           if(!submitting)report(next.id,taskSummary(next)+(next.kind==='terminal'?'。':'。请核对当前画面。'))
           return
         }
-        if(submitting)report(next.id,taskSummary(next)+'…')
+        if(submitting)report(next.id,handoff?taskSummary(next)+'。完成后，在倒计时结束前点「我已完成，继续」。':taskSummary(next)+'…')
       }catch(error){
         // A status request can arrive before acceptance. Never resubmit here.
         if(ac.signal.aborted)return
@@ -194,6 +201,25 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     timer=window.setTimeout(read,200)
     return ()=>{ac.abort();clearTimeout(timer)}
   },[watching,submitting,revision,report])
+  useEffect(()=>{
+    if(!handoff?.token||!shown)return
+    setMode('open')
+    setPreview(undefined)
+  },[handoff?.token,shown])
+  async function resumeTask(){
+    if(!handoff||resuming)return
+    if(!shown||!liveView.current||document.hidden){
+      setMode('open');setPreview(undefined)
+      setIssue('请先恢复云电脑浏览器的实时画面，核对后再继续。')
+      return
+    }
+    setResuming(true);setIssue('')
+    try{
+      await request<void>(revision,{op:'resume',id:handoff.id,token:handoff.token,view:liveView.current},AbortSignal.timeout(8000))
+      setHold(old=>old?.token===handoff.token?undefined:old)
+    }catch{setIssue('原页面仍需登录或验证，或画面已变化。请核对后再继续。')}
+    finally{setResuming(false)}
+  }
   async function cancelTask(id:string){
     try{
       const {task:next}=await request<{task:DesktopTask}>(revision,{op:'cancel',id},AbortSignal.timeout(12000))
@@ -245,7 +271,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     current.current=controller
     if(!poll){setBusy(data.op);setIssue('')}
     if(data.op==='plan')proposing.current=String(data.id)
-    const pageRequest=fromChat&&(data.op==='observe'||data.op==='assist')
+    const pageRequest=fromChat&&(data.op==='observe'||data.op==='assist'||data.op==='browse')
     const direct=data.op==='run'?state?.terminalTaskSupported:state?.operationsSupported&&['open','site','feed'].includes(data.op)
     // Each deliberate send gets an ID before the first network request.
     // Manual address-bar input has no chat bubble and owns a separate ID.
@@ -270,7 +296,8 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
       setTask(undefined)
     }else if(pageRequest)assistance.current=fromChat.id
     try{
-      const body=data.op==='plan'?{op:'plan',goal:data.goal}:operationId?{...data,operationId}:data
+      const interactive=operationId&&data.op!=='run'&&state?.handoffSupported
+      const body=data.op==='plan'?{op:'plan',goal:data.goal}:operationId?{...data,operationId,...(interactive?{interactive:true}:{})}:data
       const response=await request<DesktopState|DesktopPlan|DesktopPage|{replayed:true;task:DesktopTask}|{base64:string;digest:string}|{saved:SavedFile[]}>(revision,body,controller.signal)
       if(controller.signal.aborted)return
       if('replayed' in response){
@@ -360,7 +387,8 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
             if(result.task.id!==operationId)throw Error('任务编号不匹配')
             accepted(operationId)
             setTask(result.task)
-            report(operationId,taskSummary(result.task)+(data.op==='run'?'。请核对终端和文件。':'。请核对当前画面。'))
+            const detail=data.op==='browse'&&result.task.state==='failed'&&e instanceof Error&&'status' in e&&(e.status===409||e.status===422)
+            report(operationId,detail?message:taskSummary(result.task)+(data.op==='run'?'。请核对终端和文件。':'。请核对当前画面。'))
           }catch{
             if(controller.signal.aborted)return
             report(operationId,(data.op==='run'?'没有确认命令结果。':'没有确认浏览结果。')+message)
@@ -394,7 +422,11 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
       // direction can issue it. Reopening, reconnecting and polling never do.
       if(!state&&!issue&&shown)return
       handled.current=id
-      const unavailable='view' in gesture?!state?.observationSupported:
+      if(gesture.op==='browse'&&desktopBrowseIntent(gesture.goal)?.visual&&!state?.visionSupported){
+        report(id,'本机尚未配置视觉定位模型。可以直接告诉我链接上显示的文字。')
+        return
+      }
+      const unavailable=gesture.op==='browse'?!state?.browsingSupported:'view' in gesture?!state?.observationSupported:
         (gesture.op==='site'||gesture.op==='feed')&&!state?.feedSupported
       if(!shown||!state||unavailable||running||busy||watching){
         report(id,!shown?'云电脑已收起，未操作浏览器。':busy||running||watching?'上一项操作还没结束，请稍后重新发送。':
@@ -470,8 +502,10 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     <button onClick={()=>{current.current?.abort();report(proposing.current,'已取消生成，未执行任何操作。')}}>取消生成</button>
   </div>:null
   return <section aria-label="云电脑" className="ld-root" ref={root} hidden={!shown}>
-    <DesktopShell requestId={invocation.id} owner={owner} state={state} app={mode} select={select} close={close} refresh={refresh}
-      progress={task&&task.id!==dismissed&&<DesktopTaskBar task={task} cancel={()=>void cancelTask(task.id)} dismiss={()=>setDismissed(task.id)}/>}
+    <DesktopShell requestId={handoff?.token??invocation.id} owner={owner} state={state} app={mode} select={select} close={close} refresh={refresh}
+      progress={task&&task.id!==dismissed&&<DesktopTaskBar task={task} cancel={()=>void cancelTask(task.id)} dismiss={()=>setDismissed(task.id)}
+        resume={handoff?()=>void resumeTask():undefined} resuming={resuming}
+        remaining={handoff?Math.max(0,Math.ceil((handoff.expiresAt-now)/1000)):undefined}/>}
       minimize={()=>{activeGesture.current='';onFeed(false)}} issue={failure} busy={!!busy} preview={path=>void send({op:'file',path})}>
         <div className="ld-main">
           {summary&&mode===proposal.current?.action&&<p className="ld-summary">{summary}</p>}
@@ -488,7 +522,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
             </div>
           </>}
           {mode==='open'&&<DesktopBrowser revision={revision} shown={shown&&!preview} connected={!!state?.connected} onView={changeView}
-            screenSupported={!!state?.screenSupported} busy={busy||(watching?'assist':'')} disabled={disabled} navigation={navigation}
+            screenSupported={!!state?.screenSupported} busy={busy||(watching?'assist':'')} human={!!handoff&&!resuming} disabled={disabled} navigation={navigation}
             issue={setIssue} url={url} change={value=>{delete manual.current.open;setUrl(value);if(proposal.current?.action==='open')discardProposal()}}
             open={open} read={()=>void send({op:'read'})} close={()=>void send({op:'close'})}/>}
           {preview&&<div className="ld-preview" role="region" aria-label="文件预览">

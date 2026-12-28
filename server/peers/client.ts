@@ -4,6 +4,8 @@ import {join} from 'node:path'
 import {z} from 'zod'
 import type {PeerTasks} from '../../shared/peer-work.ts'
 import {label,asMember,workActions,workFields,workRuntime,type Investigate} from './work.ts'
+import {autonomyActions,autonomyFields,autonomyRuntime,autonomySnapshot,claimManual,permitsWork,projectTasks} from './autonomy.ts'
+import {followUp,planFollowUp,stopAfterCancel,wantsFollowUp} from './follow-up.ts'
 import {sensitive} from '../chat/content.ts'
 import {fail,type Context} from '../store.ts'
 import {inviteCode,peerAdmin,peerInvite} from './admin.ts'
@@ -22,9 +24,9 @@ export function peerOrigin(input:string){
 const text=(limit:number)=>z.string().trim().min(1).max(limit).refine(x=>x.isWellFormed()&&!sensitive(x))
 const question=text(300),answer=text(600)
 export const peerAction=z.discriminatedUnion('op',[
-  ...workActions,
+  ...workActions,...autonomyActions,
   z.strictObject({op:z.literal('join'),code:inviteCode,origin:z.string().max(266).optional()}),
-  z.strictObject({...asMember,op:z.literal('ask'),to:label,id:z.uuid(),question}),
+  z.strictObject({...asMember,op:z.literal('ask'),to:label,id:z.uuid(),question,followUp:followUp.optional()}),
   z.strictObject({...asMember,op:z.literal('reply'),id:z.uuid(),answer}),
   z.strictObject({...asMember,op:z.literal('cancel'),id:z.uuid()}),
   z.strictObject({...asMember,...submitted,op:z.literal('permit'),from:label,question,answer}),
@@ -70,7 +72,7 @@ const permission=z.strictObject({
 })
 const binding=z.strictObject({
   origin:z.string(),tenant:z.string(),actor:z.enum(['lin','director']),token:z.string().regex(/^[a-f0-9]{64}$/),
-  pending:z.string().optional(),name:label.optional(),permit:permission.optional(),submissions,...workFields,
+  pending:z.string().optional(),name:label.optional(),permit:permission.optional(),submissions,...workFields,...autonomyFields,
 })
 type Binding=z.infer<typeof binding>
 type Rule=Pick<z.infer<typeof permission>,'id'|'from'|'question'|'after'|'until'|'seen'>
@@ -176,6 +178,8 @@ export function peerClient(root:string,endpoint:string|undefined,
       delete b.work
       delete b.delegate
       delete b.permit
+      delete b.grants
+      delete b.followUps
       await save(b)
     }else if(data.status!==200)throw new Offline(unavailable)
     confirmed(data.status)
@@ -183,24 +187,28 @@ export function peerClient(root:string,endpoint:string|undefined,
     if(!box)throw new Offline(unavailable)
     return box
   }
-  const runtime=workRuntime<Binding>({read,save,sync,authorized,signal:stop.signal,
+  const runtime=workRuntime<Binding>({read,save,sync,authorized,signal:stop.signal,claimManual,permitsWork,
     exclusive:fn=>serial(fn,true),
     reply:async(b,id,answer)=>{confirmed((await send('reply',{id,answer},b)).status)}
   },investigate)
+  const autonomy=autonomyRuntime<Binding>({sync,save,authorized,enqueue:runtime.enqueue,drop:runtime.drop,
+    post:async(b,op,fields)=>{confirmed((await send(op,fields,b)).status)}
+  })
   const empty={enabled:true,origin:fixed,tickets:[],peers:[]}
   const summary=(b:Binding)=>b.permit&&{question:b.permit.question,from:b.permit.from,expires:b.permit.expires}
-  async function view(b:Binding){
+  async function view(b:Binding,rev:number){
     const local={...empty,origin:b.origin,peerBinding:viewLabel(b)}
     try{
       const box=await sync(b)
-      if(runtime.reconcile(b,box))await save(b)
+      const changed=autonomy.reconcile(b,box)
+      if(runtime.reconcile(b,box)||changed)await save(b)
       const {name,peers,tickets}=box
-      return {...local,name,peers,tickets,canInvite:await admin.allowed(b),permit:summary(b),...runtime.snapshot(b)}
+      return {...local,name,peers,tickets,canInvite:await admin.allowed(b),permit:summary(b),...runtime.snapshot(b),autonomy:autonomySnapshot(b,rev,box)}
     }catch(e){
       if((e as {statusCode?:number}).statusCode===422){
         return {...local,name:b.name,revoked:true,offline:true}
       }
-      if(e instanceof Offline)return {...local,name:b.name,offline:true,...runtime.snapshot(b,true),
+      if(e instanceof Offline)return {...local,name:b.name,offline:true,...runtime.snapshot(b,true),autonomy:autonomySnapshot(b,rev),
         permit:b.permit&&{from:b.permit.from,expires:b.permit.expires,question:''}}
       throw e
     }
@@ -245,31 +253,45 @@ export function peerClient(root:string,endpoint:string|undefined,
       b.name=joined.data.name
       delete b.pending
       await save(b)
-      return view(b)
+      return view(b,s.rev)
     }
     if(!b?.name){
       if(cmd)fail(409,'请先加入小组。')
       return b?.pending?{...empty,origin:b.origin,pending:true,peerBinding:viewLabel(b)}:empty
     }
     let changed=runtime.expire(b,s.rev)
+    if(autonomy.expire(b,s.rev))changed=true
     if(b.permit&&(b.permit.revision!==s.rev||b.permit.expires<=Date.now()||b.permit.expires>Date.now()+grantDuration)){
       delete b.permit;changed=true
     }
     if(expireSubmissions(b)||changed)await save(b)
-    if(!cmd)return view(b)
+    if(!cmd)return view(b,s.rev)
     if(cmd.op==='ask'||cmd.op==='reply'||cmd.op==='cancel'){
-      const {op,as:_member,...fields}=cmd
-      const result=await send(op,fields,b)
-      confirmed(result.status)
-      if(op==='reply'||op==='cancel'){
+      if(cmd.op==='ask'){
+        const {id,to,question}=cmd
+        if(wantsFollowUp(b,cmd)){
+          const box=await sync(b)
+          if(!await authorized(b.tenant,b.actor,s.rev))fail(409,'身份已更新，请刷新后重试。')
+          planFollowUp(b,cmd,s.rev,box)
+          await save(b)
+        }
+        confirmed((await send('ask',{id,to,question},b)).status)
+      }else{
+        const {op,as:_member,...fields}=cmd
+        confirmed((await send(op,fields,b)).status)
+        if(op==='cancel')stopAfterCancel(b,cmd)
         runtime.drop(b,cmd.id)
         await save(b)
       }
-      return view(b)
+      return view(b,s.rev)
     }
-    const receipt=cmd.op==='investigate'||cmd.op==='delegate'||cmd.op==='permit'?checkSubmission(b,s.rev,cmd):undefined
-    if(receipt==='replayed')return {...await view(b),replayed:true}
-    if(cmd.op==='revoke'){
+    const receipt=cmd.op==='investigate'||cmd.op==='delegate'||cmd.op==='permit'||cmd.op==='autonomy'?checkSubmission(b,s.rev,cmd):undefined
+    if(receipt==='replayed')return {...await view(b,s.rev),replayed:true}
+    if((cmd.op==='delegate'||cmd.op==='permit')&&b.grants?.some(g=>g.from===cmd.from))
+      fail(409,'请先关闭该联系人的自主协作。')
+    if(cmd.op==='autonomy'||cmd.op==='stopAutonomy'||cmd.op==='stopFollowUp'){
+      await autonomy.manage(b,s.rev,cmd)
+    }else if(cmd.op==='revoke'){
       delete b.permit
     }else if(cmd.op==='permit'){
       if(b.delegate)fail(409,'请先撤销后台调查授权。')
@@ -285,7 +307,7 @@ export function peerClient(root:string,endpoint:string|undefined,
     }
     recordSubmission(b,receipt)
     await save(b)
-    return view(b)
+    return view(b,s.rev)
   }
   async function automatic(b:Binding){
     const p=b.permit
@@ -336,7 +358,7 @@ export function peerClient(root:string,endpoint:string|undefined,
       const result=await poll(s)
       if(!result)return {items:[]}
       if(!result.box)return {items:[],offline:true}
-      return {items:runtime.tasks(result.device,result.box,s.rev)}
+      return {items:projectTasks(runtime.tasks(result.device,result.box,s.rev),autonomySnapshot(result.device,s.rev,result.box))}
     }),
     invite:(s:Context,input:unknown,expected?:string)=>serial(async()=>{
       const cmd=peerInvite.parse(input)
@@ -368,8 +390,10 @@ export function peerClient(root:string,endpoint:string|undefined,
       // A fixed reply can itself be waiting for the network. Local retention
       // and interrupted-run checks must not depend on that request succeeding.
       const changed=runtime.expire(b)
-      if(expireSubmissions(b)||changed)await save(b)
+      const expired=autonomy.expire(b)
+      if(expireSubmissions(b)||changed||expired)await save(b)
       await automatic(b)
+      await autonomy.pump(b)
       if(!investigate)return
       try{await runtime.pump(b)}
       catch(e){

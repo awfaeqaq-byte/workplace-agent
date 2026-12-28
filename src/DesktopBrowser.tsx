@@ -5,21 +5,21 @@ import {workspaceFetch} from './workspace-intent.ts'
 
 type Props={
   revision:number;shown:boolean;connected:boolean;disabled:boolean;busy:string;screenSupported:boolean
-  url:string;change:(s:string)=>void;open:()=>void;read:()=>void;close:()=>void
+  url:string;change:(s:string)=>void;open:()=>void;read:()=>void;close:()=>void;human?:boolean
   issue:(message:string)=>void;navigation:string;onView:(view:string,stop:boolean)=>void
 }
 type Phase='live'|'paused'|'loading'|'offline'
 const phases={live:'实时',paused:'已暂停',loading:'连接中',offline:'已断开'}
 
-export function DesktopBrowser({revision,shown,connected,disabled,busy,screenSupported,url,change,open,read,close,issue,navigation,onView}:Props){
+export function DesktopBrowser({revision,shown,connected,disabled,busy,screenSupported,url,change,open,read,close,issue,navigation,onView,human}:Props){
   const [frame,setFrame]=useState<{phase:Phase;host:string;view:string}>({phase:'loading',host:'',view:''})
   const [paused,setPaused]=useState(false)
   const [moving,setMoving]=useState(false)
   const [full,setFull]=useState(false)
   const bar=useRef<HTMLFormElement>(null)
   const pending=useRef<AbortController|null>(null)
-  const loading=busy==='open'||busy==='site'
-  const display=screenSupported&&(connected||loading)
+  const loading=!human&&(busy==='open'||busy==='site')
+  const display=screenSupported&&(connected||loading||busy==='browse'||!!human)
   const active=shown&&display&&!paused
   // A minimized window unmounts the screen. Never keep its last UUID as
   // a substitute for a live, visible document.
@@ -35,15 +35,22 @@ export function DesktopBrowser({revision,shown,connected,disabled,busy,screenSup
     return ()=>document.removeEventListener('fullscreenchange',sync)
   },[])
   useEffect(()=>{
-    if((!shown||!connected)&&full&&document.fullscreenElement)void document.exitFullscreen().catch(()=>{})
-  },[shown,connected,full])
+    if((!shown||!connected&&!human)&&full&&document.fullscreenElement)void document.exitFullscreen().catch(()=>{})
+  },[shown,connected,human,full])
+  useEffect(()=>{
+    if(!human)return
+    setPaused(false)
+    // Reveal the handoff controls above the window once on entry.
+    if(document.fullscreenElement&&bar.current?.closest('.ld-win-open')===document.fullscreenElement)
+      void document.exitFullscreen().catch(()=>{})
+  },[human])
   async function toggleFull(){
     try{
       if(full)await document.exitFullscreen()
       else await bar.current?.closest('.ld-win-open')?.requestFullscreen()
     }catch{issue('当前浏览器无法进入全屏，可使用窗口右上角的最大化按钮。')}
   }
-  const readOnly=disabled&&busy!=='assist'
+  const readOnly=disabled&&!human&&busy!=='assist'&&busy!=='browse'
   const canMove=active&&frame.phase==='live'&&!!frame.view&&!moving&&!readOnly
   async function travel(action:'back'|'forward'|'reload'){
     if(!canMove||pending.current)return
@@ -97,9 +104,9 @@ export function DesktopBrowser({revision,shown,connected,disabled,busy,screenSup
       </span>
       <span className="ld-host" title={display?frame.host:''}>{display?frame.host||(
         loading?'正在打开网页…':frame.phase==='live'?'空白页':''):'画面仅在本机显示'}</span>
+      {display&&(connected||human)&&document.fullscreenEnabled&&<button aria-label={full?'退出全屏':'全屏查看网页'} title={full?'退出全屏':'全屏查看网页'}
+        onClick={()=>void toggleFull()}>{full?<Minimize size={14}/>:<Maximize size={14}/>}</button>}
       {connected&&<>
-        {display&&document.fullscreenEnabled&&<button aria-label={full?'退出全屏':'全屏查看网页'} title={full?'退出全屏':'全屏查看网页'}
-          onClick={()=>void toggleFull()}>{full?<Minimize size={14}/>:<Maximize size={14}/>}</button>}
         {display&&<button aria-label={paused?'恢复实时画面':'暂停实时画面'} title={paused?'恢复实时画面':'暂停实时画面'}
           onClick={()=>setPaused(!paused)}>{paused?<Play size={14}/>:<Pause size={14}/>}</button>}
         <button aria-label="读取当前可见文字" title="读取当前可见文字" disabled={disabled||moving||paused} onClick={read}><ScanText size={15}/><span>提取文字</span></button>

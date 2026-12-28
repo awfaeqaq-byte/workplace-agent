@@ -1,3 +1,4 @@
+import type {PeerAutonomyCommand} from './peer-autonomy.ts'
 // Only the paired owner sees this projection. Nothing here is a relay command.
 export const peerSources=['question','project','runtime','both'] as const
 export type PeerSource=typeof peerSources[number]
@@ -16,8 +17,9 @@ export type PeerTask={
 }
 export type PeerTasks={items:PeerTask[];offline?:boolean}
 export type PeerAttempt={id:string;issuedAt:number}
-export type PeerCommand=
+export type PeerWorkCommand=
   |{op:'investigate';id:string;source:PeerSource;attempt?:PeerAttempt}
   |{op:'discard';id:string}
   |{op:'delegate';from:string;source:PeerSource;mode:PeerMode;attempt?:PeerAttempt}
   |{op:'undelegate';id:string}
+export type PeerCommand=PeerWorkCommand|PeerAutonomyCommand

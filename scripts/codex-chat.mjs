@@ -97,7 +97,7 @@ async function ensureRunning(){
   await free()
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>
     ['PATH','HOME','USER','LOGNAME','LANG','LC_ALL','TMPDIR','CODEX_HOME','SSL_CERT_FILE','SSL_CERT_DIR','NEXUS_CODEX_BIN','NEXUS_LIVEKIT_BIN','NEXUS_PEER_ORIGIN',
-      'NEXUS_FEISHU_APP_ID','NEXUS_FEISHU_APP_SECRET'].includes(k)))
+      'NEXUS_DESKTOP_VISION_PORT','NEXUS_DESKTOP_VISION_MODEL','NEXUS_FEISHU_APP_ID','NEXUS_FEISHU_APP_SECRET'].includes(k)))
   // A checkout can opt in once. No public endpoint is built into the app.
   if(env.NEXUS_PEER_ORIGIN===undefined){
     const local=await readFile(join(root,'.local','peer-origin'),'utf8').catch(e=>{

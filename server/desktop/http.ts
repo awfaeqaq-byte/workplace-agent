@@ -14,6 +14,8 @@ import {sensitive} from '../chat/content.ts'
 import {localRoot} from '../postgres.ts'
 import {fail,type Context} from '../store.ts'
 import {LocalDesktopBrowser} from './browser.ts'
+import {BrowserHandoff} from './handoff.ts'
+import {visionConfig} from './vision.ts'
 import {RuntimeTurns} from '../runtime/turns.ts'
 import {directRound,pageRound,submission,terminalTurn,trackedRound} from './turn.ts'
 import {listDesktopFiles,readDesktopFile,writeDesktopFile} from './files.ts'
@@ -24,13 +26,15 @@ const endpoint='/v1/chat/desktop'
 const confirm={ticket:z.uuid(),confirmed:z.literal(true)}
 const taskId=z.uuid().toLowerCase()
 const operation={...confirm,operationId:taskId.optional()}
-const onView={...operation,view:z.uuid()}
+const browserOperation={...operation,interactive:z.literal(true).optional()}
+const onView={...browserOperation,view:z.uuid()}
 const pageRequest=(limit:number)=>z.string().trim().min(1).max(limit).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).refine(value=>!sensitive(value))
 const coordinate=z.number().min(0).max(1)
 const point={x:coordinate,y:coordinate}
 const delta=z.number().min(-2000).max(2000)
 const userInput=z.discriminatedUnion('kind',[
   z.strictObject({kind:z.enum(['click','move']),...point}),
+  z.strictObject({kind:z.literal('drag'),points:z.array(z.strictObject(point)).min(2).max(128)}),
   z.strictObject({kind:z.literal('wheel'),...point,deltaX:delta,deltaY:delta}),
   z.strictObject({kind:z.literal('key'),key:z.enum(desktopKeys)}),
   z.strictObject({kind:z.literal('text'),text:z.string().min(1).max(256).regex(/^[^\p{Cc}]+$/u)}),
@@ -41,10 +45,12 @@ const input=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('tasks')}),
   z.strictObject({op:z.literal('task'),id:taskId}),
   z.strictObject({op:z.literal('cancel'),id:taskId}),
+  z.strictObject({op:z.literal('resume'),id:taskId,token:z.uuid(),view:z.uuid()}),
   z.strictObject({op:z.literal('frame'),view:z.uuid().optional(),seq:z.int().nonnegative().optional()}),
   z.strictObject({op:z.literal('input'),view:z.uuid(),input:userInput}),
   z.strictObject({op:z.literal('observe'),...onView,target:pageRequest(120).optional()}),
   z.strictObject({op:z.literal('assist'),...onView,goal:pageRequest(2000)}),
+  z.strictObject({op:z.literal('browse'),...confirm,interactive:z.literal(true),operationId:taskId,view:z.uuid().optional(),goal:pageRequest(1000)}),
   z.strictObject({op:z.literal('plan'),goal:z.string().trim().min(1).max(12000)}),
   z.strictObject({op:z.literal('run'),...operation,command:z.string().refine(visibleCommand)}),
   z.strictObject({op:z.literal('stop'),id:taskId}),
@@ -54,9 +60,9 @@ const input=z.discriminatedUnion('op',[
   reportSource.extend({op:z.literal('copy'),confirmed:z.literal(true)}),
   z.strictObject({op:z.literal('copyToWeb'),path:z.string().max(140),digest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}),
   z.strictObject({op:z.literal('reveal')}),
-  z.strictObject({op:z.literal('open'),...operation,url:z.string().trim().max(4096)}),
-  z.strictObject({op:z.literal('site'),...operation,url:z.string().max(128).refine(isKnownHomepage)}),
-  z.strictObject({op:z.literal('feed'),...operation,action:z.enum(['inspect','next','previous'])}),
+  z.strictObject({op:z.literal('open'),...browserOperation,url:z.string().trim().max(4096)}),
+  z.strictObject({op:z.literal('site'),...browserOperation,url:z.string().max(128).refine(isKnownHomepage)}),
+  z.strictObject({op:z.literal('feed'),...browserOperation,action:z.enum(['inspect','next','previous'])}),
   z.strictObject({op:z.literal('read')}),
   z.strictObject({op:z.literal('close')}),
 ])
@@ -81,7 +87,7 @@ class Desktop {
   worker?:{abort:AbortController;done:Promise<void>;rev?:number}
   busy?:Promise<unknown>
   takeover?:AbortController
-  pending?:{id:string;rev:number;abort:AbortController;accepted:ReturnType<RuntimeTurns<DesktopTask>['accept']>}
+  pending?:{id:string;rev:number;abort:AbortController;handoff?:BrowserHandoff;accepted:ReturnType<RuntimeTurns<DesktopTask>['accept']>}
   inputBusy=false
   reading=false
   available?:Promise<boolean>
@@ -133,10 +139,10 @@ class Desktop {
     if(!this.files)fail(422,'命令已结束，暂时无法核对专属文件。请刷新云电脑状态。')
     return {ticket:this.ticket,files:this.files,job:this.job?{...this.job}:null,task,available,connected:this.browser.connected,
       feedSupported:true,screenSupported:true,observationSupported:true,taskSupported:true,
-      operationsSupported:true,terminalTaskSupported:true}
+      operationsSupported:true,terminalTaskSupported:true,handoffSupported:true,browsingSupported:true,visionSupported:!!visionConfig()}
   }
 
-  async perform(data:Exclude<Request,{op:'plan'|'frame'|'input'|'task'|'tasks'|'cancel'}>,files:WorkFiles,signal:AbortSignal,recheck:()=>Promise<void>,readTask?:ReadTask){
+  async perform(data:Exclude<Request,{op:'plan'|'frame'|'input'|'task'|'tasks'|'cancel'|'resume'}>,files:WorkFiles,signal:AbortSignal,recheck:()=>Promise<void>,readTask?:ReadTask){
     const directory=await childFolder(this.root,'工作文件')
     signal.throwIfAborted()
     if(this.worker&&data.op!=='state'&&data.op!=='stop')fail(409,'请先等当前命令结束或停止任务。')
@@ -282,11 +288,20 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
       }).send(frame.jpeg)
     }
     await authorize(req.signal)
+    if(data.op==='resume'){
+      const pending=desk.pending
+      if(desk.inputBusy||pending?.id!==data.id||pending.rev!==s.rev||
+        !await pending.handoff?.resume(data.token,data.view,()=>authorize(req.signal)))
+        fail(409,'请先在原页面完成验证，确认画面更新后再继续。')
+      return reply.code(204).send()
+    }
     if(data.op==='input'){
       if(desk.inputBusy||desk.busy&&!desk.reading&&!desk.takeover||desk.worker)fail(409,'上一项操作尚未结束。')
       // Hover is incidental. A deliberate gesture takes priority over a
       // pending model choice. The browser serializes the actual input.
-      if(data.input.kind!=='move'&&desk.browser.hasFrame(data.view))desk.takeover?.abort()
+      const hold=desk.pending?.handoff
+      if(hold?.current&&(!hold.acceptingInput||desk.pending?.rev!==s.rev))fail(409,'正在核对当前画面。')
+      if(!hold?.current&&data.input.kind!=='move'&&desk.browser.hasFrame(data.view))desk.takeover?.abort()
       desk.inputBusy=true
       try{
         const signal=AbortSignal.any([desk.life.signal,req.signal])
@@ -325,7 +340,10 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
       }else if(desk.pending?.id===data.id)await desk.pending.accepted
       const task=await turns.get(s,data.id)
       if(!task)fail(404)
-      return {task}
+      await authorize(req.signal)
+      const pending=desk.pending
+      const handoff=pending?.id===data.id&&pending.rev===s.rev&&task.state==='running'?pending.handoff?.current:undefined
+      return handoff?{task,handoff}:{task}
     }
     if(data.op==='state'&&desk.pending){
       await desk.pending.accepted
@@ -341,6 +359,11 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
     }
     const submitted='operationId' in data?data:undefined
     const tracked=submitted?.operationId?submission(submitted.operationId,submitted):undefined
+    const interactive='interactive' in data&&data.interactive
+    if(interactive){
+      if(!tracked)fail(409,'交还操作需要任务编号。')
+      tracked.input.push('interactive')
+    }
     if(tracked&&('ticket' in data)&&(desk.busy||desk.worker||data.ticket!==desk.ticket)){
       if(desk.pending?.id===tracked.id)await desk.pending.accepted
       const prior=await turns.get(s,tracked.id,tracked)
@@ -350,7 +373,7 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
     if(desk.busy||desk.inputBusy&&data.op!=='state')fail(409,'云电脑操作尚未结束，请稍后再试。')
     const turn=tracked||data.op==='assist'||data.op==='observe'?new AbortController():undefined
     const cancel=()=>turn?.abort()
-    const signal=turn?AbortSignal.any([desk.life.signal,...(tracked?[]:[req.signal]),turn.signal,AbortSignal.timeout(130_000)]):desk.life.signal
+    const signal=turn?AbortSignal.any([desk.life.signal,...(tracked?[]:[req.signal]),turn.signal,AbortSignal.timeout(interactive?480_000:130_000)]):desk.life.signal
     const recheck=()=>authorize(signal)
     try{
       if(turn){
@@ -361,7 +384,8 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
       if(tracked&&turn&&submitted){
         if(desk.worker)fail(409,'请先等当前命令结束或停止任务。')
         const accepted=turns.accept(s,tracked)
-        desk.pending={id:tracked.id,rev:s.rev,abort:turn,accepted}
+        const handoff=interactive?new BrowserHandoff():undefined
+        desk.pending={id:tracked.id,rev:s.rev,abort:turn,accepted,handoff}
         desk.busy=accepted.then(async receipt=>{
           if(receipt.replayed)return receipt
           desk.ticket=randomUUID()
@@ -376,10 +400,11 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
             }
             return desk.snapshot(()=>turns.get(s,tracked.id))
           }
-          const output=await trackedRound(turns,s,tracked.id,desk.browser,submitted,signal,recheck,turn.signal)
+          const output=await trackedRound(turns,s,tracked.id,desk.browser,submitted,signal,recheck,turn.signal,handoff)
           return {...await desk.snapshot(),...output}
         })
       }else{
+        if(data.op==='browse')fail(409,'连续浏览需要已受理的任务。')
         desk.busy=desk.perform(data,new WorkFiles(pool,s),signal,recheck,data.op==='state'?()=>turns.get(s):undefined)
       }
       const result=await desk.busy

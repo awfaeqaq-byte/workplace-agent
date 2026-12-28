@@ -17,10 +17,14 @@ const jsonSchema=z.toJSONSchema(response)
 
 // Only these independently computed totals may ever be considered for automatic
 // disclosure. Model output never supplies the receipt or its numeric values.
-export function validReceipt(text:string,source:Source='both'){
+export function validReceipt(text:string,source:Source='both',requireAll=false){
   if(typeof text!=='string'||!text||text.length>300)return false
   const match=/^(本机Git近7天提交\d{1,10}次。)?(本岗执行中心任务\d{1,10}项，主动调查\d{1,10}项。)?$/u.exec(text)
-  return !!match&&(source==='both'||source==='project'&&!match[2]||source==='runtime'&&!match[1])
+  if(!match)return false
+  // One-off grants allow available totals. A standing grant must answer the
+  // exact question, so a missing Git history cannot yield a partial answer.
+  if(source==='both')return !requireAll||!!match[1]&&!!match[2]
+  return source==='project'&&!match[2]||source==='runtime'&&!match[1]
 }
 
 function restricted(text:string){

@@ -77,3 +77,60 @@
 .peer-studio{border-top:1px dashed var(--rule);padding-top:7px}
 .peer-studio label{display:flex;align-items:center;gap:6px;cursor:pointer}
 .peer-studio input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--green)}
+
+/* Shared by the contact thread and the group mailbox, including portal dialogs. */
+.pa-open,.pa-group,.pa-progress,.pa-grant b,.pa-target span{display:flex;align-items:center;gap:7px}
+.pa-open{min-height:36px;border:1px solid var(--rule);background:white;border-radius:9px;padding:6px 11px;
+  font-size:13px;color:var(--green);font-weight:550;white-space:nowrap}
+.pa-open[data-enabled],.pa-open:not(:disabled):hover{background:var(--light);border-color:#b0d7c6}
+.pa-open[data-enabled]::after{content:"";width:6px;height:6px;border-radius:50%;background:var(--green)}
+.pa-group{flex-wrap:wrap;gap:8px 12px}
+.pa-settings,.pa-settings label,.pa-grant,.pa-timeline,.pa-follow-preview{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.pa-settings{gap:16px;line-height:1.7;overflow-wrap:anywhere}
+.modal-head:has(+.modal-body .pa-settings) h2{overflow-wrap:anywhere}
+.pa-settings :is(select,button){min-height:40px}
+.pa-settings label{font-weight:550}
+.pa-settings select,.pa-settings blockquote{font-weight:400}
+.pa-settings select{width:100%;text-overflow:ellipsis}
+.pa-settings small{color:#526b66;font-size:13px}
+.pa-settings small svg{vertical-align:-2px;margin-right:5px}
+.pa-settings [role=alert],.pa-settings .pa-revoke{color:#9b3f22}
+.pa-settings .pa-revoke{border-color:#e6c2b7}
+.pa-settings blockquote{padding:8px 12px;border-left:2px solid #b3d7c7;background:#f5f8f6;
+  max-height:20dvh;overflow:auto;white-space:pre-wrap;color:var(--text)}
+.pa-grant,.pa-follow-preview{background:#f0f8f4;color:var(--text);padding:13px 15px;border-radius:11px}
+.pa-target input{margin:0;width:17px;height:17px}
+.pa-grant b,.pa-follow-preview b{color:var(--green)}
+.pa-follow-preview{font-size:13px;line-height:1.65;gap:5px}
+.pa-follow-preview strong{font-size:14px;color:var(--ink)}
+.pa-follow{max-width:100%;font-size:13px;color:var(--text);justify-self:start}
+.pa-follow:has(:checked:not([value=""])){background:var(--light);color:var(--green)}
+.pc-modes .pa-follow{margin-left:auto;background-color:transparent;border:0;min-height:32px;padding:4px}
+.pa-timeline{border-top:1px solid var(--rule);padding-top:15px}
+.pa-timeline article+article{border-top:1px dashed var(--rule);padding-top:8px}
+.pa-timeline article>div[dir]{white-space:pre-wrap;line-height:1.65;margin:3px 0}
+.pa-progress{flex-wrap:wrap;color:var(--text);font-size:13px;gap:4px 10px}
+.pa-progress b{color:var(--green)}
+.pa-progress.review b,.pa-progress.stopped b{color:#93510f}
+.pa-progress .text-button{min-height:30px;font-size:13px}
+.pc-thread .pa-progress{align-self:center;justify-content:center;max-width:100%;padding:5px 12px;
+  border-radius:9px;background:#ecf4ef;text-align:center}
+.pc-thread .pa-progress .text-button{flex:none}
+.pc-thread .pc-exchange:focus{outline:2px solid #458e76;outline-offset:4px;border-radius:10px}
+.pc-thread .pc-state,.pc-thread .pc-modes{flex-wrap:wrap}
+.pc-header .pc-title em{font-style:normal}
+.pc-thread .pc-state button{margin-left:0}
+.pc-mine .pc-state{text-align:right}
+@media(max-width:540px){
+  .pc-header .pa-open{gap:5px;padding:5px 8px;font-size:12px}
+  .pc-header .pa-open svg{display:none}
+  .pc-header .pc-pending{font-size:12px}
+  .pc-thread .pc-state{gap:5px 2px}
+  .pc-modes .pa-follow{max-width:52%;text-overflow:ellipsis}
+}
+@media(max-width:400px){
+  .pc-header .pc-title em{display:none}
+  .pc-header:has(.pc-pending){flex-wrap:wrap}
+  .pc-header .pc-pending{order:1;flex-basis:100%;text-align:left;min-height:26px;padding-left:44px}
+  .pa-settings select{padding-inline:6px}
+}

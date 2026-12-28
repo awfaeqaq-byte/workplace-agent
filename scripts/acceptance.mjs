@@ -33,8 +33,8 @@ const tasks=[
     'meeting-room-browser','meeting-preparation-browser','meeting-subtitles-browser','meeting-triage-browser','meeting-minutes-browser','meeting-minutes-migration','meeting-minutes-followup','meeting-recovery-browser','meeting-guests-browser','meeting-leave-browser','team-handoff-browser','live-policy-browser',
     'computer-form','computer-report','computer-workspace','bridge-web','service-http','service-check','service-workers','service-lifecycle','runtime-database-recovery',
     'runtime-dispatch-load','runtime-health-browser','runtime-changes-browser','runtime-overview-browser','runtime-details-browser','runtime-receipt-browser','runtime-calculation-browser','runtime-invitation-browser','continuity-browser','home-browser',
-    'home-meeting-browser','notices-browser','notices-volume-browser','peer-chat','peer-pair','peer-reconnect-browser','peer-contacts-browser','peer-enrollment',
-    ...(process.platform==='darwin'?['desktop-dialogue','desktop-feed','desktop-screen','desktop-tasks','desktop-workbench']:[]),
+    'home-meeting-browser','notices-browser','notices-volume-browser','peer-chat','peer-pair','peer-autonomy-browser','peer-reconnect-browser','peer-contacts-browser','peer-enrollment',
+    ...(process.platform==='darwin'?['desktop-dialogue','desktop-browse','desktop-feed','desktop-screen','desktop-tasks','desktop-workbench']:[]),
     'live-scheduler-crash','live-scheduler-wall-clock','live-source-wall-clock','live-source-browser','live-feed-wall-clock','kernel-watch-wall-clock'
   ].map(id=>[id,['test/'+id+'.mjs']])
 ]

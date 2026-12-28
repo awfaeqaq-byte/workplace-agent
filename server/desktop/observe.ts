@@ -1,15 +1,18 @@
 import type {CDPSession,Page} from 'playwright'
+import type {LinkBox} from './vision.ts'
+import {visibleGate} from './handoff.ts'
 import type {DesktopObservation} from '../../shared/desktop.ts'
 import {clipAtWord} from '../upstream/orca/browser.ts'
 import {walkAXNodes,type AXNode,type SnapshotEntry} from '../upstream/orca/snapshot-ax-tree-walk.ts'
 
 type TextReader=(labels?:Map<Element,string>)=>{title:string;text:string}|undefined
 type Link={ref:string;label:string;node:number;href:string;image:boolean}
-type VisibleLink=Pick<Link,'label'|'href'|'image'>
+type VisibleLink=Pick<Link,'label'|'href'|'image'>&{box?:Omit<LinkBox,'ref'>}
 type Reading={title:string;text:string;links:VisibleLink[]}
 type Screen={url:URL;title:string;text:string;links:Link[]}
 type View=()=>Promise<string|undefined>
 type Validate=(raw:string)=>URL
+export type Visit=(url:string,label:string)=>void
 const restricted=/登[录陆]|注册|退出|注销|授权|验证|支付|下单|购买|删除|下载|提交|发送|转账|充值|订阅|\b(?:log\s*(?:in|out)|sign\s*(?:in|out|up)|register|payment|pay|buy|download|delete|submit|subscribe|unsubscribe|send|approve|authorize)\b/i
 const rawUrl=/(?:[a-z][\w+.-]*:\/\/|www\.)[^\s<>"'，。！？、]+/gi
 const normalize=(s:string)=>s.normalize('NFC').replace(/\s+/g,' ').trim()
@@ -21,7 +24,7 @@ export function unseen(state:'stale'|'blocked'):DesktopObservation{
 
 // Runs only in an isolated world. Match actual hit-tested glyphs, or the alt
 // of an image whose on-screen portion is hit, not arbitrary page metadata.
-function visibleScreen(read:TextReader){
+function visibleScreen(read:TextReader,visual?:{x:number;y:number}|true){
   if(document.visibilityState!=='visible')return
   const onscreen=(el:Element)=>{
     if(!el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false
@@ -55,7 +58,18 @@ function visibleScreen(read:TextReader){
     }
     const label=labels.get(a)?.trim()||alt
     if(!label||label.length>120)continue
-    links.push({label,href:a.href,image:!!alt})
+    const item:VisibleLink={label,href:a.href,image:!!alt}
+    if(visual){
+      const r=a.getBoundingClientRect()
+      const left=Math.ceil(Math.max(0,r.left)),right=Math.floor(Math.min(innerWidth,r.right))
+      const top=Math.ceil(Math.max(0,r.top)),bottom=Math.floor(Math.min(innerHeight,r.bottom))
+      const hit=(x:number,y:number)=>document.elementFromPoint(x,y)?.closest('a')===a
+      const xs=[left+2,(left+right)/2,right-2],ys=[top+2,(top+bottom)/2,bottom-2]
+      if(right-left>=8&&bottom-top>=8&&(right-left)*(bottom-top)<innerWidth*innerHeight*.25&&
+        !a.querySelector('iframe,video,canvas,[role=textbox]')&&xs.every(x=>ys.every(y=>hit(x,y)))&&
+        (visual===true||hit(visual.x,visual.y)))item.box={left,top,right,bottom}
+    }
+    links.push(item)
     elements.push(a)
     if(links.length>1000)return
   }
@@ -64,11 +78,11 @@ function visibleScreen(read:TextReader){
   return [JSON.stringify({...body,links}),...elements]
 }
 
-async function sample(session:CDPSession,read:TextReader){
+async function sample(session:CDPSession,read:TextReader,visual?:{x:number;y:number}|true){
   const {frameTree:{frame}}=await session.send('Page.getFrameTree')
   const {executionContextId}=await session.send('Page.createIsolatedWorld',{frameId:frame.id})
   const {result,exceptionDetails}=await session.send('Runtime.evaluate',{
-    expression:'('+visibleScreen.toString()+')('+read.toString()+')',
+    expression:'!('+visibleGate.toString()+')()&&('+visibleScreen.toString()+')('+read.toString()+','+JSON.stringify(visual)+')',
     contextId:executionContextId,serializationOptions:{serialization:'deep',maxDepth:2},timeout:1500
   })
   const values=result.deepSerializedValue?.value
@@ -85,7 +99,7 @@ async function sample(session:CDPSession,read:TextReader){
 
 // Clicking a result can run arbitrary handlers or open a second tab. Use
 // only the validated URL and guard each Document redirect before it is sent.
-async function navigate(page:Page,link:Link,valid:(session:CDPSession)=>Promise<boolean>,allow:Validate,signal?:AbortSignal){
+async function navigate(page:Page,href:string,valid:(session:CDPSession)=>Promise<boolean>,allow:Validate,signal?:AbortSignal){
   const session=await page.context().newCDPSession(page)
   const cancel=()=>{void session.send('Page.stopLoading').catch(()=>{})}
   const timer=setTimeout(()=>{cancel();void session.detach().catch(()=>{})},16000).unref()
@@ -103,7 +117,7 @@ async function navigate(page:Page,link:Link,valid:(session:CDPSession)=>Promise<
     await session.send('Fetch.enable',{patterns:[{resourceType:'Document'}]})
     if(!await valid(session)||signal?.aborted)return false
     signal?.addEventListener('abort',cancel,{once:true})
-    const response=await page.goto(link.href,{waitUntil:'domcontentloaded',timeout:12000})
+    const response=await page.goto(href,{waitUntil:'domcontentloaded',timeout:12000})
     if(!response?.ok()||allow(page.url()).href!==response.url())throw Error()
     return true
   }finally{
@@ -126,6 +140,40 @@ export class DesktopObserver{
     this.sensitive=sensitive
   }
   clear(){this.last=undefined}
+  destinationFor(view:string,ref:string){
+    if(this.last?.view===view)return this.last.links.find(link=>link.ref===ref)?.href
+  }
+  async visualLinks(page:Page,view:string,point?:{x:number;y:number}){
+    const last=this.last
+    if(last?.view!==view)throw Error()
+    const session=await page.context().newCDPSession(page)
+    try{
+      const fresh=await sample(session,this.read,point??true)
+      if(this.sensitive(fresh.title+'\n'+fresh.text))throw Error()
+      const boxes:LinkBox[]=[]
+      for(const {node,href,label,box} of fresh.links){
+        if(!box)continue
+        const original=last.links.find(link=>node===link.node&&href===link.href&&normalize(label)===link.label)
+        if(original)boxes.push({...box,ref:original.ref})
+        if(boxes.length===24)break
+      }
+      return boxes
+    }finally{await session.detach().catch(()=>{})}
+  }
+
+  // Only the desktop adapter supplies the URL, either from a previously
+  // observed page in this task or a validated visible GET search form.
+  async travel(page:Page,from:string,to:string,valid:()=>Promise<boolean>,signal:AbortSignal){
+    const source=this.validate(from)
+    const allow=(url:string)=>this.destination(source,url)
+    const target=allow(to)
+    const ready=async(session:CDPSession)=>{
+      if(!await valid()||page.url()!==from)return false
+      const fresh=await sample(session,this.read)
+      return !this.sensitive(fresh.title+'\n'+fresh.text)&&await valid()&&page.url()===from
+    }
+    if(!await navigate(page,target.href,ready,allow,signal))throw Error('页面已变化，未继续访问。')
+  }
 
   private destination(from:URL,raw:string){
     const url=this.validate(raw)
@@ -179,7 +227,7 @@ export class DesktopObserver{
     return {state,host:url.hostname,title,text,links:links.map(({ref,label})=>({ref,label})),...(target?{target}:{})}
   }
 
-  async run(page:Page,live:View,view:string,request:{target?:string;ref?:string},signal?:AbortSignal):Promise<DesktopObservation>{
+  async run(page:Page,live:View,view:string,request:{target?:string;ref?:string;visited?:Visit},signal?:AbortSignal):Promise<DesktopObservation>{
     const {target,ref}=request
     const valid=async()=>!signal?.aborted&&await live()===view
     try{
@@ -203,7 +251,8 @@ export class DesktopObserver{
         return matches.length===1&&matches[0].node===link.node&&allow(matches[0].href).href===link.href&&
           page.url()===before.url.href&&!this.sensitive(fresh.title+'\n'+fresh.text)
       }
-      if(!await navigate(page,link,stillVisible,allow,signal))return unseen('stale')
+      if(!await navigate(page,link.href,stillVisible,allow,signal))return unseen('stale')
+      request.visited?.(page.url(),link.label)
       const nextView=await live()
       if(!nextView||nextView===view)return unseen('stale')
       const after=await this.capture(page)

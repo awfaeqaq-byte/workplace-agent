@@ -1,6 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {z} from 'zod'
-import {peerModes,peerSources,peerStatuses,type PeerCommand,type PeerWork,type PeerDelegate,type PeerTask} from '../../shared/peer-work.ts'
+import {peerModes,peerSources,peerStatuses,type PeerWorkCommand,type PeerWork,type PeerDelegate,type PeerTask} from '../../shared/peer-work.ts'
 import {fail,type Context} from '../store.ts'
 import {sensitive} from '../chat/content.ts'
 import {validReceipt,type Investigation} from './investigate.ts'
@@ -26,7 +26,7 @@ const result=z.strictObject({draft:clean(600),findings:clean(800),refs:z.array(c
   followup:clean(240).optional(),receipt:clean(300).optional()})
 const workItem=z.strictObject({...base,...result.partial().shape,prepared:result.optional(),
   id:z.uuid(),run:z.uuid(),grant:z.uuid().optional(),until:time.optional(),status:z.enum(peerStatuses),updated:time,error:z.string().max(200).optional(),
-  automatic:z.boolean(),fingerprint:z.string().length(64),review:z.string().length(64).optional()})
+  standing:z.boolean().optional(),automatic:z.boolean(),fingerprint:z.string().length(64),review:z.string().length(64).optional()})
   .refine(w=>(w.status==='confirming')===!!w.prepared)
 export const workFields={
   work:z.array(workItem).max(limit).optional(),
@@ -34,8 +34,8 @@ export const workFields={
 }
 type Item=z.infer<typeof workItem>
 type Owner={tenant:string;actor:Context['actor'];name?:string;work?:Item[];delegate?:z.infer<typeof workFields.delegate>}
-type Ticket={id:string;to:string;from:string;status:'pending'|'answered'|'cancelled';question:string;answer?:string;created:number;expires:number}
-type Mail={tickets:Ticket[];peers:string[];now:number}
+export type Ticket={id:string;to:string;from:string;status:'pending'|'answered'|'cancelled';question:string;answer?:string;created:number;expires:number}
+export type Mail={tickets:Ticket[];peers:string[];now:number}
 export type Investigate=(s:Context,input:{source:PeerWork['source'];question:string;answer?:string},signal:AbortSignal)=>Promise<Investigation>
 type IO<B extends Owner>={
   read:()=>Promise<B|undefined>;save:(b:B)=>Promise<void>;sync:(b:B)=>Promise<Mail>
@@ -43,9 +43,11 @@ type IO<B extends Owner>={
   exclusive:(fn:()=>Promise<void>)=>Promise<void>
   authorized:(tenant:string,actor:string,revision:number)=>Promise<boolean>
   signal:AbortSignal
+  claimManual:(b:B,t:Ticket,box:Mail)=>void
+  permitsWork:(b:B,w:Item,t:Ticket,box:Mail)=>boolean
 }
 const digest=(x:string)=>createHash('sha256').update(x).digest('hex')
-const fingerprint=(t:Ticket)=>digest(JSON.stringify([t.from,t.to,t.created,t.expires,t.question]))
+export const fingerprint=(t:Ticket)=>digest(JSON.stringify([t.from,t.to,t.created,t.expires,t.question]))
 const terminal=(w:Item)=>w.status==='ready'||w.status==='sent'||w.status==='failed'
 function valid(t:Ticket,box:Mail,b:Owner){
   return t.expires>box.now&&t.created<=box.now&&t.status!=='cancelled'&&t.to!==t.from&&
@@ -105,7 +107,7 @@ function task(t:Ticket,box:Mail,b:Owner,revision:number,source:Item['source'],gr
 // Only these two host-computed counters can cross the relay without a second click.
 // A generated sentence, reference or filename is never a valid automatic receipt.
 function publishable(w:Item){
-  return w.mode==='receipt'&&w.automatic&&!!w.receipt&&validReceipt(w.receipt,w.source)
+  return w.mode==='receipt'&&w.automatic&&!!w.receipt&&validReceipt(w.receipt,w.source,w.standing)
 }
 
 // A prepared result is private to the device. Only a fresh mailbox match can
@@ -136,6 +138,11 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
     const old=b.work?.find(w=>w.id===id)
     if(old){stop(old.run);b.work=b.work?.filter(w=>w.id!==id)}
   }
+  function enqueue(b:B,t:Ticket,box:Mail,grant:NonNullable<Owner['delegate']>){
+    if(!investigate||(b.work?.length??0)+(b.delegate?1:0)>=limit||b.work?.some(w=>w.id===t.id))return false
+    b.work=[...b.work??[],{...task(t,box,b,grant.revision,grant.source,grant),standing:true}]
+    return true
+  }
   function expire(b:B,rev=b.delegate?.revision??b.work?.[0]?.revision){
     if(rev===undefined)return false
     const now=Date.now()
@@ -162,7 +169,8 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
     }
     for(const w of b.work??[]){
       const t=box.tickets.find(t=>t.id===w.id)
-      if(expired(w,w.revision,lastSync)||!t||!valid(t,box,b)||!matches(t,w,b,box)){
+      if(expired(w,w.revision,lastSync)||!t||!valid(t,box,b)||!matches(t,w,b,box)||
+          w.standing&&!io.permitsWork(b,w,t,box)){
         drop(b,w.id);dirty=true
       }else if(w.status==='confirming'){
         releaseResult(w);dirty=true
@@ -183,7 +191,8 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
     for(const t of box.tickets){
       if(!valid(t,box,b)||!t.question.trim()||(t.status==='answered')!==!!t.answer?.trim())continue
       const sent=t.from===b.name
-      const work=b.work?.find(w=>w.id===t.id&&!expired(w,rev,now)&&matches(t,w,b,box))
+      const work=b.work?.find(w=>w.id===t.id&&!expired(w,rev,now)&&matches(t,w,b,box)&&
+        (!w.standing||io.permitsWork(b,w,t,box)))
       const step=work?.status==='running'&&work.run!==active?.run?
         {state:'failed' as const,detail:'上次调查已中断，请重新发起'}:nextStep(sent,t.status==='answered',work)
       items.push({id:'peer:'+t.id,source:'peer',title:(sent?'向队友提问':'队友来信')+' · '+t.id.slice(0,6),
@@ -200,13 +209,13 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
     return {work,delegate:d&&{id:d.id,source:d.source,from:d.from,mode:d.mode,expires:d.expires}}
   }
   // The caller commits this change together with its local retry receipt.
-  async function manage(b:B,revision:number,cmd:PeerCommand){
+  async function manage(b:B,revision:number,cmd:PeerWorkCommand){
     if(cmd.op==='discard')drop(b,cmd.id)
     else if(cmd.op==='undelegate'){
       if(b.delegate?.id===cmd.id)delete b.delegate
       else{
         const claimed=b.work?.find(w=>w.grant===cmd.id)
-        if(!claimed||terminal(claimed))fail(409,'授权状态已变化，请刷新查看结果，已发出的内容无法撤回。')
+        if(!claimed||claimed.standing||terminal(claimed))fail(409,'授权状态已变化，请刷新查看结果，已发出的内容无法撤回。')
         drop(b,claimed.id)
       }
     }else{
@@ -228,6 +237,7 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
         if(existing&&!terminal(existing))fail(409,'这项调查已排队，请勿重复提交。')
         if(firstRequest(b,box)?.id===t.id)delete b.delegate
         if(!existing&&(b.work?.length??0)+(b.delegate?1:0)>=limit)fail(409,'本机最多保留 12 项调查，请先清除旧结果。')
+        io.claimManual(b,t,box)
         drop(b,t.id)
         b.work=[...b.work??[],task(t,box,b,revision,cmd.source)]
       }
@@ -314,5 +324,5 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
       .finally(()=>{if(active?.run===run)active=undefined})
     active={run,controller,done}
   }
-  return {manage,pump,snapshot,tasks,expire,reconcile,drop,stop,wait:()=>active?.done}
+  return {manage,enqueue,pump,snapshot,tasks,expire,reconcile,drop,stop,wait:()=>active?.done}
 }

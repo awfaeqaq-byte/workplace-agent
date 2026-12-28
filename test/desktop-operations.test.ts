@@ -67,7 +67,9 @@ test('云电脑 · 浏览、视频、中断导航和终端命令共享隔离的�
           started.resolve()
           return // Remain pending until the desktop cancels this page load.
         }
-        const content=url.hostname==='www.douyin.com'?'<input type=password>':'<h1>Fixture</h1>'
+        const content=url.hostname==='www.douyin.com'?'<input type=password>':url.pathname==='/listing'?
+          '<meta charset=utf-8><h1>课程列表</h1><a href="/challenge">课程目录</a>':url.pathname==='/challenge'?
+          '<meta charset=utf-8><body style="height:100vh" onclick="document.body.innerHTML=\'<h1>课程目录</h1>\'"><div role="dialog">请完成安全验证</div>':'<h1>Fixture</h1>'
         return route.fulfill({contentType:'text/html',body:content})
       })
       return context
@@ -259,5 +261,61 @@ test('云电脑 · 浏览、视频、中断导航和终端命令共享隔离的�
       assert.ok(result.files.some((f:{path:string;size:number})=>f.path==='fast.txt'&&f.size===3))
       assert.deepEqual(result.files,(await ok({op:'state'})).files)
       assert.doesNotMatch(JSON.stringify(result.files),/\.hidden|temp\.txt/)
+    })
+    await t.test('云电脑 · 验证时保留任务，人工接管不会取消，只有原任务和当前画面可交还',async()=>{
+      const state=await ok({op:'state'})
+      assert.equal(state.handoffSupported,true)
+      const id=randomUUID()
+      const visit={...first,url:'https://shop.example.org/challenge',interactive:true,operationId:id,ticket:state.ticket}
+      const request=post(visit)
+      async function held(id:string,step:string){
+        for(let i=0;i<80;i++){
+          const receipt=await post({op:'task',id})
+          if(receipt.ok){
+            const {handoff,task}=await receipt.json()
+            assert.equal(task.state,'running',JSON.stringify(task))
+            if(handoff&&task.step===step)return handoff
+          }
+          await wait(50)
+        }
+        assert.fail('未进入等待状态')
+      }
+      const handoff=await held(id,'awaiting_verification')
+      const frame=await post({op:'frame'})
+      const view=frame.headers.get('x-desktop-view')
+      assert.ok(view)
+      const resume={op:'resume',id,view,token:handoff.token}
+      assert.ok(handoff.token)
+      assert.equal((await post({...resume,id:randomUUID()})).status,409)
+      assert.equal((await post({...resume,view:randomUUID()})).status,409)
+      assert.equal((await post({...resume,token:randomUUID()})).status,409)
+      assert.equal((await post(resume)).status,409)
+      assert.equal((await ok({op:'task',id})).handoff.token,handoff.token)
+      assert.equal((await post({op:'input',view,input:{kind:'click',x:0.45,y:0.45}})).status,204)
+      assert.equal((await post(resume)).status,204)
+      const result=await (await request).json()
+      assert.equal(result.task.state,'done')
+      assert.equal((await post(resume)).status,409)
+      assert.equal(requests.filter(p=>p==='/challenge').length,1)
+      assert.ok(!JSON.stringify(await ok({op:'tasks'})).includes(handoff.token))
+      const listing=await ok({...first,url:'https://shop.example.org/listing',ticket:result.ticket,operationId:randomUUID()})
+      const before=(await post({op:'frame'})).headers.get('x-desktop-view')
+      const linkId=randomUUID()
+      const open=post({op:'observe',view:before,target:'课程目录',ticket:listing.ticket,interactive:true,confirmed:true,operationId:linkId})
+      const nextHold=await held(linkId,'awaiting_verification')
+      const after=(await post({op:'frame'})).headers.get('x-desktop-view')
+      assert.notEqual(before,after)
+      assert.equal((await post({op:'input',view:after,input:{kind:'click',x:0.45,y:0.45}})).status,204)
+      assert.equal((await post({op:'resume',id:linkId,token:nextHold.token,view:after})).status,204)
+      const linked=await (await open).json()
+      assert.equal(linked.observation.state,'opened')
+      assert.match(linked.observation.text,/课程目录/)
+      assert.equal(requests.filter(p=>p==='/challenge').length,2)
+      const loginId=randomUUID()
+      const login=post({...visit,op:'site',url:'https://www.douyin.com/',ticket:linked.ticket,operationId:loginId})
+      await held(loginId,'awaiting_login')
+      assert.equal((await ok({op:'cancel',id:loginId})).task.state,'stopped')
+      assert.equal((await login).status,409)
+      assert.equal((await ok({op:'task',id:loginId})).handoff,undefined)
     })
   })

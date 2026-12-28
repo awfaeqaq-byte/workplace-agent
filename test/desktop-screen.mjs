@@ -137,6 +137,13 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root,se
   }
   const click=await interact('click',()=>p.mouse.click(point.x,point.y))
   assert.ok(Math.abs(click.x-.25)<.02&&Math.abs(click.y-.75)<.02)
+  const drag=await interact('drag',async()=>{
+    await p.mouse.down()
+    await p.mouse.move(point.x+box.width*.2,point.y,{steps:5})
+    await p.mouse.up()
+  })
+  assert.ok(drag.points.length>2)
+  assert.ok(Math.abs(drag.points[0].x-.25)<.02&&Math.abs(drag.points.at(-1).x-.45)<.02)
   assert.equal((await interact('text',()=>p.keyboard.press('a'))).text,'a')
   const ime=await p.context().newCDPSession(p)
   try{
