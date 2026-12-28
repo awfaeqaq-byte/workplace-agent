@@ -42,7 +42,7 @@ test('Codex 本地授权 · 浏览器单次配对、过期和任务范围',async
   assert.deepEqual(results.map(r=>r.statusCode).sort(),[303,404])
   const success=results.find(r=>r.statusCode===303)!
   assert.equal(success.headers.location,'/#/assistant')
-  assert.deepEqual(success.cookies.map(c=>c.path).sort(),['/v1/chat','/v1/studio'])
+  assert.deepEqual(success.cookies.map(c=>c.path).sort(),['/v1/agency','/v1/chat','/v1/studio'])
   assert(success.cookies.every(c=>c.httpOnly&&c.sameSite==='Strict'))
   process.env.NEXUS_PEER_ORIGIN='https://group.example.org'
   for(const [digit,to,destination] of [['4','peers','/#/handoff?peers=1'],['5','//example.org','/#/assistant']]){

@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {withTestWorkbench} from './meeting-server.mjs'
 
 // Real local session, duties, desktop and browser. The CLI and website are
-// fixtures. The agency gets a display-only model profile and cannot start.
+// fixtures. The paired model is real configuration, but we intercept any enrollment.
 if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,btn,root,api,settled,testDataDir})=>{
   const title='核对设备验收凭据'
   const notes='测试记录 E-405，尚待核实签收。'
@@ -19,11 +19,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,btn,roo
       unexpected.push('未经确认的委托操作')
       return route.abort()
     }
-    const response=await route.fetch({headers:await route.request().allHeaders(),maxRedirects:0})
-    if(!response.ok())return route.fulfill({response})
-    const board=await response.json()
-    board.model={title:'离线委托模型',profile:'fixture'}
-    return route.fulfill({response,json:board})
+    return route.continue()
   })
   p.on('request',req=>{
     if(req.url()===agency+'/sources')lookups.push(req)
@@ -33,6 +29,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,btn,roo
     if(!['state','tasks','task','frame'].includes(body.op))calls.push(body)
   })
   await pairHome()
+  assert.match((await api('agency')).model?.title??'',/Codex/)
   const editor=p.getByLabel('给管家发消息',{exact:true})
   const preview=p.locator('.nx-desktop-choice')
   const choose=btn('用已有职责办理')
