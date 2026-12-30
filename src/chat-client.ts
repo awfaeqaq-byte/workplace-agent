@@ -22,6 +22,7 @@ function isTurn(t:Turn){
   return typeof t?.key==='string'&&typeof t.text==='string'&&typeof t.output==='string'&&
     typeof t.title==='string'&&Number.isFinite(t.elapsed)&&isArtifact(t.kind)&&isDesk(t.desk)&&
     Array.isArray(t.steps)&&t.steps.every(isStep)&&Array.isArray(t.refs)&&t.refs.every(isRef)&&
+    (!t.reminder||typeof t.reminder.id==='string'&&typeof t.reminder.remindAt==='string'&&Number.isFinite(Date.parse(t.reminder.remindAt)))&&
     (!t.saved||typeof t.saved.content==='string'&&Number.isFinite(t.saved.version))
 }
 export function isEngine(value:Engine){
@@ -32,6 +33,7 @@ export function isEngine(value:Engine){
 export function readChat(value:unknown){
   const v=value as ChatView
   if(typeof v?.id!=='string'||!Number.isSafeInteger(v.rev)||!isEngine(v.engine)||!Array.isArray(v.turns)||
+    (v.memoryIssue!==undefined&&v.memoryIssue!=='full'&&v.memoryIssue!=='unavailable')||
     (v.expired&&v.turns.length)||!v.turns.every(isTurn)){
     throw unknownResult()
   }

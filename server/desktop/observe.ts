@@ -15,6 +15,8 @@ type Screen={url:URL;title:string;text:string;links:Link[]}
 type View=()=>Promise<string|undefined>
 type Validate=(raw:string)=>URL
 export type Visit=(url:string,label:string)=>void
+export type ExternalRead=(url:URL)=>boolean
+export type ReadRequest={target?:string;ref?:string;visited?:Visit;external?:ExternalRead}
 const restricted=/登[录陆]|注册|退出|注销|授权|验证|支付|下单|购买|删除|下载|提交|发送|转账|充值|订阅|\b(?:log\s*(?:in|out)|sign\s*(?:in|out|up)|register|payment|pay|buy|download|delete|submit|subscribe|unsubscribe|send|approve|authorize)\b/i
 const rawUrl=/(?:[a-z][\w+.-]*:\/\/|www\.)[^\s<>"'，。！？、]+/gi
 const normalize=(s:string)=>s.normalize('NFC').replace(/\s+/g,' ').trim()
@@ -162,7 +164,7 @@ export class DesktopObserver{
       if(hits.length!==1||this.last!==last||page.url()!==last.url.href||this.sensitive(fresh.title+'\n'+fresh.text))return false
       const {node,href,label,box}=hits[0]
       return !!box&&sameBox(expected,box)&&node===original.node&&normalize(label)===original.label&&
-        this.destination(last.url,href).href===original.href
+        this.destination(last.url,href,u=>u.href===original.href).href===original.href
     }finally{await session.detach().catch(()=>{})}
   }
 
@@ -186,7 +188,7 @@ export class DesktopObserver{
         if(!original)throw Error()
         const index=links.findIndex(x=>x.node===original.node&&normalize(x.label)===original.label)
         const link=links[index]
-        if(!link||this.destination(last.url,link.href).href!==original.href)throw Error()
+        if(!link||this.destination(last.url,link.href,u=>u.href===original.href).href!==original.href)throw Error()
         const allowed=regions?.candidates.find(c=>c.index===index)
         if(!allowed||!link.box)continue
         try{
@@ -235,16 +237,16 @@ export class DesktopObserver{
     if(!await navigateObserved(page,target.href,ready,allow,signal))throw Error('页面已变化，未继续访问。')
   }
 
-  private destination(from:URL,raw:string){
+  private destination(from:URL,raw:string,external?:ExternalRead){
     const url=this.validate(raw)
     if(url.hostname===from.hostname&&from.protocol==='https:'&&url.protocol==='http:')url.protocol='https:'
     const path=decodeURIComponent(url.pathname+url.search+url.hash)
-    if(!sameDesktopSite(from.href,url.href)||url.origin===from.origin&&url.pathname===from.pathname&&url.search===from.search||
+    if(!sameDesktopSite(from.href,url.href)&&!external?.(url)||url.origin===from.origin&&url.pathname===from.pathname&&url.search===from.search||
        restricted.test(path)||/\.(?:zip|rar|7z|exe|apk|msi|pkg|dmg|pdf|docx?|xlsx?|csv|tar|gz|bin)(?:$|[?#])/i.test(path))throw Error()
     return url
   }
 
-  private async capture(page:Page,signal?:AbortSignal):Promise<Screen>{
+  private async capture(page:Page,signal?:AbortSignal,external?:ExternalRead):Promise<Screen>{
     const url=this.validate(page.url())
     const session=await page.context().newCDPSession(page)
     const timer=setTimeout(()=>{void session.detach().catch(()=>{})},5000).unref()
@@ -290,7 +292,7 @@ export class DesktopObserver{
         if(!label||name!==label&&!(item.image&&(name===label+' '+label||name===label+label)))continue
         if(restricted.test(label)||this.sensitive(label)||label.match(rawUrl)||/[\p{Cf}\p{Cc}]/u.test(label))continue
         try{
-          const href=this.destination(url,item.href).href
+          const href=this.destination(url,item.href,external).href
           links.push({ref:entry.ref,label,node:entry.backendDOMNodeId,href,image:item.image})
         }catch{/* Not an eligible public navigation link. */}
       }
@@ -309,7 +311,7 @@ export class DesktopObserver{
     return {state,host:url.hostname,title,text,links:links.map(({ref,label})=>({ref,label})),...(target?{target}:{})}
   }
 
-  async run(page:Page,live:View,view:string,request:{target?:string;ref?:string;visited?:Visit},signal?:AbortSignal,
+  async run(page:Page,live:View,view:string,request:ReadRequest,signal?:AbortSignal,
     visual?:LinkBox):Promise<DesktopObservation>{
     const {target,ref}=request
     const valid=async()=>!signal?.aborted&&await live()===view
@@ -319,7 +321,10 @@ export class DesktopObserver{
       if(ref!==undefined&&!saved)return unseen('stale')
       if(visual&&(!saved||saved.ref!==visual.ref))return unseen('stale')
       this.clear()
-      const before=await this.capture(page,signal)
+      // Only an agent observation may mint off-site references. A click
+      // rechecks the exact original href, visible node and label again.
+      const external=saved?(u:URL)=>u.href===saved.href:target===undefined?request.external:undefined
+      const before=await this.capture(page,signal,external)
       if(!await valid()||page.url()!==before.url.href)return unseen('stale')
       if(!saved&&target===undefined)return this.result(view,before,'seen')
       const key=identity(saved?.label??target??'')
@@ -328,7 +333,12 @@ export class DesktopObserver{
       if(saved&&!choices.some(link=>link.href===saved.href&&link.node===saved.node))return unseen('stale')
       if(choices.length!==1)return this.result(view,before,choices.length?'ambiguous':'missing')
       const link=choices[0]
-      const allow=(raw:string)=>this.destination(before.url,raw)
+      const cross=!sameDesktopSite(before.url.href,link.href)
+      const allow=(raw:string)=>{
+        const dest=this.destination(before.url,raw,external)
+        if(cross&&dest.href!==link.href)throw Error()
+        return dest
+      }
       const stillVisible=async(session:CDPSession)=>{
         if(!await valid())return false
         const fresh=await sample(session,this.read,visual?true:undefined,!!visual)
@@ -345,7 +355,7 @@ export class DesktopObserver{
       const nextView=await live()
       if(!nextView||nextView===view)return unseen('stale')
       const after=await this.capture(page,signal)
-      if(await live()!==nextView||!sameDesktopSite(before.url.href,after.url.href)||after.url.href!==page.url())return unseen('stale')
+      if(await live()!==nextView||!sameDesktopSite(link.href,after.url.href)||after.url.href!==page.url())return unseen('stale')
       return this.result(nextView,after,'opened',link.label)
     }catch{
       return unseen(signal?.aborted||page.isClosed()?'stale':'blocked')

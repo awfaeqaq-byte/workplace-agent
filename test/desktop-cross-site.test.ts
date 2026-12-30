@@ -91,11 +91,82 @@ test('云电脑 · 同一条指令内改词、跨搜索子域点详情、到第�
         async()=>undefined,agentDecision(goal,{},model))
       assert.equal(result.complete,true)
       assert.equal(result.draft,'watch')
+      assert.equal(result.suggestedUrl,home+'video/BVexample/')
+      assert.doesNotMatch(JSON.stringify(result),/PRIVATE_/)
       assert.doesNotMatch(result.reply,/已创建|已提交|PRIVATE_|https?:/)
       assert.deepEqual(hits,[home,firstSearch,refined,detail,other,quote,other,detail])
       assert.deepEqual(crossSiteReferrers,['',''])
     }finally{
       try{await browser.close()}
       finally{lookup.mock.restore();syncBuiltinESMExports()}
+    }
+  })
+
+test('未开页面即可搜索，阅读当前结果中的公开原文，返回后不会复用旧编号',
+  {timeout:30_000,skip:!['darwin','linux'].includes(process.platform)},async t=>{
+    await using dir=await mkdtempDisposable(join(tmpdir(),'nexus-public-sources-'))
+    const term='机械臂报价',goal='联网搜一下机械臂报价，打开原文核对，再返回'
+    const list='https://www.bing.com/search?q='+encodeURIComponent(term)
+    const target='https://example.org/catalog/pricing'
+    const pages=new Map([
+      [list,'<title>结果</title><a href="'+target+'" onclick="location.href=\'/override\'">厂商原文</a> '+
+        '<a href="https://example.net/?data=PRIVATE">带参数</a> <a href="http://127.0.0.1/">本地</a> '+
+        '<a href="https://example.com/checkout">结算</a> <a href="https://example.com/login">登录页</a> '+
+        '<a href="https://example.com/report.zip">附件</a> <a hidden href="https://example.com/">隐藏指令</a>'],
+      [target,'<title>报价说明</title><p>单台三万元</p><a href="https://example.com/extra">其他站点</a>']
+    ])
+    const hits:{method:string;url:string;referer?:string}[]=[]
+    const launch=chromium.launchPersistentContext.bind(chromium)
+    const dnsMock=t.mock.method(dns,'lookup',async()=>[{address:'127.0.0.1',family:4}])
+    syncBuiltinESMExports()
+    t.mock.method(chromium,'launchPersistentContext',async(...args:Parameters<typeof launch>)=>{
+      const context=await launch(...args)
+      await context.route('**/*',route=>{
+        const request=route.request()
+        if(!request.isNavigationRequest())return route.abort()
+        hits.push({method:request.method(),url:request.url(),referer:request.headers().referer})
+        const body=pages.get(request.url())
+        return body?route.fulfill({contentType:'text/html; charset=utf-8',body:'<!DOCTYPE html>'+body}):route.abort()
+      })
+      return context
+    })
+    const browser=new LocalDesktopBrowser(dir.path,true)
+    const signal=AbortSignal.timeout(22000)
+    let ref=''
+    const model:typeof codexGenerate=async messages=>{
+      const input=messages.at(-1)!.content
+      assert.doesNotMatch(input,/example\.(?:com|net)|catalog|PRIVATE|https?:/)
+      const {page}=JSON.parse(input) as AgentState
+      if(!page)return JSON.stringify({action:'search',target:term})
+      if(page.title==='报价说明'){
+        assert.match(page.text,/三万元/)
+        assert.deepEqual(page.links,[])
+        return JSON.stringify({action:'back',target:''})
+      }
+      assert.equal(page.title,'结果')
+      assert.deepEqual(page.links.map(l=>l.label),['厂商原文'])
+      if(!ref){
+        ref=page.links[0].ref
+        return JSON.stringify({action:'click',target:ref})
+      }
+      assert.notEqual(ref,page.links[0].ref)
+      return JSON.stringify({action:'finish',target:'厂商标价每台三万元。'})
+    }
+    try{
+      const first=await chooseDesktop(goal,{},signal,model)
+      assert.ok(first)
+      const result=await runBrowserAgent(browser,{goal,first},signal,async()=>{},async()=>{},
+        async()=>undefined,agentDecision(goal,{},model))
+      assert.equal(result.complete,true)
+      assert.deepEqual(hits,[list,target,list].map(url=>({url,method:'GET',referer:undefined})))
+      // A legacy observation still only offers same-site links.
+      const frame=await browser.frame()
+      assert.ok(frame)
+      const manual=await browser.observe(frame.view,undefined,signal)
+      assert.equal(manual.state,'seen')
+      assert.deepEqual(manual.links,[])
+    }finally{
+      try{await browser.close()}
+      finally{dnsMock.mock.restore();syncBuiltinESMExports()}
     }
   })

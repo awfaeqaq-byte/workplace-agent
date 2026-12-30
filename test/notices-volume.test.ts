@@ -8,6 +8,9 @@ import type {NoticeItem} from '../shared/notices.ts'
 import {workspaceStamp} from '../shared/workspace-stamp.ts'
 import {initSchema,type Context} from '../server/store.ts'
 import {source} from '../server/notices/messages.ts'
+import {blank,collect,derive,iso} from '../server/companion/derive.ts'
+import {badge} from '../server/companion/store.ts'
+import {today} from '../server/today.ts'
 
 test('真实本机通知 · 旧待办、已读与批量岗位协作',{timeout:60_000},async t=>{
   await using root=await mkdtempDisposable(join(tmpdir(),'nexus-notice-volume-'))
@@ -109,6 +112,35 @@ test('真实本机通知 · 旧待办、已读与批量岗位协作',{timeout:60
         const empty=await get(34)
         assert.deepEqual(empty.items,[])
         assert.equal(empty.unread,0)
+      })
+      await t.test('勿扰时段 · 预约到点后排在新协作和普通建议之前，已读后不再弹出',async()=>{
+        await send(61)
+        const n=Date.now()
+        const clock=(minutes:number)=>{
+          const d=new Date(n+minutes*60_000)
+          return [d.getHours(),d.getMinutes()].map(v=>String(v).padStart(2,'0')).join(':')
+        }
+        const book=blank()
+        book.settings={...book.settings,quiet:true,from:clock(-10),to:clock(10)}
+        const add=(quote:string,ms:number)=>collect(book,derive({source:'note',quote,ref:randomUUID(),at:iso(ms)}),ms)!
+        const due=add('我会核对库存',n-120_000)
+        due.remindAt=iso(n-60_000)
+        due.localOnly=true
+        add('我会核对报价',n-3_000)
+        await pool.query("UPDATE flows SET body=$2 WHERE tenant=$1 AND scope='companion-director'",[owner.tenant,book])
+        const a=await get(),b=await get(2)
+        assert.equal(a.unread,63)
+        assert.equal(a.quietUnread,1)
+        assert.equal(a.items[0].title,due.text)
+        assert.equal(b.first.id,a.items[0].id)
+        assert.ok((await all(owner)).localOnly?.has(a.items[0].id))
+        assert.deepEqual(await badge(pool,owner),{count:1})
+        const focus=(await today(pool,owner)).focus.find(v=>v.area==='companion')
+        assert.match(focus?.title??'',/1 条预约提醒/)
+        assert.doesNotMatch(JSON.stringify(focus),/库存|报价/)
+        const read=await (await call('',a.items[0].id)).json()
+        assert.equal(read.unread,62)
+        assert.equal(read.quietUnread,0)
       })
     }finally{await app.close()}
   }finally{await db.stop()}

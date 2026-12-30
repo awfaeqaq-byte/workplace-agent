@@ -164,10 +164,10 @@ export async function trackedRound(turns:RuntimeTurns<DesktopTask>,s:Context,id:
         await progress('checking')
         return allow
       }:undefined
-      const {complete,reply,feed,draft,questionView}=await runBrowserAgent(browser,agent,signal,check,progress,access,agentDecision(agent.goal,agent.context),requestImage)
+      const {complete,reply,feed,draft,suggestedUrl,questionView}=await runBrowserAgent(browser,agent,signal,check,progress,access,agentDecision(agent.goal,agent.context),requestImage)
       await check()
       const task=await turns.finish(s,id,complete?'done':'failed',complete?'summarized':'incomplete')
-      return {task,reply,feed,...(draft&&task.state==='done'?{draft}:{}),
+      return {task,reply,feed,...(draft&&task.state==='done'?{draft,...(draft==='watch'&&suggestedUrl?{suggestedUrl}:{})}:{}),
         ...(questionView&&task.state==='failed'&&task.step==='incomplete'?{questionView}:{})}
     }
     if(data.op==='browse'){

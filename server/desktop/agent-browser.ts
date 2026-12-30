@@ -2,8 +2,9 @@ import {setTimeout as wait} from 'node:timers/promises'
 import type {FeedResult} from '../../shared/desktop.ts'
 import {fail} from '../store.ts'
 import {safe,snapshot} from './assist.ts'
-import {desktopDestination,validDesktopSearch} from './action-policy.ts'
+import {desktopDestination,externalReading,initialSearchAddress,validDesktopSearch} from './action-policy.ts'
 import {sameDesktopSite,SearchUnavailable} from './search.ts'
+import {watchPage} from './watch-page.ts'
 import type {AgentCall,AgentDecide,AgentPlan,AgentState} from './agent-protocol.ts'
 import type {LocalDesktopBrowser} from './browser.ts'
 import type {Progress} from './handoff.ts'
@@ -16,7 +17,7 @@ const playback=(feed?:FeedResult)=>feed?.state==='playing'?'视频正在播放�
   feed?.state==='paused'?'播放器已暂停。':'尚未确认视频播放状态。'
 function stepBudget(){
   const configured=Number(process.env.NEXUS_DESKTOP_MAX_STEPS)
-  return Number.isSafeInteger(configured)&&configured>0?configured:30
+  return Number.isSafeInteger(configured)&&configured>0?configured:60
 }
 const read:AgentCall={action:'read',target:''}
 
@@ -43,7 +44,7 @@ async function plan(browser:LocalDesktopBrowser,view:string,signal:AbortSignal,i
 // a single observed document, then hand the new evidence back to the agent.
 export async function runBrowserAgent(browser:LocalDesktopBrowser,data:Omit<AgentPlan,'context'>,signal:AbortSignal,
   check:()=>Promise<void>,progress:Progress,access:Access,decide:AgentDecide,
-  requestImage?:(view:string)=>Promise<boolean>):Promise<{complete:boolean;reply:string;feed?:FeedResult;draft?:'watch'|'studio';questionView?:string}>{
+  requestImage?:(view:string)=>Promise<boolean>):Promise<{complete:boolean;reply:string;feed?:FeedResult;draft?:'watch'|'studio';suggestedUrl?:string;questionView?:string}>{
   const budget=stepBudget()
   const history:AgentState['history']=[]
   const stack:string[]=[]
@@ -86,8 +87,8 @@ export async function runBrowserAgent(browser:LocalDesktopBrowser,data:Omit<Agen
     await guard()
     if(!browser.hasFrame(view)||await browser.position(view,signal)!==url)fail(409,changed)
   }
-  // Only the current user request and this run's own return stack can
-  // introduce another site. Never forward an address suggested by the page.
+  // Direct opens, search bootstraps and return navigation use checked
+  // destinations. External links go through the observer instead.
   async function moveTo(address:string){
     releasePage()
     await browser.open(address,{reuse:true,signal,agent:true})
@@ -112,7 +113,7 @@ export async function runBrowserAgent(browser:LocalDesktopBrowser,data:Omit<Agen
   try{
     await guard()
     if(view)await bind()
-    if(!view&&step.action!=='open')fail(409,'没有可用的实时网页。请先打开网站。')
+    if(!view&&step.action!=='open'&&step.action!=='search')fail(409,'没有可用的实时网页。请先打开网站。')
     // A first proposal cannot refer to a link until this task has read it.
     if(step.action==='click'&&!step.target)step=read
     for(let turn=0;turn<budget;turn++){
@@ -146,7 +147,7 @@ export async function runBrowserAgent(browser:LocalDesktopBrowser,data:Omit<Agen
         result='已打开网站，以下是新页面。'
       }else if(action==='click'){
         const dest=references.has(target)&&browser.destinationFor(view,target)
-        if(!dest||!sameDesktopSite(origin,dest))fail(409,invalid)
+        if(!dest||!sameDesktopSite(origin,dest)&&!externalReading(data.goal,url)?.(new URL(dest)))fail(409,invalid)
         if(frame&&!frame.targets.some(t=>t.ref===target))fail(409,invalid)
         await progress('opening')
         await validate()
@@ -163,6 +164,7 @@ export async function runBrowserAgent(browser:LocalDesktopBrowser,data:Omit<Agen
           if(next.state!=='opened'&&next.state!=='blocked')fail(409,changed)
           navigated=true
           expected=dest
+          origin=new URL(dest).origin
           result='已打开所选链接，正在核对新页面。'
         }
       }else if(action==='scroll'){
@@ -172,6 +174,13 @@ export async function runBrowserAgent(browser:LocalDesktopBrowser,data:Omit<Agen
         await browser.input(view,{kind:'wheel',x:.52,y:.58,deltaX:0,deltaY:target==='up'?-520:520},signal)
         await wait(180,undefined,{signal})
         result='已滚动，以下是当前可见内容。'
+      }else if(action==='search'&&!view){
+        const address=initialSearchAddress(data.goal,step)
+        if(!address)fail(409,invalid)
+        await progress('searching')
+        await guard()
+        await moveTo(address)
+        result='已打开公开搜索结果。请核对相关来源。'
       }else if(action==='search'){
         if(!validDesktopSearch(data.goal,target,new URL(url).hostname,step))fail(409,invalid)
         await progress('searching')
@@ -231,7 +240,7 @@ export async function runBrowserAgent(browser:LocalDesktopBrowser,data:Omit<Agen
       let page
       for(;;){
         await validate()
-        const observed=await browser.observe(view,undefined,signal)
+        const observed=await browser.observe(view,undefined,signal,undefined,externalReading(data.goal,url))
         if(observed.state==='blocked'&&await handoff())continue
         const checked=snapshot.safeParse(observed)
         if(!checked.success||checked.data.host!==new URL(url).hostname)fail(409,'无法安全核实当前页面，已停止浏览。')
@@ -270,6 +279,9 @@ export async function runBrowserAgent(browser:LocalDesktopBrowser,data:Omit<Agen
       const excerpt=[page.title,page.text].filter(Boolean).join(' · ').slice(0,300).toWellFormed()
       const recorded=action==='open'?{action,target:page.host}:action==='click'?{action,target:''}:step
       history.push({call:recorded,result:(label?'所选链接「'+label+'」。':'')+result+(excerpt?'\n'+excerpt:'')})
+      // Keep the starting observation plus the most recent evidence. This
+      // keeps a large configured step budget from exhausting the model input.
+      if(history.length>24)history.splice(1,1)
       await progress('thinking')
       await validate()
       await frame?.recheck(signal)
@@ -281,10 +293,11 @@ export async function runBrowserAgent(browser:LocalDesktopBrowser,data:Omit<Agen
       }
       await bind(url)
       if(next.action==='watch'||next.action==='studio'){
-        if(next.target)fail(409,invalid)
+        if(next.target&&!(next.action==='watch'&&next.target==='current'))fail(409,invalid)
         await frame?.recheck(signal)
         const kind=next.action==='watch'?'跟进':'分析'
-        return {complete:true,draft:next.action,reply:'已查看网页。可在本条消息下打开'+kind+'草稿，核对后再提交。'}
+        return {complete:true,draft:next.action,...(next.action==='watch'?watchPage(url):{}),
+          reply:'已查看网页。可在本条消息下打开'+kind+'草稿，核对后再提交。'}
       }
       if(next.action==='ask'||next.action==='finish'){
         await frame?.recheck(signal)

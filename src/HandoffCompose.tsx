@@ -6,6 +6,8 @@ import {confirmBy,Disclosure,role,time,type SendCommand} from './HandoffScope.ts
 
 type Props={state:HandoffState;busy:boolean;initialJob:string;send:SendCommand;questionOnly?:boolean}
 type Preview={ticket:Ticket;revision:number}
+type Draft={job:string;recipient:Actor|'';question:string;excerpt:string;hours:number}
+const draftKey=(job:string,recipient:Actor|'')=>job+'/'+recipient
 
 export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:Props){
   const {jobs,recipients,team}=state
@@ -17,18 +19,40 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
   const [hours,setHours]=useState(24)
   const [preview,setPreview]=useState<Preview>()
   const [notice,setNotice]=useState('')
+  // Only the unsubmitted manual fields live here. Never cache an offer,
+  // preview or permission. The parent unmounts on session or device change.
+  const parked=useRef(new Map<string,Draft>())
   const questionBox=useRef<HTMLTextAreaElement>(null)
   const returnToQuestion=useRef(false)
   const selected=jobs.find(j=>j.id===job)
   const available=!!recipient&&recipients.includes(recipient)
   const card=!questionOnly&&available?state.offers?.find(o=>o.owner===recipient&&Date.parse(o.expires)>Date.now()):undefined
+  const outgoing=offer?(card?.id===offer?card.question:''):question
   const suggestions=selected&&available?handoffQuestions(selected.topics??[],recipient).filter(text=>!question.includes(text)):[]
-  const showing=preview&&selected?.rev===preview.revision&&recipient===preview.ticket.recipient&&available&&
+  const showing=preview&&selected?.rev===preview.revision&&recipient===preview.ticket.recipient&&available&&(!offer||offer===card?.id)&&
     confirmBy(preview.ticket)>Date.now()?preview.ticket:undefined
 
   const clearText=(message:string)=>{
-    setQuestion('');setExcerpt('');setPreview(undefined);setOffer('')
+    setQuestion('');setExcerpt('');setHours(24);setPreview(undefined);setOffer('')
     setNotice(message)
+  }
+  function switchScope(nextJob:string,nextRecipient:Actor|''){
+    if(job===nextJob&&recipient===nextRecipient)return
+    const key=draftKey(nextJob,nextRecipient)
+    const saved=parked.current.get(key)
+    // A first selection may bind unaddressed text. Once a field is bound,
+    // switching it (including via the blank option) never copies that text.
+    const changing=!!job&&job!==nextJob||!!recipient&&recipient!==nextRecipient
+    const keep=!!(question||excerpt||hours!==24)
+    if(changing||saved){
+      if(keep)parked.current.set(draftKey(job,recipient),{job,recipient,question,excerpt,hours})
+      parked.current.delete(key)
+      setQuestion(saved?.question??'');setExcerpt(saved?.excerpt??'');setHours(saved?.hours??24)
+    }
+    if(changing)setOffer('')
+    setPreview(undefined)
+    setNotice(saved?'已恢复该职责和岗位的草稿。':changing&&keep?'原草稿已暂存，切回之前的选择即可继续。':'')
+    setJob(nextJob);setRecipient(nextRecipient)
   }
   // Restore focus when the field remounts, before a fast next Tab or text
   // insertion. A delayed animation frame can undo the user's next choice.
@@ -38,7 +62,11 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
       questionBox.current?.focus()
     }
   },[preview])
-  useEffect(()=>{
+  useLayoutEffect(()=>{
+    for(const [key,draft] of parked.current){
+      if((draft.job&&!jobs.some(j=>j.id===draft.job))||(draft.recipient&&!recipients.includes(draft.recipient)))
+        parked.current.delete(key)
+    }
     if(job&&!selected){
       setJob('')
       clearText('暂时无法使用这项职责，请重新选择。')
@@ -48,9 +76,12 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
     }else if(preview&&selected?.rev!==preview.revision){
       clearText('职责已更新，先核对最新资料，再重新填写。')
     }
-  },[job,selected?.rev,recipient,available,preview])
-  useEffect(()=>{
-    if(offer&&offer!==card?.id)clearText('该授权已失效。可重新填写问题，请对方人工答复。')
+  },[jobs,recipients,job,selected?.rev,recipient,available,preview])
+  useLayoutEffect(()=>{
+    if(offer&&offer!==card?.id){
+      setOffer('');setPreview(undefined)
+      setNotice('自动答复授权已失效。请核对人工草稿后重新预览。')
+    }
   },[offer,card?.id])
   useEffect(()=>{
     if(!preview)return
@@ -61,8 +92,9 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
     return ()=>clearTimeout(timer)
   },[preview])
   async function prepare(){
-    if(!selected||!available||question.trim().length<2)return
-    const result=await send({op:'preview',job:selected.id,revision:selected.rev,question,excerpt,recipient,hours,offer:offer||undefined})
+    if(!selected||!available||outgoing.trim().length<2)return
+    const result=await send({op:'preview',job:selected.id,revision:selected.rev,question:outgoing,
+      excerpt:offer||questionOnly?'':excerpt,recipient,hours,offer:offer||undefined})
     if(result?.preview){
       setPreview({ticket:result.preview,revision:selected.rev})
       setNotice('')
@@ -92,19 +124,14 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
     </fieldset>:<fieldset disabled={busy}>
       {questionOnly?<div className="ho-scope-job"><small>仅本人可见的关联调查</small><p>{selected?.goal}</p></div>:
       <label className="live-field">关联我的职责
-        <select value={selected?.id||''} onChange={e=>{
-          if(job)clearText(question||excerpt?'已更换职责，原问题和摘录已清除。':'')
-          setJob(e.target.value)
-        }}>
+        <select value={selected?.id||''} onChange={e=>switchScope(e.target.value,recipient)}>
           <option value="">选择一项职责</option>
           {jobs.map(j=><option key={j.id} value={j.id}>{j.goal}</option>)}
         </select>
       </label>}
       <div className="ho-fields">
-        <label className="live-field">接收岗位<select aria-label="接收岗位" value={recipient} disabled={!recipients.length} onChange={e=>{
-          if(recipient)clearText(question||excerpt?'已更换接收岗位，原问题和摘录已清除。':'')
-          setRecipient(e.target.value as Actor|'')
-        }}>
+        <label className="live-field">接收岗位<select aria-label="接收岗位" value={recipient} disabled={!recipients.length}
+          onChange={e=>switchScope(job,e.target.value as Actor|'')}>
           <option value="">{recipients.length?'请选择':'暂无可接收岗位'}</option>
           {recipients.map(a=><option key={a} value={a}>{role(a,team)}</option>)}
         </select></label>
@@ -115,9 +142,9 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
       {team&&!recipients.length&&<p className="ho-invite">请管理员在<a href="#/team">成员与设备</a>邀请同事。对方加入并有有效设备后，就能选择岗位。</p>}
       {card&&<div className="ho-suggestions">
         <small><Lightbulb size={15}/>对方管家可答 · {time(card.expires)} 前有效</small>
-        {offer?<><p>{card.question}</p><button onClick={()=>clearText('')}>改为人工核查</button></>:
-          <button disabled={!!question||!!excerpt} onClick={()=>{setOffer(card.id);setQuestion(card.question);setNotice('')}}>{card.question}<ChevronRight size={15}/></button>}
-        {!offer&&(question||excerpt)&&<small>清空问题与摘录后可选择自动答复。</small>}
+        {offer?<><p>{card.question}</p><button onClick={()=>{setOffer('');setNotice('')}}>改为人工核查</button></>:
+          <button onClick={()=>{setOffer(card.id);setNotice('')}}>{card.question}<ChevronRight size={15}/></button>}
+        {(question||excerpt)&&<small>选择自动答复只发送上方问题。确认发送前可切回人工草稿。</small>}
       </div>}
       {!offer&&<>
       {suggestions.length>0&&<div className="ho-suggestions" role="group" aria-label="核查问题建议">
@@ -140,9 +167,9 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
         <textarea rows={2} maxLength={160} value={excerpt} onChange={e=>{setExcerpt(e.target.value);setNotice('')}}
           placeholder="可粘贴本机资料或最近一轮原文中的一句话。"/>
       </label>
-      <p className="ho-private"><LockKeyhole size={15}/>只发送问题、摘录和工单信息。更换职责或接收岗位会清空文字。</p></>}
+      <p className="ho-private"><LockKeyhole size={15}/>只发送问题、摘录和工单信息。草稿按职责和岗位分别暂存在本页。</p></>}
       </>}
-      <button className="btn primary" disabled={!selected||!available||question.trim().length<2} onClick={()=>void prepare()}>
+      <button className="btn primary" disabled={!selected||!available||outgoing.trim().length<2} onClick={()=>void prepare()}>
         预览对方可见内容 <ArrowRight size={15}/>
       </button>
     </fieldset>}

@@ -5,7 +5,7 @@ import type {PeerWork} from '../shared/peer-work.ts'
 import {FollowChoice,FollowPreview,PeerAutonomyDialog,PeerProgress,peerAccess,peerReplyLabel,peerReplyState,type AccessBox,type WorkState} from './PeerAutonomy.tsx'
 import {PeerAvatar} from './PeerAvatar.tsx'
 import type {Ticket} from './PeerPanel.tsx'
-import {peerText} from './peer-intent.ts'
+import {peerKind,peerText} from './peer-intent.ts'
 import {Overlay} from './ui.tsx'
 import {containsPrivateGoal} from './workbench-intent.ts'
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
@@ -40,7 +40,7 @@ function canReply(thread:Thread,t:Ticket){
 
 function stillApplies(thread:Thread,cmd:PeerAutonomyCommand,name:string,target?:Ticket){
   const {grant,once,tasks}=thread.access
-  if(cmd.op==='stopAutonomy')return grant?.id===cmd.id
+  if(cmd.op==='stopAutonomy')return grant?.id===cmd.id||[...tasks.values()].some(t=>t.stopId===cmd.id)
   if(cmd.op==='stopFollowUp'){
     const task=tasks.get(cmd.id)
     return task?.state==='waiting'&&!task.nextId
@@ -127,7 +127,7 @@ function Conversation({name,self:expected,peerBinding,closeLabel='返回我的�
   }
   const reply=thread?.items.find(t=>t.id===drafts.reply)
   const expired=!!drafts.reply&&(!reply||!thread||!canReply(thread,reply))
-  const content=!drafts.reply&&note.task?peerText(note.text):note.text.trim()
+  const content=peerText(note.text,!drafts.reply&&note.task?'task':'ask')
   const limit=drafts.reply?600:300
   const invalid=expired?'这条来信已无法答复，草稿未发送。':
     containsPrivateGoal(content)?'请移除密钥、会议凭据或受限链接。':
@@ -194,7 +194,8 @@ function Conversation({name,self:expected,peerBinding,closeLabel='返回我的�
       }
       if(ctl.signal.aborted||workspaceOwner()!==owner)return false
       show(fresh);block('')
-      const next=fresh.items.map(t=>t.id+'-'+t.status).join('/')
+      const next=fresh.items.map(t=>t.id+'-'+peerReplyState(t,t.from===fresh.self,
+        fresh.work.get(t.id),fresh.access.tasks.get(t.id))).join('/')
       if(signature.current!==undefined&&signature.current!==next)updating.current()
       signature.current=next
       if(cmd?.op==='ask'||cmd?.op==='reply'){
@@ -232,23 +233,24 @@ function Conversation({name,self:expected,peerBinding,closeLabel='返回我的�
     const el=list.current
     if(el&&pinned.current)el.scrollTop=el.scrollHeight
   },[thread,drafts.reply])
-  function check(){
+  const taskMessage=peerKind(content)==='task'
+  const direct=!note.task&&!note.followUp&&!taskMessage
+  function check(send=false){
     if(!thread||!ready||review||owner!==workspaceOwner())return
-    if(reply)preview({op:'reply',as:thread.self,id:reply.id,answer:content})
-    else{
-      const id=note.attempt??crypto.randomUUID()
-      preview({op:'ask',as:thread.self,to:name,id,question:content,followUp:note.followUp})
-    }
+    const cmd:Command=reply?{op:'reply',as:thread.self,id:reply.id,answer:content}:
+      {op:'ask',as:thread.self,to:name,id:note.attempt??crypto.randomUUID(),question:content,followUp:note.followUp}
+    if(send&&direct)confirm(cmd)
+    else preview(cmd)
   }
-  function confirm(){
-    if(!review||!ready||sending.current)return
-    if(review.op==='ask')update({...note,attempt:review.id})
-    void sync(review)
+  function confirm(cmd:Command){
+    if(!ready||sending.current)return
+    if(cmd.op==='ask')update({...note,attempt:cmd.id})
+    void sync(cmd)
   }
-  const kind=drafts.reply?'答复':note.task?'委托':'问题'
+  const kind=drafts.reply?'答复':taskMessage?'委托':'问题'
   const pending=thread?.items.filter(t=>canReply(thread,t))??[]
   const grant=thread?.access.grant
-  const handling=grant?.remaining?'自动答复授权剩余 '+grant.remaining+' 条':thread?.access.once?.label??'新来信由我答复'
+  const handling=grant?.remaining?'自动答复授权剩余 '+grant.remaining+' 条':grant?.refillAt?'额度恢复后自动补处理未过期来信':thread?.access.once?.label??'新来信由我答复'
   if(workspaceOwner()!==owner)return <p className="pc-empty" role="alert">{changed}</p>
   return <section className="pc-thread" aria-label={'和 '+name+' 的对话'}>
     <header className="pc-header">
@@ -320,13 +322,16 @@ function Conversation({name,self:expected,peerBinding,closeLabel='返回我的�
           onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229&&
               (!matchMedia('(pointer:coarse)').matches||e.ctrlKey||e.metaKey)){
-              e.preventDefault();if(!e.repeat)check()
+              e.preventDefault();if(!e.repeat)check(e.metaKey||e.ctrlKey)
             }
           }}/>
         <div className="pc-tools">
           {invalid||error?<span role="alert">{invalid||error}</span>:<small role="status">{notice||(note.followUp?'发送前核对追问内容':note.task?'由对方安排处理':'仅发送本条消息')}</small>}
           <small>{content.length} / {limit}</small>
-          <button className="btn primary" disabled={!ready} type="submit"><Send size={15}/>预览发送</button>
+          {direct?<><button className="text-button" disabled={!ready} type="submit" aria-label="预览发送">预览</button>
+            <button className="btn primary" disabled={!ready} type="button" title={'发送给 '+name+'（⌘ / Ctrl + Enter）'}
+              onClick={()=>check(true)}><Send size={15}/>发送</button></>:
+            <button className="btn primary" disabled={!ready} type="submit"><Send size={15}/>预览发送</button>}
         </div>
       </form>
       <p className="pc-privacy"><ShieldCheck size={13}/>中继管理员可读，消息最多保留 24 小时。</p>
@@ -339,11 +344,11 @@ function Conversation({name,self:expected,peerBinding,closeLabel='返回我的�
         <p dir="auto">{review.op==='ask'?review.question:review.answer}</p>
         {review.op==='ask'&&review.followUp&&<FollowPreview topic={review.followUp}/>}
         <small>通过 {thread.origin} 发送以上文字，不附带对话历史。中继管理员可读，最多保留 24 小时。
-          {review.op==='ask'&&(note.task?'对方决定是否让管家协助调查。':'由对方本人或其授权管家答复。中继回执不代表已读。')}</small>
+          {review.op==='ask'&&(taskMessage?'对方决定是否让管家协助调查。':'由对方本人或其授权管家答复。中继回执不代表已读。')}</small>
         {(invalid||error)&&<span role="alert">{invalid||error}</span>}
         <div className="actions-row end">
           <button className="btn" type="button" disabled={busy} onClick={()=>preview(undefined)}>返回编辑</button>
-          <button className="btn primary" type="button" disabled={!ready} onClick={confirm}>
+          <button className="btn primary" type="button" disabled={!ready} onClick={()=>confirm(review)}>
             {busy?<><LoaderCircle size={15} className="spin"/>正在发送</>:'确认发送'+kind}
           </button>
         </div>

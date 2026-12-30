@@ -17,6 +17,7 @@ const history=z.strictObject({confirmed:z.literal(true),rev}).optional()
 const schema=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('configure'),rev,settings:z.strictObject({
     collect:z.boolean(),decisions:z.boolean(),recall:z.boolean(),externalRecall:z.boolean().optional(),
+    autoSave:z.boolean().optional(),planningRecall:z.boolean().optional(),
     quiet:z.boolean(),from:hhmm,to:hhmm,
   }).refine(s=>!s.quiet||s.from!==s.to)}),
   z.strictObject({op:z.enum(['review','recent']),rev}),
@@ -42,6 +43,7 @@ export async function registerCompanion(app:FastifyInstance,pool:Pool,auth:(req:
     if(cmd?.op==='configure'){
       const cfg=cmd.settings
       if((cfg.collect||cfg.recall)&&!s.device&&!personalDesk(s))fail(422,'当前身份未开放本机对话。')
+      if(cfg.autoSave&&!personalDesk(s))fail(403,'只有个人工作区支持自动记住偏好。')
       if(cfg.recall&&cfg.externalRecall&&!personalDesk(s))fail(403,'只有本机个人工作区可授权联网引用。')
     }
     // A one-time import never changes ongoing collection or recall permissions.

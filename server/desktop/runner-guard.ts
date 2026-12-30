@@ -29,13 +29,14 @@ process.once('message',message=>{
   if(!process.connected)return
   if(message==='stop'){stop();return}
   if(!message||typeof message!=='object'||!('cwd' in message)||typeof message.cwd!=='string'||!isAbsolute(message.cwd)||
+    !('inputs' in message)||message.inputs!==null&&!Array.isArray(message.inputs)||
     !('command' in message)||typeof message.command!=='string'){
     process.exitCode=1
     stop()
     return
   }
   const {cwd,command}=message
-  const {sandbox,args,env}=sandboxLaunch(cwd,command)
+  const {sandbox,args,env}=sandboxLaunch(cwd,command,message.inputs??undefined)
   // Pass both output pipes directly to the service. Never pipe child output
   // through the trusted status channel or hand the sandbox its IPC descriptor.
   child=spawn(sandbox,args,{cwd,env,detached:true,stdio:['ignore','inherit','inherit']})

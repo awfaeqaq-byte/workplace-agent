@@ -4,11 +4,13 @@ import {
 } from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import type {ChatView,Engine,Source,Turn} from '../shared/chat.ts'
+import {draftContext} from '../shared/chat-edit.ts'
 import type {ComputerState} from '../shared/computer.ts'
+import {directReminder} from '../shared/companion.ts'
 import {webTask,type WebTask} from '../shared/web-intent.ts'
 import {Overlay,Confirm} from './ui.tsx'
 import {mark,type Live} from './ChatTurn.tsx'
-import {peerIntent} from './peer-intent.ts'
+import {peerIntent,type PeerKind} from './peer-intent.ts'
 import {PeerChat} from './PeerChat.tsx'
 import {ChatHistory,type DesktopLine} from './ChatHistory.tsx'
 import {useChatNotices} from './ChatNotices.tsx'
@@ -20,7 +22,7 @@ import {ChatComposer,pairingPrompt} from './ChatComposer.tsx'
 import {AgencyChoose} from './AgencyChoose.tsx'
 import {call,ChatIssue,converse,isEngine,readChat} from './chat-client.ts'
 import {draftIssue,keepDraft,readDraft,sameDraft,watchInput,type ChatMode,type ComposerDraft} from './chat-draft.ts'
-import {workspaceOwner} from './workspace-intent.ts'
+import {desktopImageKey,workspaceOwner} from './workspace-intent.ts'
 import {chatEntry,reviewEntry,simpleReviewAddress} from './workbench-intent.ts'
 import {DesktopSnapshot,LocalDesktop,selectDesktopTool,useBrowseChoice,type DesktopRequest} from './LocalDesktop.tsx'
 import {offerDesktop} from './desktop-tool.ts'
@@ -48,7 +50,7 @@ type Props={home?:boolean;runtime?:RuntimeState;team?:boolean;localDesktop?:bool
 type Review={turn:Turn;content:string;rev:number;id:string}
 type Transfer={mode:Exclude<ChatMode,'chat'>|'review'|'meeting';goal:string;minutes?:number;stamp:string}
 type Operation='save'|'reset'|'send'|'check'
-type Notice={message:string;recover?:ComposerDraft;check?:boolean;undo?:ComposerDraft}
+type Notice={message:string;recover?:ComposerDraft;check?:boolean;undo?:ComposerDraft;inbox?:boolean}
 const headings={
   chat:'今天想先办哪件事？',
   watch:'有什么需要我持续关注？',
@@ -75,8 +77,8 @@ function EngineStatus({engine,sending,browsing}:{engine:Engine;sending:boolean;b
   </div>
 }
 
-function CodexScope({computer,mode,source,workspace,web,localReceipt,automatic,desktop,imageGranted,revokeImage}:{
-  computer:boolean;mode:ChatMode;source:Source;workspace:string;web:WebTask|null;localReceipt:boolean;automatic:boolean;desktop:boolean;imageGranted:boolean;revokeImage:()=>void
+function CodexScope({computer,mode,source,workspace,web,localReceipt,automatic,desktop,imageGranted,workspaceImages,revokeImage}:{
+  computer:boolean;mode:ChatMode;source:Source;workspace:string;web:WebTask|null;localReceipt:boolean;automatic:boolean;desktop:boolean;imageGranted:boolean;workspaceImages:boolean;revokeImage:()=>void
 }){
   const [open,setOpen]=useState(false)
   const local=!!web&&!web.summarize||localReceipt
@@ -98,14 +100,14 @@ function CodexScope({computer,mode,source,workspace,web,localReceipt,automatic,d
     {open&&<Overlay title="哪些内容会发给 Codex？" sub={computer?workspace:'管家对话'} close={()=>setOpen(false)}>
       <div className="nx-scope-details">
         <p><strong>管家对话</strong>发送后，管家会按需选择资料。消息、相关对话和获准引用的资料会发往 Codex。点输入框的「＋」可以为下一条消息指定资料。</p>
-        <p><strong>云电脑</strong>管家自行决定是否查网页。Codex 可收到当前站点、近期操作摘要、过滤后的页面内容和工具结果。网站会收到访问请求或搜索词。登录与验证由你接管，终端命令需要你确认。</p>
-        <p><strong>网页看图</strong>只在需要且获准后，才会将云电脑网页的局部截图发给 Codex。不会截取你的 Mac 桌面。「本次对话允许」在刷新、离开对话页、切换身份或新建对话后失效。</p>
+        <p><strong>云电脑</strong>管家自行决定是否查网页。Codex 可收到当前站点、近期操作摘要、过滤后的页面内容和工具结果。网站会收到访问请求或搜索词。未指定站点时，公开搜索使用必应。登录与验证由你接管，文件查询和只读计算自动完成，普通脚本需先确认。</p>
+        <p><strong>网页看图</strong>只在需要且获准后，才会将云电脑网页的局部截图发给 Codex。不会截取你的 Mac 桌面。「本次对话允许」仅限当前页面。「此工作区允许」在本浏览器当前身份下跨对话生效，切换身份后失效。</p>
         {imageGranted&&<div className="nx-image-setting">
-          <p>本次对话已获准看图。撤销后，后续消息需要重新授权。已开始的操作请在云电脑中停止。</p>
-          <button className="btn" type="button" onClick={revokeImage}>撤销本次对话看图授权</button>
+          <p>{workspaceImages?'此工作区':'本次对话'}已获准看图。撤销后，后续消息需要重新授权。已开始的操作请在云电脑中停止。</p>
+          <button className="btn" type="button" onClick={revokeImage}>撤销{workspaceImages?'此工作区':'本次对话'}看图授权</button>
         </div>}
-        <p><strong>限制资料范围</strong>选择「不查网页和业务资料」后，本轮仅使用提问、当前会话最近四轮相关通用问答或文稿、你编辑的通用文稿和获准使用的记忆。</p>
-        <p><strong>个人记忆</strong>在「管家收件箱」的「整理范围」开启「允许 Codex 引用记忆」后，普通问答可联网发送最多四条你已确认的相关记忆。操作规划不带记忆。</p>
+        <p><strong>限制资料范围</strong>选择「不查网页和业务资料」后，本轮仅使用提问、当前会话最近十二轮相关通用问答或文稿、你编辑的通用文稿和获准使用的记忆。</p>
+        <p><strong>个人记忆</strong>开启「允许 Codex 引用记忆」后，普通问答可用最多八条相关记忆，选择工具时也能参考职责和偏好。旧授权仍只用于普通问答，最多四条。操作规划不会把记忆写入搜索词或命令。<a className="text-button" href="#/companion?settings=1" onClick={()=>setOpen(false)}>管理记忆设置</a></p>
         <p><strong>网页工作区</strong>明确要求打开或搜索时，浏览器会在本机执行。若需总结，已核对的标题和可见文字会交给 Codex。请勿输入敏感信息。</p>
         <p><strong>额度与权限</strong>对话使用已登录的 Codex 账户额度。停止生成无法撤回已发出的内容。无人值守的定时巡查不会调用 Codex。执行中心须另选 Codex 并确认范围。单次委托可能调用多次，关闭页面后仍会继续。写入业务系统仍需批准。</p>
       </div>
@@ -128,8 +130,8 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
   const [textOnly,setTextOnly]=useState(false)
   const [feedActive,setFeedActive]=useState(false)
   const [desktopLines,setDesktopLines]=useState<DesktopLine[]>([])
-  const updateDesktopReply=useCallback((id:string,reply:string,task?:DesktopTask,draft?:DesktopDraft)=>{
-    setDesktopLines(lines=>lines.map(l=>l.id===id?{...l,reply,task,draft}:l))
+  const updateDesktopReply=useCallback((id:string,reply:string,task?:DesktopTask,draft?:DesktopDraft,suggestedUrl?:string)=>{
+    setDesktopLines(lines=>lines.map(l=>l.id===id?{...l,reply,task,draft,suggestedUrl}:l))
   },[])
   const canUseMac=!!localDesktop&&!team&&(actor==='director'||actor==='lin')
   const [override,setOverride]=useState<ChatView>()
@@ -162,7 +164,7 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
   const [held,setHeld]=useState<ComposerDraft|undefined>(restored?.held)
   const [live,setLive]=useState<Live&{stamp:string}>()
   const [previewPeer,showPeer]=useState(false)
-  const [receipt,setReceipt]=useState<{scope:string;to:string}>()
+  const [receipt,setReceipt]=useState<{scope:string;to:string;kind:PeerKind}>()
   const [briefing,showBriefing]=useState<BriefPeriod>()
   const [operation,setOperation]=useState<Operation>()
   const [review,setReview]=useState<Review>()
@@ -214,13 +216,15 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
   const unsaved=view.turns.some(t=>!t.saved&&edits.has(t.key)&&edits.get(t.key)!==t.output)
   // Explicit navigation keeps its local preview. Optional browsing does not
   // create a workspace until the server confirms the model selected it.
-  const delegation=!team&&!view.expired&&!live&&!computer&&mode==='chat'&&source==='auto'&&
+  const reminderAt=!team&&!view.expired&&!computer&&mode==='chat'&&source==='auto'&&!hasMeetingAccess(text)&&
+    (actor==='director'||actor==='lin')?directReminder(text.trim()):undefined
+  const delegation=!reminderAt&&!team&&!view.expired&&!live&&!computer&&mode==='chat'&&source==='auto'&&
     (home||engine.provider==='codex'&&!pairingPrompt(engine.detail))&&(actor==='director'||actor==='lin')?
       peerIntent(text):undefined
   const briefPeriod=mode==='chat'&&!live&&!computer&&source==='auto'&&!delegation?briefIntent(text):undefined
   const meeting=mode==='chat'&&!live&&!delegation?chatMeeting(text.trim(),source,computer):null
   const progressQuery=canSeeTasks&&mode==='chat'&&source==='auto'&&!computer&&!live&&!meeting&&!delegation?runtimeView(text):undefined
-  const desktopEligible=canUseMac&&!progressQuery&&mode==='chat'&&source==='auto'&&!delegation&&!live&&!meeting&&!hasMeetingAccess(text)
+  const desktopEligible=!reminderAt&&canUseMac&&!progressQuery&&mode==='chat'&&source==='auto'&&!delegation&&!live&&!meeting&&!hasMeetingAccess(text)
   const feedHere=desktopShown&&(!desktopAgent||feedVisible)&&feedActive&&desktopLines.at(-1)?.anchor===last?.key
   const desktopContext=!computer&&!pane&&!!desktop&&(desktop.action==='browser'||desktopView!==undefined)
   // Only explicit panel commands stay local. A capable desktop receives
@@ -228,25 +232,51 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
   const useAgent=!!desktopAgent&&canUseMac&&engine.provider==='codex'&&!computer&&!pane&&source==='auto'&&mode==='chat'
   const gesture=!useAgent&&desktopEligible?desktopGesture(text,desktopShown,feedHere,desktopView??'',desktopContext):undefined
   const choice=useBrowseChoice(gesture,scope,sessionRev,textOnly)
-  // The model may ask for a screenshot on any step. A dialog grant stays in
-  // this mounted thread only, never in a saved draft or browser storage.
+  // Persist only an explicit workspace grant, never an image or a one-off decision.
+  const imageKey=canUseMac?desktopImageKey():undefined
+  const [trustedKey,trustKey]=useState<string>()
+  useLayoutEffect(()=>{
+    const sync=()=>{
+      try{trustKey(imageKey&&localStorage.getItem(imageKey)==='allowed'?imageKey:undefined)}
+      catch{trustKey(undefined)}
+    }
+    sync()
+    window.addEventListener('storage',sync)
+    return ()=>window.removeEventListener('storage',sync)
+  },[imageKey])
+  const workspaceImages=!!imageKey&&trustedKey===imageKey
+  const revokeImages=()=>{
+    if(imageKey&&workspaceImages){
+      try{localStorage.removeItem(imageKey)}
+      catch{setNotice({message:'浏览器未能清除工作区授权，请检查网站存储设置。'});return}
+      trustKey(undefined)
+    }
+    grantImages(undefined)
+  }
   const imageScope=JSON.stringify([actor,sessionRev,view.id,engine.provider])
-  const agentImage=imageGrant===imageScope&&!view.expired
+  const agentImage=(workspaceImages||imageGrant===imageScope)&&!view.expired
   const imageRequest=useRef<{id:string;scope:string}|undefined>(undefined)
   useLayoutEffect(()=>{
     grantImages(undefined)
     imageRequest.current=undefined
   },[imageScope,view.expired])
-  const allowImages=useCallback((requestId:string)=>{
+  const allowImages=useCallback((requestId:string,level:'conversation'|'workspace')=>{
     const pending=imageRequest.current
-    if(pending?.id===requestId&&pending.scope===imageScope&&workspaceOwner()===owner&&!view.expired)
-      grantImages(imageScope)
-  },[imageScope,owner,view.expired])
+    if(pending?.id!==requestId||pending.scope!==imageScope||workspaceOwner()!==owner||view.expired)return
+    if(level==='workspace'&&imageKey){
+      try{
+        localStorage.setItem(imageKey,'allowed')
+        trustKey(imageKey)
+        return
+      }catch{setNotice({message:'浏览器无法保存授权，本次仅在当前对话内有效。'})}
+    }
+    grantImages(imageScope)
+  },[imageScope,imageKey,owner,view.expired])
   useEffect(()=>{if(!text.trim())setTextOnly(false)},[text])
   const inspectDesktop=gesture?'browser':desktopEligible?(useAgent?desktopPanel:desktopIntent)(text,desktopOpen):undefined
   const action:HomeWork|undefined=progressQuery?{kind:'progress',goal:text.trim()}:inspectDesktop?{kind:'desktop',goal:text.trim()}:
     home&&!computer&&mode==='chat'&&source==='auto'&&!delegation&&!live?homeAction(text,useAgent):undefined
-  const plan=!useAgent&&!action&&!delegation&&!meeting&&!hasMeetingAccess(text)&&!team&&engine.provider==='codex'&&mode==='chat'&&(computer||source==='auto')?
+  const plan=!reminderAt&&!useAgent&&!action&&!delegation&&!meeting&&!hasMeetingAccess(text)&&!team&&engine.provider==='codex'&&mode==='chat'&&(computer||source==='auto')?
     webTask((live?.text??text).trim(),last):null
   // A bare follow-up like “总结一下” belongs to the preceding conversation.
   // It can select the desk only after a browser turn. The server separately
@@ -254,10 +284,10 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
   const readAgain=!!plan?.current&&!plan.summarize&&!plan.result&&!plan.scroll&&!plan.file&&last?.model==='本机浏览器'
   const stoppedSearch=['empty','login'].includes(last?.steps.at(-1)?.web?.state??'')
   const web=computer||plan?.intent||plan?.compare||last?.workspace&&(last.refs.length||readAgain||stoppedSearch)?plan:null
-  const automatic=!useAgent&&!computer&&!web&&!team&&!view.expired&&!unsaved&&mode==='chat'&&source==='auto'&&
+  const automatic=!useAgent&&!computer&&!web&&!team&&!view.expired&&mode==='chat'&&source==='auto'&&
     engine.provider==='codex'&&engine.state!=='missing'&&engine.state!=='error'&&!workspaceOffline&&
     (!mounted||workspace?.state==='idle'&&workspace.owner==='agent'&&!workspace.running&&!workspace.fileOnly)
-  const offer=useAgent&&desktopEligible&&!action&&!briefPeriod&&!unsaved&&!view.expired&&
+  const offer=!reminderAt&&useAgent&&desktopEligible&&!action&&!briefPeriod&&!view.expired&&
     engine.state!=='missing'&&engine.state!=='error'?offerDesktop(text.trim(),desktopShown?desktopView??'':'',view.id,agentImage?true:'prompt'):undefined
   const selectionEpoch=useRef(0)
   useLayoutEffect(()=>{
@@ -465,7 +495,7 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
       open:'已展开我的云电脑。接下来要做什么，直接在这里告诉我。',
       hide:'已收起云电脑，正在运行的任务会继续。',
       terminal:'已打开终端。',files:'已打开工作文件夹。',browser:'已打开云电脑浏览器。',
-      plan:'正在准备操作，等你确认后再执行。'
+      plan:'正在检查工作文件和可用操作。'
     }[inspectDesktop]
     setDesktopLines(lines=>[...lines.slice(-15),{id,anchor:last?.key,question:q,reply,tool}])
     // The user may already have typed the next draft while Codex selected a tool.
@@ -480,7 +510,7 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
     }
   }
   async function send(q:string){
-    if(engine.state==='missing'||blocked)return
+    if(!reminderAt&&(engine.state==='missing'||blocked))return
     setLanding(false)
     const useComputer=computer||!!web
     // React applies the mode switch after this event. Send the correct
@@ -488,21 +518,31 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
     if(web)revealWorkspace()
     const target={client,id:workspace?.id||undefined}
     let browsing=!!web
-    const modified=doc&&!doc.saved?edits.get(doc.key)?.trim():undefined
-    const allowedEdit=engine.provider!=='codex'||source!=='general'||doc?.desk==='general'
-    const edited=!useComputer&&allowedEdit&&doc&&modified&&modified!==doc.output?{key:doc.key,content:modified}:undefined
     const req=new AbortController()
     active.current=req
     setOperation('send');setNotice(undefined);setText('');setFind(false)
-    const selection=offer&&q===offer.goal&&!edited?offer:undefined
+    const selection=offer&&q===offer.goal?offer:undefined
     const epoch=selectionEpoch.current
     const steps=selection?[{title:'正在理解你的请求',detail:'根据当前对话判断需要哪些资料和工具'}]:[]
     const request:ComposerDraft={text:q,mode:'chat',source,computer:computer||!!web&&!desktopOpen}
     setLive({text:q,steps,refs:[],output:'',title:'',kind:'answer',computer:useComputer,stamp})
     try{
+      if(reminderAt&&q===text.trim()){
+        const r=await call('remind',sessionRev,req.signal,{id:view.id,rev:view.rev,text:q,due:reminderAt})
+        const updated=readChat(await r.json())
+        if(updated.id!==view.id||updated.rev<=view.rev||!updated.turns.at(-1)?.reminder)throw Error('请在管家收件箱核对提醒。')
+        if(!req.signal.aborted&&workspaceOwner()===owner){
+          setOverride(updated)
+          window.dispatchEvent(new Event('companion:changed'))
+        }
+        return
+      }
       if(selection){
         const picked=await selectDesktopTool(sessionRev,selection,req.signal)
-        if(active.current!==req||workspaceOwner()!==owner||!onChatPage()||document.hidden||epoch!==selectionEpoch.current)
+        // Only a browser proposal may depend on the frame visible when
+        // the request started. Background chat and jobs have no such target.
+        const stale=picked?.op==='agent'&&(epoch!==selectionEpoch.current||picked.view&&document.hidden)
+        if(active.current!==req||workspaceOwner()!==owner||!onChatPage()||stale)
           throw Error('对话或云电脑画面已变化，未执行。请核对后重新发送。')
         if(picked){
           if(picked.op==='agent'){
@@ -511,7 +551,8 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
           }else if(picked.op==='watch'||picked.op==='studio'){
             const issue=draftIssue(picked.op,q)
             if(issue)throw Error(issue)
-            changeWork({kind:picked.op,goal:q,prompt:q,key:crypto.randomUUID(),anchor:last?.key})
+            changeWork({kind:picked.op,goal:q,prompt:q,key:crypto.randomUUID(),anchor:last?.key,
+              ...(picked.op==='watch'&&epoch===selectionEpoch.current?{suggestedUrl:picked.suggestedUrl}:{})})
           }else if(picked.op==='ask'){
             const line={id:crypto.randomUUID(),anchor:last?.key,question:q,reply:picked.reply}
             setDesktopLines(lines=>[...lines.slice(-15),line])
@@ -519,6 +560,11 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
           return
         }
       }
+      // An unsaved edit belongs to its document, never to the tool chooser,
+      // computer, or an unrelated message. Keep the local copy for later.
+      const modified=!useComputer&&doc&&!doc.saved&&(source==='auto'||source===doc.desk)&&draftContext(q)?
+        edits.get(doc.key)?.trim():undefined
+      const edited=doc&&modified&&modified!==doc.output?{key:doc.key,content:modified}:undefined
       const complete=await converse(sessionRev,req.signal,view,q,source,e=>{
         if(req.signal.aborted||active.current!==req)return
         if(e.type==='browser'&&!browsing){
@@ -543,6 +589,9 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
       },edited,useComputer?target:undefined,automatic&&!edited&&!selection?target:undefined)
       if(!req.signal.aborted){
         setOverride(complete);setEngine(complete.engine)
+        if(complete.memoryIssue)setNotice({inbox:true,message:complete.memoryIssue==='full'?
+          '管家收件箱已满，本条未收录。腾出空间后可点「整理近期记录」。':
+          '对话已保存，暂时无法确认本条是否已收录。稍后可在收件箱整理近期记录。'})
         // Keep restrictions on a draft typed while the previous answer streamed.
         if(!draft.current.text.trim())setSource('auto')
       }
@@ -551,7 +600,7 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
         if(browsing&&!wide())setPane(false)
         setText(t=>t||q)
         if(req.signal.aborted)setNotice({
-          message:useComputer||browsing?browserOnly?'已停止电脑任务。已完成的操作会保留。':'已停止电脑任务。已完成的操作和文件会保留。':
+          message:reminderAt?'已停止等待，请到管家收件箱核对是否已安排。':useComputer||browsing?browserOnly?'已停止电脑任务。已完成的操作会保留。':'已停止电脑任务。已完成的操作和文件会保留。':
             engine.provider==='codex'?'已停止生成。已发给 Codex 的内容无法撤回，重发前请先核对记录。':'已停止生成。已启动的后台核查仍可能完成，未保存私稿。',
           recover:request,check:true,
         })
@@ -607,9 +656,9 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
     if(!line.draft||active.current||!canUseMac||view.expired||workspaceOwner()!==owner)return
     const issue=draftIssue(line.draft,line.question)
     if(issue){setNotice({message:issue,recover:{text:line.question,source:'auto',mode:'chat',computer:false}});return}
-    // The page and the model cannot supply content for a new job. Reuse the
-    // user's question without clearing the draft of their next message.
-    changeWork({kind:line.draft,goal:line.question,key:crypto.randomUUID(),anchor:line.anchor,afterDesktop:line.id})
+    // Keep the original question. Only a checked page URL from this receipt
+    // may accompany it, without clearing the draft of the next message.
+    changeWork({kind:line.draft,goal:line.question,key:crypto.randomUUID(),anchor:line.anchor,afterDesktop:line.id,suggestedUrl:line.suggestedUrl})
   }
   function displayWork(next:WorkItem|'home'|'close'){
     if(workspaceOwner()!==owner)return
@@ -641,6 +690,7 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
   function submit(next:ChatMode,value:string,previewed?:BrowseChoice['mode']){
     const q=value.trim()
     if(!q||draftIssue(next,q)||active.current)return
+    if(next==='chat'&&reminderAt&&q===text.trim())return void send(q)
     if(next==='chat'&&progressQuery){
       if(owner===workspaceOwner()&&q===text.trim()){
         setTasksOpen(progressQuery);setText('');clearUndo()
@@ -758,8 +808,9 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
         resume={view.turns.length?()=>setLanding(false):undefined}/>:empty&&<div className="nx-hello">{mark(39)}<h1>{computer?'想让我用电脑做什么？':headings[mode]}</h1></div>}
       {view.expired&&empty&&<p className="nx-expired">引用的资料或授权已更新，旧对话已隐藏。可以按最新资料重新提问。</p>}
       {!live&&!work&&!computer&&!desktopShown&&!disabled&&notices.message}
-      {(notice||held&&!disabled)&&<div className="nx-alert nx-draft-alert" role={!notice||notice.undo?'status':'alert'}>
+      {(notice||held&&!disabled)&&<div className="nx-alert nx-draft-alert" role={!notice||notice.undo||notice.inbox?'status':'alert'}>
         <span>{notice?.message??(held&&draftNotes[held.mode])}</span>
+        {notice?.inbox&&<a className="nx-saved" href="#/companion">管理收件箱</a>}
         {notice?.check&&<button type="button" disabled={disabled} onClick={()=>void change('check')}><RefreshCw size={14}/>{operation==='check'?'正在核对':'核对记录'}</button>}
         {recover&&!recovered&&<button type="button" onClick={()=>restore('recover')} disabled={disabled}>
           <ArrowDownToLine size={14}/>{restoreLabel(recover,'恢复上条提问')}</button>}
@@ -773,14 +824,14 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
         {!pane&&<button type="button" onClick={()=>revealWorkspace()}>查看工作区</button>}
       </div>}
       {receipt?.scope===scope&&<div className="nx-alert nx-peer-receipt" role="status">
-        <span>委托已送达中继，收件管家为 {receipt.to}。</span>
+        <span>{receipt.kind==='task'?'委托':'问题'}已送达中继，收件管家为 {receipt.to}。</span>
         {home?<button onClick={()=>openWork({kind:'peers',goal:''})}>查看小组回执</button>:<a href="#/handoff?peers=1">查看小组回执</a>}
-        <button type="button" aria-label="关闭委托回执" onClick={()=>setReceipt(undefined)}><X size={14}/></button>
+        <button type="button" aria-label={receipt.kind==='task'?'关闭委托回执':'关闭提问回执'} onClick={()=>setReceipt(undefined)}><X size={14}/></button>
       </div>}
-      <ChatComposer conversation={imageScope} webWorkspace={canUseMac&&!pane}
+      <ChatComposer reminder={!!reminderAt} conversation={imageScope} webWorkspace={canUseMac&&!pane}
         agency={!disabled&&!unsaved&&!computer&&!pane&&!delegation&&!meeting&&!web&&!action&&!briefPeriod&&!view.expired&&mode==='chat'&&
           <AgencyChoose text={text} revision={sessionRev}/>}
-        home={home} progressQuery={progressQuery} desktopShown={desktopShown} desktopAction={inspectDesktop} browserPreview={gesture&&gesturePreview(gesture,choice)} action={action} openWork={openWork} delegation={!!delegation} period={briefPeriod} text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
+        home={home} progressQuery={progressQuery} desktopShown={desktopShown} desktopAction={inspectDesktop} browserPreview={gesture&&gesturePreview(gesture,choice)} action={action} openWork={openWork} delegation={delegation?.kind} period={briefPeriod} text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
         browse={choice} toggleVision={()=>{setTextOnly(value=>!value);focus()}}
         browserOnly={browserOnly} fileOnly={workspace?.fileOnly} disabled={disabled} sending={!!live} engine={engine} last={last} blocked={blocked} input={input}
         update={next=>{setText(next);if(!next.trim())setMinutes(undefined);if(notice?.undo)clearUndo()}} setSource={setSource}
@@ -804,16 +855,17 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
     {delegation&&<PeerChat onGroup={home?()=>{showPeer(false);openWork({kind:'peers',goal:''})}:undefined} key={JSON.stringify([scope,text])} open={previewPeer} intent={delegation} owner={owner}
       sessionRev={sessionRev} close={()=>showPeer(false)}
       normal={()=>{showPeer(false);setSource('general');focus()}}
-      sent={to=>{window.dispatchEvent(new Event('nexus-peers-changed'));showPeer(false);setText('');setReceipt({to,scope});setNotice(undefined);focus()}}/>}
-    {inspectDesktop?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">{gesture&&'view' in gesture&&!gesture.view?
+      sent={(to,kind)=>{window.dispatchEvent(new Event('nexus-peers-changed'));showPeer(false);setText('');setReceipt({to,scope,kind});setNotice(undefined);focus()}}/>}
+    {reminderAt?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">发送后直接在本机安排提醒，可随时改期或取消。不会调用模型。</span></p>:
+    inspectDesktop?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">{gesture&&'view' in gesture&&!gesture.view?
       '当前没有实时画面。不会读取其他网页或把消息交给模型。':gesture?.op==='browse'?
       (choice?.mode==='local'?'截图仅在本机处理。登录和验证由你完成。':
         '仅在本站浏览，按步骤使用 Codex 额度。请避开敏感内容，登录和验证由你完成。'):gesture?.op==='assist'?
       '发送后将问题和已过滤的当前网页信息交给 Codex，使用账户额度。请勿提交敏感信息。':gesture?.op==='observe'?
       (gesture.target?'只在当前页查找匹配链接。打开后网站会收到访问请求。':'只读取当前页的文字和链接，不会发送给模型。'):gesture?
       '使用管家的专属浏览器，网站可能使用已有登录状态。不会发送聊天内容。':inspectDesktop==='plan'?
-      '仅将这条任务描述交给 Codex 生成方案。确认前不会运行。':'只查看当前管家的云电脑，不运行命令，不发送给模型。'}</span></p>:
-    progressQuery?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">{progressQuery==='recall'?'只查看本人已确认的记忆，不发送给模型。':progressQuery==='cooperation'?'只查看协作状态，不发送消息或调用模型。':'只查看当前身份的任务进度，不发送给模型。'}</span></p>:
+      '将任务描述交给 Codex，文件查询和只读计算自动完成，普通脚本需先确认。':'只查看当前管家的云电脑，不运行命令，不发送给模型。'}</span></p>:
+    progressQuery?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">{progressQuery==='recall'?'只查看本地保存的记忆，不发送给模型。':progressQuery==='cooperation'?'只查看协作状态，不发送消息或调用模型。':'只查看当前身份的任务进度，不发送给模型。'}</span></p>:
     action?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">本次在对话内办理。确认前不会启动任务或发送资料。</span></p>:
     delegation?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">先在本机核对收件人和正文，确认后才发给小组。</span></p>:
       briefPeriod?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">只读本岗跟进记录。不发送给模型，不保存为对话。</span></p>:
@@ -822,7 +874,7 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
       browserNeeded&&blocked&&!live?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">恢复工作区后请自行确认，管家不会自动重试。</span></p>:
       web&&engine.state==='missing'&&!live?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">检查连接不会发送消息或访问网站。</span></p>:
       engine.provider==='codex'?<CodexScope computer={computer} mode={mode} source={source} workspace={workspaceLabel} web={web} automatic={automatic}
-        desktop={useAgent&&!unsaved&&!view.expired} imageGranted={agentImage} revokeImage={()=>grantImages(undefined)}
+        desktop={useAgent&&!view.expired} imageGranted={agentImage} workspaceImages={workspaceImages} revokeImage={revokeImages}
         localReceipt={!live&&!pending&&!text.trim()&&mode==='chat'&&(computer||source==='auto')&&!!last?.workspace&&last.model==='本机浏览器'&&last.steps.some(s=>!!s.web)}/>:<p className="nx-foot"><ShieldCheck size={14}/>{computer?
       <span>{workspaceLabel} · 只读访问公网。外部网站会收到访问的网址或搜索词。{persistent?'文件仅在当前身份的工作区保留。':browserOnly?'请勿输入敏感信息。':'收起保留现场，销毁会清除文件。'}</span>:
       team?<span>本机对话 · 仅使用本岗位输入和获准的个人记忆</span>:<span>本机合成资料{actor==='director'?' · 跟进可推进演示时钟':''} · 确认才存私稿，不外发</span>}</p>}

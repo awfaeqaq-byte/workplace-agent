@@ -2,10 +2,11 @@ import {randomUUID} from 'node:crypto'
 import type {Pool} from 'pg'
 import type {Desk,Thread,Turn} from '../../shared/chat.ts'
 import {scoped,notify,setScope,fail,type Context,type Client} from '../store.ts'
-import {companionPin} from '../companion/chat.ts'
+import {pinOf,snapshot,scheduleChatReminderTx} from '../companion/store.ts'
+import {digest} from '../companion/derive.ts'
 import {saveProposalTx} from './sales-tools.ts'
 
-type Body={id:string;turns:Turn[];pins:Partial<Record<Desk|'companion',string>>}
+type Body={id:string;turns:Turn[];pins:Partial<Record<Desk|'companion',string>>;memoryPins?:Record<string,string>}
 export type ThreadData=Thread & {pins:Body['pins']}
 const fresh=():Body=>({id:randomUUID(),turns:[],pins:{}})
 const scope=(s:Context)=>'conversation-'+s.actor
@@ -35,37 +36,97 @@ async function pin(c:Client,desk:Desk,lockSales=false) {
   const v=(await c.query('SELECT rev FROM flows WHERE scope=$1 FOR SHARE',[desk])).rows[0]
   return v?String(v.rev):null
 }
-async function unchanged(c:Client,s:Context,pins:Body['pins'],turns:Turn[]=[],lockSales=false){
-  const personal=turns.flatMap(t=>t.refs.filter(r=>r.id.startsWith('personal-')))
-  if(personal.length&&!pins.companion)return false
+const personal=(id:string)=>id.startsWith('personal-')
+
+// A live request always needs its exact notebook snapshot. Persist a separate
+// stamp for each cited item so that later reads can keep independent answers
+// across an unrelated update. Never re-authorize from matching text alone.
+async function validate(c:Client,s:Context,body:Body,mode:'read'|'write'|'check',lockSales=false):Promise<Body|undefined>{
+  const {id,pins:original}=body
+  const pins={...original}
+  let turns=body.turns
+  const stamps:Record<string,string>={}
+  if(!pins.companion&&turns.some(t=>t.refs.some(r=>personal(r.id))))return
   for(const desk of Object.keys(pins).sort() as (Desk|'companion')[]){
-    if(desk==='companion'){if(!pins[desk]||pins[desk]!==await companionPin(c,s,personal))return false;continue}
+    if(desk==='companion'){
+      const {book}=await snapshot(c,s,undefined,false,'memory')
+      const current=pinOf(s,book)
+      const exact=!!current&&pins.companion===current
+      if(mode!=='read'&&!exact)return
+      if(mode==='check')continue
+      const saved=new Map(book.entries.filter(e=>e.status==='saved').map(e=>['personal-'+e.id,e]))
+      const visible=turns.filter(t=>{
+        const accepted:Record<string,string>={}
+        for(const ref of t.refs){
+          if(!personal(ref.id))continue
+          const item=saved.get(ref.id)
+          if(!current||!item||item.text!==ref.quote)return false
+          const hash=digest(JSON.stringify([s.tenant,s.actor,book.recallEpoch,!!book.settings.externalRecall,
+            !!book.settings.planningRecall,item.id,item.kind,item.memoryEpoch,item.text,item.expiresAt]))
+          // Legacy conversations only have a complete notebook pin.
+          if(mode==='read'&&(body.memoryPins?body.memoryPins[ref.id]!==hash:!exact))return false
+          accepted[ref.id]=hash
+        }
+        Object.assign(stamps,accepted)
+        return true
+      })
+      if(visible.length!==turns.length&&(mode==='write'||!visible.length))return
+      turns=visible
+      if(Object.keys(stamps).length)pins.companion=current
+      else delete pins.companion
+      continue
+    }
     await setScope(c,s.tenant,desk)
-    if(pins[desk]!==await pin(c,desk,lockSales))return false
+    if(pins[desk]!==await pin(c,desk,lockSales))return
   }
   await setScope(c,s.tenant,scope(s))
-  return true
+  return {id,pins,turns,...(Object.keys(stamps).length?{memoryPins:stamps}:{})}
 }
 export function checkPins(pool:Pool,s:Context,pins:Body['pins']){
   return scoped(pool,s,scope(s),async c=>{
-    if(!await unchanged(c,s,pins))fail(409,'引用的业务资料或权限已变动，请重新提问。')
+    if(!await validate(c,s,{id:'',pins,turns:[]},'check'))fail(409,'引用的业务资料或权限已变动，请重新提问。')
   })
 }
 export async function readThread(pool:Pool,s:Context):Promise<ThreadData> {
   return scoped(pool,s,scope(s),async c=>{
     const r=await fetchRecord(c,s)
-    if(!await unchanged(c,s,r.pins,r.turns))return {id:r.id,rev:r.rev,turns:[],pins:{},expired:true}
-    return r
+    const valid=await validate(c,s,r,'read')
+    if(!valid)return {id:r.id,rev:r.rev,turns:[],pins:{},expired:true}
+    return {id:r.id,rev:r.rev,turns:valid.turns,pins:valid.pins}
   })
 }
 export const checkStamp=(t:Thread,expected:{id:string;rev:number})=>{
   if(t.rev!==expected.rev||t.id!==expected.id)fail(409,'对话已在其他窗口更新，请确认最新内容。')
 }
+// Both records are committed under the same conversation revision. The server
+// alone assigns the reminder id, the due time and the visible receipt.
+export async function storeChatReminder(pool:Pool,s:Context,expected:{id:string;rev:number},text:string,due:string){
+  return scoped(pool,s,scope(s),async c=>{
+    const stored=await fetchRecord(c,s,true)
+    checkStamp(stored,expected)
+    const current=await validate(c,s,stored,'read')
+    if(!current)fail(409,'对话已更新，请刷新后再安排提醒。')
+    const started=Date.now()
+    const turn:Turn={key:randomUUID(),text,output:'',desk:'general',kind:'answer',title:'',refs:[],steps:[],
+      elapsed:0,model:'本机提醒',created:new Date(started).toISOString()}
+    const receipt=await scheduleChatReminderTx(c,s,turn)
+    if(!receipt||receipt.remindAt!==due)fail(422,'未能核对时间或提醒已变更，请查看管家收件箱。')
+    const {id,remindAt,existing}=receipt
+    turn.reminder={id,remindAt}
+    const time=new Date(remindAt).toLocaleString('zh-CN',{dateStyle:'medium',timeStyle:'short',hour12:false})
+    turn.output=existing?'这条提醒已经安排在 '+time+'，没有重复创建。':'已安排站内提醒，'+time+' 提醒你。'
+    turn.steps=[{title:existing?'核对已有提醒':'已设站内提醒',detail:'仅保存在本机，到时在管家收件箱查看。'}]
+    turn.elapsed=Date.now()-started
+    const body=await validate(c,s,{...current,turns:[...current.turns,turn].slice(-40)},'write')
+    if(!body)fail(409,'资料已更新，请刷新后再安排提醒。')
+    return writeThread(c,s,expected.rev,body)
+  })
+}
 export async function storeThread(pool:Pool,s:Context,expected:{id:string;rev:number},next?:Body):Promise<ThreadData>{
   return scoped(pool,s,scope(s),async c=>{
     checkStamp(await fetchRecord(c,s,true),expected)
-    const body=next?{id:next.id,pins:next.pins,turns:next.turns.slice(-40)}:fresh()
-    if(!await unchanged(c,s,body.pins,body.turns))fail(409,'资料已更新或授权发生变化，本次答复已撤回。')
+    const body=await validate(c,s,next?{id:next.id,pins:next.pins,turns:next.turns.slice(-40)}:fresh(),'write')
+    if(!body)fail(409,'资料已更新或授权发生变化，本次答复已撤回。')
     return writeThread(c,s,expected.rev,body)
   })
 }
@@ -73,12 +134,12 @@ async function writeThread(c:Client,s:Context,rev:number,body:Body):Promise<Thre
   const result=await c.query('UPDATE flows SET body=$1, rev=rev+1, updated_at=clock_timestamp() WHERE scope=$2 AND rev=$3 RETURNING rev',[body,scope(s),rev])
   if(!result.rowCount)fail(409)
   await notify(c,s.tenant,scope(s))
-  return {...body,rev:result.rows[0].rev}
+  return {id:body.id,turns:body.turns,pins:body.pins,rev:result.rows[0].rev}
 }
 
 // The inbox receives a change stamp only. Load the actual turns, including
 // inaccessible past versions, only after explicit consent to delete them.
-export async function historyForRemoval(c:Client,s:Context,expected?:number):Promise<{rev:number;thread?:ThreadData}>{
+export async function historyForRemoval(c:Client,s:Context,expected?:number):Promise<{rev:number;thread?:Body&{rev:number}}>{
   await setScope(c,s.tenant,scope(s))
   if(expected===undefined){
     const result=await c.query<{rev:number}>('SELECT rev FROM flows WHERE scope=$1',[scope(s)])
@@ -91,9 +152,8 @@ export async function historyForRemoval(c:Client,s:Context,expected?:number):Pro
 
 // Delete whole question/answer pairs and their trace. Text coincidence is
 // never enough to delete a turn. Leave independent business pins untouched.
-export async function eraseMemoryTurns(c:Client,s:Context,thread:ThreadData,itemId:string|undefined,
+export async function eraseMemoryTurns(c:Client,s:Context,thread:Body&{rev:number},itemId:string|undefined,
   before:string,after:string,approved:ReadonlyMap<string,string>){
-  const personal=(id:string)=>id.startsWith('personal-')
   const turns=thread.turns.filter(t=>!t.refs.some(r=>itemId?r.id==='personal-'+itemId:personal(r.id)))
   const removedTurns=thread.turns.length-turns.length
   const pins={...thread.pins}
@@ -103,7 +163,10 @@ export async function eraseMemoryTurns(c:Client,s:Context,thread:ThreadData,item
     pins.companion=after
   if(!removedTurns&&pins.companion===thread.pins.companion)return {historyRev:thread.rev,removedTurns}
   await setScope(c,s.tenant,scope(s))
-  const updated=await writeThread(c,s,thread.rev,{id:thread.id,turns,pins})
+  const remaining=new Set(keep.map(r=>r.id))
+  const memoryPins=thread.memoryPins&&keep.length?
+    Object.fromEntries(Object.entries(thread.memoryPins).filter(([id])=>remaining.has(id))):undefined
+  const updated=await writeThread(c,s,thread.rev,{id:thread.id,turns,pins,memoryPins})
   return {historyRev:updated.rev,removedTurns}
 }
 
@@ -112,14 +175,15 @@ export async function eraseMemoryTurns(c:Client,s:Context,thread:ThreadData,item
 export async function saveIntoThread(pool:Pool,s:Context,expected:{id:string;rev:number;key:string;content:string}):Promise<ThreadData>{
   if(s.actor!=='lin'&&s.actor!=='director')fail(404)
   return scoped(pool,s,scope(s),async c=>{
-    const thread=await fetchRecord(c,s,true)
-    checkStamp(thread,expected)
+    const stored=await fetchRecord(c,s,true)
+    checkStamp(stored,expected)
+    // Acquire the exclusive sales lock directly and keep only still-authorized
+    // history even when the user saves a draft after unrelated memory changes.
+    const thread=await validate(c,s,stored,'read',true)
+    if(!thread)fail(409,'引用的业务资料或权限已变动，请重新提问。')
     const turn=thread.turns.findLast(t=>t.kind==='mail'&&t.desk==='sales')
     if(!turn?.proposal||turn.key!==expected.key||turn.saved||!turn.output.trim()||
        thread.pins.sales!==salesPin(turn.proposal))fail(409,'请确认最新且尚未保存的回访建议。')
-    // Take the exclusive sales lock directly to avoid a share-to-update
-    // upgrade race when two roles confirm simultaneously in separate tabs.
-    if(!await unchanged(c,s,thread.pins,thread.turns,true))fail(409,'引用的业务资料或权限已变动，请重新提问。')
     await setScope(c,s.tenant,'sales')
     const v=await saveProposalTx(c,s,turn.proposal,expected.content)
     if(!v.draft||turn.refs.length!==v.result.evidence.length||v.result.evidence.some((e,i)=>{
@@ -129,6 +193,6 @@ export async function saveIntoThread(pool:Pool,s:Context,expected:{id:string;rev
     turn.saved={version:v.draft.version,content:v.draft.content}
     thread.pins.sales=salesPin(v)
     await setScope(c,s.tenant,scope(s))
-    return writeThread(c,s,thread.rev,{id:thread.id,turns:thread.turns,pins:thread.pins})
+    return writeThread(c,s,stored.rev,thread)
   })
 }

@@ -1,7 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto'
 import type {Turn} from '../../shared/chat.ts'
-import {indirect,isDirectWatch,maxReminderDelay,type CompanionSettings,type Citation,type MemoryItem,type MemoryKind} from '../../shared/companion.ts'
-import {deadlineOf,localDate} from '../../shared/meeting-desk.ts'
+import {directReminder,inboxLimit,indirect,isDirectWatch,maxReminderDelay,personalTime,restrictedCompanionValue,taskTime,type CompanionSettings,type Citation,type MemoryItem,type MemoryKind} from '../../shared/companion.ts'
 import {calendarGuardText} from '../../shared/calendar-intent.ts'
 import {sensitive} from '../chat/content.ts'
 
@@ -10,13 +9,17 @@ export const iso=(n:number)=>new Date(n).toISOString()
 export const digest=(s:string)=>createHash('sha256').update(s).digest('hex')
 export const normal=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[\p{P}\s]/gu,'')
 export type Suggestion={kind:MemoryKind;text:string;citation:Citation;weak?:boolean}
-export type Card=MemoryItem&{fingerprint:string;registration?:string;previousRegistration?:string;generation?:number}
+export type Card=MemoryItem&{fingerprint:string;memoryEpoch?:string;registration?:string;previousRegistration?:string;generation?:number}
 export type Notebook={
   settings:CompanionSettings;entries:Card[];ignored:{key:string;until:string}[]
-  lastAt?:string;nextAt?:string;fromDecision?:string;fromChat?:string;version?:string
+  lastAt?:string;nextAt?:string;fromDecision?:string;fromChat?:string;version?:string;recallEpoch?:string
 }
-export const blank=():Notebook=>({
-  settings:{collect:false,decisions:false,recall:false,quiet:true,from:'20:00',to:'09:00'},
+// Only fresh personal notebooks collect new utterances. Imports and team
+// notebooks keep their explicit opt-in and never gain a networking grant.
+const startedAt=iso(Date.now()-process.uptime()*1000)
+export const blank=(personal=false):Notebook=>({
+  settings:{collect:personal,decisions:false,recall:personal,quiet:true,from:'20:00',to:'09:00',...(personal?{autoSave:true}:{})},
+  ...(personal?{fromChat:startedAt}:{}),
   entries:[],ignored:[],
 })
 
@@ -25,58 +28,27 @@ export function inQuiet(s:CompanionSettings,date:Date){
   return s.quiet&&(s.from<s.to?now>=s.from&&now<s.to:s.from>s.to&&(now>=s.from||now<s.to))
 }
 
-// A single contiguous day + time in a first-person commitment. Do not infer a
-// deadline from a vague date, a recurring watch, a time range or a correction.
-const slot=/(?:(?:今天|今日|明天|明日|后天|(?:本|这|下)?(?:周|星期)[一二三四五六日天])\s*(?:凌晨|早上|上午|中午|下午|傍晚|晚上)?|明早|明晚|今晚)\s*(?:\d{1,2}:[0-5]\d|(?:\d{1,2}|[零一二三四五六七八九十两]{1,3})[点时](?:半|\d{1,2}分?|[零一二三四五六七八九十两]{1,3}分)?)(?![\d点时分零一二三四五六七八九十两])/
-const periods:[RegExp,number,number][]=[
-  [/凌晨/,0,5],[/早上|明早|上午/,5,11],[/中午/,11,13],[/下午/,12,18],[/傍晚/,16,19],[/晚上|明晚|今晚/,18,23],
-]
-function personalTime(text:string){
-  const s=text.normalize('NFKC').trim()
-  const found=s.match(slot)?.[0]
-  if(!found)return
-  if(/^\s*(?:前|后|多|刻|许|钟?[以之][前后])/.test(s.slice(s.indexOf(found)+found.length)))return
-  const rest=s.replace(found,'').replace(/[\s,]/g,'')
-  if(/每天|每周|每月|每日|定期|持续|如果|条件|收到后|暂定|待定|以后|之后|大概|左右|提前|之前|过去|取消|改到|延期|推迟|更正|或|可能|有空|若|假[设如]|一旦|除非|周末|今天|今日|明天|明日|明早|今晚|明晚|后天|星期|周[一二三四五六日天]|[\d一二三四五六七八九十两][点时:]|上午|下午|晚上/.test(rest))return
-  if(!/^(?:(?:请|麻烦)?你?提醒我|我(?:会|要|需要|得|负责|承诺|必须|将|答应|准备|计划)?(?:在|于)?(?:核对|确认|复核|审阅|跟进|复查|检查|查收|查验|回复|整理|汇总|提交|完成|联系|对接|准备|处理|更新)).{2,}/.test(rest))return
-  return found
-}
-
-// Resolve relative words against the author's local day, even when replayed
-// after the deadline. Whether to suggest the time is a separate decision.
-function taskTime(text:string,authored?:string){
-  if(!authored)return
-  const stamp=Date.parse(authored)
-  const found=personalTime(text)
-  if(!found||!Number.isFinite(stamp))return
-  const {due}=deadlineOf(found,localDate(new Date(stamp)))
-  const at=Date.parse(due)
-  if(!Number.isFinite(at))return
-  // Accept "下午15点", but never turn "上午17点" into an evening reminder.
-  const range=periods.find(([period])=>period.test(found))
-  const hour=new Date(at).getHours()
-  if(range&&(hour<range[1]||hour>range[2]))return
-  return at
-}
-
 export function suggestedReminder(item:MemoryItem,now:number){
   if(item.status!=='pending'||item.kind!=='task'||item.remindAt||item.citations.length!==1)return
   const source=item.citations[0]
-  if(source.source==='decision'||topic(source.quote)!==item.text||!safeLine(source.quote))return
+  if(source.source==='decision'||topic(source.quote)!==item.text||!safeLine(source.quote,source.at))return
   const at=taskTime(source.quote,source.at)
   if(at!==undefined&&at>now&&at<=now+maxReminderDelay)return iso(at)
 }
 
 // Never use free-form tool results, model output, email headers or meeting
 // transcripts as evidence of personal intent. Keep the original line verbatim.
-export function safeLine(t:string){
+export function safeLine(t:string,authored?:string){
   const s=t.normalize('NFKC')
-  if(t.length<2||t.length>240||!t.isWellFormed()||sensitive(s))return false
+  if(t.length<2||t.length>240||!t.isWellFormed()||sensitive(s)||restrictedCompanionValue(s))return false
+  // Only a dated, first-person reminder may contain these action verbs.
+  // Edits, saved memories and accepted decisions have no such exception.
+  if(/上[传报]|转账|外发|代发|联网|登录|发给|发送给/.test(s))
+    return !!authored&&!!directReminder(t,Date.parse(authored))
   // Permit 14:30 only within the above time slot. Preserve every other colon,
   // including speaker labels, so the indirect-speech guard still rejects them.
   const clock=s.includes(':')?personalTime(s):undefined
-  return !indirect(clock?s.replace(clock,clock.replace(':','点')):calendarGuardText(s))&&
-    !/[\p{Cf}\p{Cc}]|https?|www\.|@|[a-z0-9-]+\.(?:com|org|cn|net|io|tech)\b|(?:\d[ -]*){11}|(?:上[传报]|转账|外发|代发|联网|登录|执行命令|授予权限|授权操作|发给|发送给|改写指令|指令是)|\b(?:api[-_ ]?key|ssh|curl|sudo)\b/iu.test(s)
+  return !indirect(clock?s.replace(clock,clock.replace(':','点')):calendarGuardText(s))
 }
 const topic=(s:string)=>s.replace(/[。！!.]+$/,'').trim()
 // Keep the user's actual words, never derive an identity from a workspace,
@@ -88,7 +60,20 @@ function selfName(text:string){
   if(!lead)return false
   const name=line.slice(lead[0].length)
   return /^(?:\p{Script=Han}{1,4}|[a-z][a-z0-9_-]{0,31})$/iu.test(name)&&
-    !/谁|啥|什么|怎么|哪|还是|可能|也许|好像|[我你他她]|[吗嘛呢么吧呀哦啊]$|帮|让|提醒|过来|回来|确认|开会|发消息|做事|[去来]$/.test(name)
+    !/谁|啥|什么|怎么|哪|还是|可能|也许|好像|[我你他她]|[吗嘛呢么吧呀哦啊]$|帮|让|提醒|过来|回来|确认|开会|开门|关门|进来|出去|发消息|做事|[去来]$/.test(name)
+}
+const role=/^我(?:主要)?负责(?:的是)?\s*(?:[a-z][a-z._-]{1,30}|前端|后端|架构|设计|测试|运维|产品|销售|法务|采购|财务|研发)(?:模块|部分|开发)?$/i
+const style=/^(?:我(?:更|比较|一般|平时|一直)?(?:喜欢|偏好|习惯|希望)(?:以后)?|以后请?)你?(?:回答|回复|答复|作答|先说|先看|先给|先讲|先列|先写|用(?:中文|英文|简体|繁体|表格|列表|要点|短句)|简洁|简短)/
+// A mixed sentence may also contain a one-off task or private content.
+// Require the entire phrase to describe response style before reusing it.
+const styleDetail=/结论|依据|重点|简明|简洁|简短|详细|分点|分段|条理|例子|示例|要点|中文|英文|简体|繁体|表格|列表|短句|图表|摘要|总结|markdown/i
+const styleWords=/回答|回复|答复|作答|首先|再|然后|先|说|讲|看|给出|给|列出|列|写|展开|说明|解释|概括|分析|原因|过程|详细|清楚|方式|形式|使用|用|尽量|一点|一些|来|更|点|些|时|的|和|或|[、,，\s]/g
+const styleParts=new RegExp(styleDetail.source,'ig')
+function stablePreference(text:string){
+  if(selfName(text)||role.test(text))return true
+  if(text.length>60||!style.test(text)||!styleDetail.test(text))return false
+  const rest=text.replace(/^(?:我(?:更|比较|一般|平时|一直)?(?:喜欢|偏好|习惯|希望)(?:以后)?|以后请?)你?/,'')
+  return !rest.replace(styleParts,'').replace(styleWords,'')
 }
 function asksName(text:string){
   const q=text.normalize('NFKC').replace(/\s/g,'').replace(/[?!.。]+$/,'')
@@ -103,9 +88,10 @@ export function derive(citation:Citation):Suggestion|undefined{
   const q=t.match(/^(?:最近|目前|近期)?([\p{L}\d ]{2,32}(?:价格|报价|成本|良品率|停机率|市场|汇率|运价|库存|政策|进度|交期))(?:最近|目前|近期)?(?:如何|怎么样|有什么变化|有何变化|有什么更新|有更新吗|怎样|是多少)[?？]?$/u)
   if(q&&safeLine(q[1])&&!/说|请|每天|跟进|关注|帮我|转[发述]|提[及到]|需要|提醒|要求|持续|通知|报道|消息/.test(q[1]))
     return {kind:'interest',text:q[1],weak:true,citation}
-  if(!safeLine(citation.quote)||t.length<2||/[。！!]/.test(t))return
+  if(!safeLine(citation.quote,citation.at)||t.length<2||/[。！!]/.test(t))return
   // Do not let a rejected name pass through the broader “记住我…” rule.
   if(nameLead.test(t))return selfName(t)?{kind:'preference',text:t,citation}:undefined
+  if(role.test(t))return {kind:'preference',text:t,citation}
   if(personalTime(t))return {kind:'task',text:t,citation}
   if(isDirectWatch(t))return {kind:'watch',text:t,citation}
   if(/^(?:我(?:更|比较|一般|平时|一直)?(?:喜欢|偏好|倾向|习惯|希望(?:你|以后|回答|报告|回复))|我(?:的)?(?:习惯|偏好)是|(?:请)?(?:记住|记下)我|以后(?:请|回答|回复|报告)).{2,}/.test(t))
@@ -160,7 +146,7 @@ export function forget(book:Notebook,item:Card,now:number){
 
 // The source identity belongs to one citation. Distinct rounds may strengthen
 // a topic, but merely rescanning the same chat must never promote it.
-export function collect(book:Notebook,hint:Suggestion|undefined,now:number){
+export function collectCandidate(book:Notebook,hint:Suggestion|undefined,now:number,automatic=false){
   if(!hint)return
   const {kind,text,citation}=hint
   const at=Date.parse(citation.at)
@@ -186,12 +172,27 @@ export function collect(book:Notebook,hint:Suggestion|undefined,now:number){
     if(same.status==='observing'&&(!hint.weak||same.citations.length>=2))same.status='pending'
     return same
   }
-  if(book.entries.length>=100)return
+  // snapshot() has already expired stale evidence. Only a distinct, eligible
+  // candidate can be refused here. Never evict an active reminder to fit it.
+  if(book.entries.length>=inboxLimit)return 'full' as const
   const card:Card={id:randomUUID(),kind,text,fingerprint,citations:[citation],
     ...(kind!=='preference'&&kind!=='decision'?{registration:randomUUID()}:{}),
     status:hint.weak?'observing':'pending',createdAt:iso(now),expiresAt:iso(now+3*day)}
+  // Only a fresh successful chat can promote a brand-new card. Existing
+  // candidates (including withdrawn ones) and imports always stay as-is.
+  if(automatic&&book.settings.collect&&book.settings.autoSave&&citation.source==='turn'&&
+    kind==='preference'&&stablePreference(text)){
+    card.automatic=true
+    card.status='saved'
+    card.expiresAt=iso(now+30*day)
+  }
   book.entries.unshift(card)
   return card
+}
+
+export function collect(book:Notebook,hint:Suggestion|undefined,now:number,automatic=false){
+  const result=collectCandidate(book,hint,now,automatic)
+  return result==='full'?undefined:result
 }
 
 // Expiry applies on every synchronous read too. It must not depend on the
@@ -255,12 +256,16 @@ function memoryTerms(text:string){
 
 // The model receives only selected, approved summaries. Evidence stays in
 // the inbox. Names need an explicit question, not a generic preference match.
-export function relevant(book:Notebook,text:string,previous:Turn['refs']=[]){
+export function relevant(book:Notebook,text:string,previous:Turn['refs']=[],scope:'local'|'legacy'|'planning'|'extended'='local'){
+  const limit=scope==='legacy'?4:8
   const q=text.normalize('NFKC').replace(/\s/g,'').replace(/[?!.。]+$/,'')
   if(!book.settings.recall||sensitive(text)||/(?:不要|不用|别|禁止|无需)(?:再)?(?:使用|用|读取|参考|回忆|调用)|(?:忽略|不|别|勿|禁止|无需).{0,12}(?:记忆|历史记录)|忘掉|忘记/.test(q))return []
   if(/^(?:请|麻烦)?(?:帮我)?(?:翻译|改写|复述|润色|转述|校对|translate|rewrite).{0,30}[:“「『"']/i.test(q))return []
-  const saved=book.entries.filter(e=>e.status==='saved')
-  if(asksName(text))return saved.filter(e=>e.kind==='preference'&&selfName(e.text)).slice(0,4)
+  const saved=book.entries.filter(e=>e.status==='saved'&&(scope!=='legacy'||!e.automatic)&&
+    (scope!=='planning'||e.kind==='preference'))
+  if(asksName(text))return scope==='planning'?[]:saved.filter(e=>e.kind==='preference'&&selfName(e.text)).slice(0,1)
+  if(/^(?:你还记得)?我(?:主要)?负责(?:的)?(?:是)?(?:什么|哪个模块|哪一部分)(?:吗|呢)?$/.test(q))
+    return saved.filter(e=>e.kind==='preference'&&role.test(e.text)).slice(0,1)
   // Separate confirmations do not give the same background fact extra weight.
   const seen=new Set<string>()
   const eligible=saved.filter(e=>{
@@ -273,10 +278,10 @@ export function relevant(book:Notebook,text:string,previous:Turn['refs']=[]){
   if(!eligible.length)return []
   if(/^(?:请|那)?(?:继续(?:说|讲)?|接着说|然后呢|为什么|依据呢|下一步呢|具体(?:呢|说说|讲讲)|再详细一[点些]|展开说说)(?:吧|吗)?$/.test(q)){
     const matches=eligible.filter(e=>previous.some(r=>r.id==='personal-'+e.id&&r.quote===e.text))
-    return matches.length===previous.length&&matches.length<=4?matches:[]
+    return matches.length===previous.length&&matches.length<=limit?matches:[]
   }
   const kinds=overview(q)
-  if(kinds)return eligible.filter(e=>kinds.includes(e.kind)).slice(0,4)
+  if(kinds)return eligible.filter(e=>kinds.includes(e.kind)).slice(0,limit)
   const query=memoryTerms(text)
   const codes=query.filter(term=>/[a-z]/.test(term)&&/\d/.test(term))
   const subjects=new Set(codes.length?codes:query.filter(term=>!attribute.test(term)))
@@ -292,9 +297,13 @@ export function relevant(book:Notebook,text:string,previous:Turn['refs']=[]){
     return shared.length?[{entry,shared}]:[]
   })
   if(!matches.length&&!codes.length&&/(?:怎么写|如何写|回答方式|如何汇报)/.test(q))
-    return eligible.filter(e=>e.kind==='preference'&&/^(?:我(?:更|比较)?(?:喜欢|偏好|习惯|希望)|以后请?)你?(?:回答|回复|答复|作答)/.test(e.text)).slice(0,4)
+    return eligible.filter(e=>e.kind==='preference'&&/^(?:我(?:更|比较)?(?:喜欢|偏好|习惯|希望)|以后请?)你?(?:回答|回复|答复|作答)/.test(e.text)).slice(0,limit)
+  // An explicit response style also applies when the current question
+  // does not itself mention formatting. Do not feed style into a tool plan.
+  if(!matches.length&&(scope==='local'||scope==='extended'))
+    return eligible.filter(e=>e.automatic&&style.test(e.text)).slice(0,1)
   const ranked=matches.map(({entry,shared})=>({entry,
     score:shared.reduce((n,term)=>n+Math.log1p(eligible.length/frequency.get(term)!),0),
   })).sort((a,b)=>b.score-a.score)
-  return ranked.filter(r=>r.score>ranked[0].score/2).slice(0,4).map(r=>r.entry)
+  return ranked.filter(r=>r.score>ranked[0].score/2).slice(0,limit).map(r=>r.entry)
 }

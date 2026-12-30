@@ -6,8 +6,8 @@
 .live-form .lv-source>fieldset>* {min-width:0}
 .live-form .lv-heading h2 {color:var(--ink);display:flex;align-items:center;gap:8px;font-size:17px}
 .lv-heading h2 svg,.lv-plan h3 svg {color:var(--accent)}
-.live-form .lv-presets {display:grid;grid-template-columns:repeat(3,1fr);background:var(--surface-soft);border-radius:10px;gap:3px;padding:4px}
-.lv-presets button {min-height:34px;border-radius:7px;font-size:13px;color:var(--text)}
+:where(.live-form) .lv-presets {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--surface-soft);border-radius:10px;gap:3px;padding:4px}
+.lv-presets button {text-align:center;justify-content:center;min-height:34px;border-radius:7px;font-size:13px;color:var(--text)}
 .lv-presets button:hover {color:var(--accent)}
 .lv-presets button[aria-pressed=true] {color:var(--accent);font-weight:600;box-shadow:0 1px 4px #1a3b2a1f;background:white}
 .live-form .lv-source #lv-goal {font-size:15px;min-height:73px;padding:10px 12px}
@@ -36,6 +36,10 @@
 .lv-disclosure {background:#fff5e6;color:#81441d;border-radius:10px;padding:13px 15px}
 .lv-disclosure strong {display:flex;gap:7px;align-items:center;margin-bottom:4px}
 .lv-schedule .live-actions button {min-height:42px}
+.live-form .lv-research-offer {display:grid;grid-template-columns:minmax(0,1fr);gap:7px;font-size:13px;line-height:1.7}
+.live-form .lv-research-offer strong {margin:0;color:#81441d}
+.lv-research-offer input {margin-top:4px;color:var(--ink)}
+.lv-research-offer .btn {margin-top:5px;min-height:42px}
 .live-form .lv-schedule .live-actions {border:0;padding:0}
 .lv-setup .lv-schedule .live-actions button.primary {flex:1}
 .lv-modal-form .lv-schedule {border-top:1px solid var(--rule);padding-top:17px}

@@ -50,11 +50,11 @@ export function registerNotices(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
     return s
   }
   async function view(req:FastifyRequest,s:Context,requested=1):Promise<NoticeView>{
-    const {items,quiet}=await read(s)
+    const {items,quiet,quietUnread}=await read(s)
     await owner(req)
     const total=items.length,pages=Math.max(1,Math.ceil(total/pageSize))
     const page=Math.min(requested,pages),start=(page-1)*pageSize
-    return {items:items.slice(start,start+pageSize),unread:items.filter(m=>!m.read).length,quiet,
+    return {items:items.slice(start,start+pageSize),unread:items.filter(m=>!m.read).length,quiet,quietUnread,
       paging:{page,pages,total},...page>1&&!items[0]?.read&&{first:items[0]},...runtime.state(s,local(req,s))}
   }
   app.get(path,async req=>view(req,await owner(req),query.parse(req.query).page))

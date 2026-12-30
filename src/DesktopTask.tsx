@@ -1,3 +1,4 @@
+import {desktopImageKey} from './workspace-intent.ts'
 import {CircleCheck,Clock3,LoaderCircle,ScanEye,Square,X} from 'lucide-react'
 import type {DesktopTask,FeedResult} from '../shared/desktop.ts'
 
@@ -71,7 +72,7 @@ export function desktopTaskText(task:DesktopTask){
   return '已读取当前页面'
 }
 
-export type ImageDecision='once'|'conversation'|'text'
+export type ImageDecision='once'|'conversation'|'workspace'|'text'
 
 export function ImageConsent({decide,cancel,conversation,remaining,submitting,live,stopping}:{
   decide:(choice:ImageDecision)=>void;cancel:()=>void;conversation:boolean;remaining:number;submitting:boolean;live:boolean;stopping:boolean
@@ -84,12 +85,13 @@ export function ImageConsent({decide,cancel,conversation,remaining,submitting,li
         {stopping?<LoaderCircle size={13} className="spin"/>:<Square size={13}/>}
       </button>
     </div>
-    <p>看图时只截取云电脑网页的局部发给 Codex。{conversation&&'刷新页面或新建对话后，授权失效。'}</p>
+    <p>看图时只截取云电脑网页的局部发给 Codex。{conversation&&'工作区授权可跨对话使用，在「发送范围」中可撤销。'}</p>
     {!live&&<p role="status">请先恢复浏览器实时画面。</p>}
     <footer>
       <button type="button" disabled={disabled} onClick={()=>decide('text')}>用文字继续</button>
       {conversation&&<button type="button" disabled={disabled} onClick={()=>decide('conversation')}>本次对话允许</button>}
       <button type="button" className="ld-cta" disabled={disabled} onClick={()=>decide('once')}>仅本次允许</button>
+      {conversation&&desktopImageKey()&&<button type="button" disabled={disabled} onClick={()=>decide('workspace')}>此工作区允许</button>}
     </footer>
   </section>
 }

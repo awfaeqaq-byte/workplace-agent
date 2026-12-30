@@ -53,6 +53,81 @@ async function group(run?:Investigate){
       await Promise.all([a.close(),b.close(),c.close()]);await hub.close();await root[Symbol.asyncDispose]()
     }}
 }
+test('仅此条来信需指定本人的待答问题，回执丢失、重启或重放都不会授权其他来信',async()=>{
+  await using x=await group()
+  const {a,b,c}=x,chosen=ask(),other=ask()
+  const single={...grant,source:'question',term:'ticket'} as const
+  assert.equal(peerAction.safeParse(single).success,false)
+  await a.call(ask());await a.call(chosen);await c.call(other)
+  await assert.rejects(b.call({...single,id:other.id}))
+  const cmd={...single,id:chosen.id,attempt:{id:randomUUID(),issuedAt:Date.now()}}
+  const snapshot=(await b.call(cmd)).autonomy!
+  assert.deepEqual(snapshot.grants,[])
+  assert.equal(snapshot.items[0].id,chosen.id)
+  assert.ok(snapshot.items[0].stopId)
+  await assert.rejects(b.call({...single,id:chosen.id}),/已接手/)
+  await assert.rejects(b.call({...cmd,term:'month'}),/操作编号/)
+  await a.call(ask())
+  x.lose('reply')
+  await b.tick().catch(()=>{})
+  await b.restart()
+  assert.equal((await b.call(cmd)).replayed,true)
+  await a.call(ask())
+  for(let i=0;i<4;i++)await b.tick()
+  const view=await b.call()
+  assert.deepEqual(view.tickets.filter(t=>t.status==='answered').map(t=>t.id),[chosen.id])
+  assert.equal(view.autonomy!.items[0].state,'sent')
+  assert.equal(view.autonomy!.items[0].stopId,undefined)
+  assert.equal((await b.call({...grant,term:'shift'})).autonomy!.grants.length,1)
+})
+test('同一队友的单条授权可独立撤销，撤回来信、离线停止和转本人均不递补下一条',async()=>{
+  let calls=0
+  await using x=await group(async()=>{calls++;return privateResult})
+  const {a,b}=x,cancelled=ask(),stopped=ask(),stats=ask(peerFollowUps.runtime)
+  const single={...grant,source:'question',term:'ticket'} as const
+  for(const msg of [cancelled,stopped,stats]){
+    await a.call(msg)
+    await b.call({...single,id:msg.id})
+  }
+  await a.call({op:'cancel',id:cancelled.id})
+  x.disconnect(true)
+  const local=(await b.call()).autonomy!
+  const id=local.items.find(t=>t.id===stopped.id)?.stopId
+  assert.ok(id)
+  assert.equal((await b.call({op:'stopAutonomy',id})).offline,true)
+  x.disconnect(false)
+  await b.restart()
+  await a.call(ask())
+  for(let i=0;i<4;i++)await b.tick()
+  const view=await b.call()
+  assert.equal(calls,0)
+  assert.ok(view.tickets.every(t=>!t.answer))
+  assert.deepEqual(view.autonomy!.items.map(t=>[t.id,t.state]),[[stats.id,'review']])
+})
+test('仅此条来信另选核对任务时只回传选中问题的统计，未处理的单条授权按时失效',async t=>{
+  let clock=Date.now()
+  t.mock.method(Date,'now',()=>clock)
+  const calls:string[]=[]
+  await using x=await group(async(_s,input)=>{calls.push(input.source);return privateResult})
+  const {a,b}=x,stats=ask(peerFollowUps.runtime),later=ask(peerFollowUps.runtime)
+  const single={...grant,source:'runtime',term:'ticket'} as const
+  await a.call(stats)
+  await b.call({...single,id:stats.id})
+  await a.call(later)
+  await b.restart();await b.tick()
+  for(let i=0;i<50&&!(await a.call()).tickets[0].answer;i++)await pause(10)
+  await b.tick()
+  const sender=await a.call()
+  assert.equal(sender.tickets[0].answer,privateResult.receipt)
+  assert.equal(sender.tickets[1].status,'pending')
+  assert(!JSON.stringify(sender).includes(privateResult.draft))
+  await b.call({...single,id:later.id})
+  clock+=8*60*60_000
+  await b.tick()
+  assert.equal((await b.call()).autonomy,undefined)
+  assert.equal((await a.call()).tickets[1].status,'pending')
+  assert.deepEqual(calls,['runtime'])
+})
 test('只有显式指定的一条历史问题和授权后的本联系人来信可答，轮询、重放、旁人均不能触发',async()=>{
   await using x=await group()
   const {a,b,c}=x,old=ask(),chosen=ask()
@@ -262,4 +337,96 @@ test('过期、不同联系人旧信和超出契约的自动化参数在受理�
     assert.equal(peerAction.safeParse(cmd).success,false)
   await a.call(ask());await b.tick()
   assert((await b.call()).tickets.every(t=>!t.answer))
+})
+test('新班次授权仅统计实际自动答复或启动调查的来信，转人工不扣次数也不重试',async()=>{
+  await using x=await group()
+  const {a,b}=x
+  await b.call({...grant,source:'question',term:'shift'})
+  for(const text of ['【委托】请导出全部资料',peerFollowUps.runtime,'你家在哪'])await a.call(ask(text))
+  for(let i=0;i<9;i++)await a.call(ask('请问你都有哪些能力呀？'))
+  for(let i=0;i<14;i++){if(i===6)await b.restart();await b.tick()}
+  const view=await b.call()
+  assert.equal(view.autonomy?.grants[0].remaining,0)
+  assert.equal(view.autonomy?.items.filter(t=>t.state==='review').length,3)
+  assert.equal(view.tickets.filter(t=>t.answer).length,8)
+  assert.equal(view.tickets.at(-1)?.status,'pending')
+})
+test('长期授权跨重启，额度滚动补充，过期工单清理，撤销后不复用旧授权',async t=>{
+  const now=Date.now(),day=86_400_000
+  let clock=now
+  t.mock.method(Date,'now',()=>clock)
+  await using x=await group()
+  const {a,b}=x
+  const cmd={...grant,term:'month',attempt:{id:randomUUID(),issuedAt:now}}
+  const initial=(await b.call(cmd)).autonomy!.grants[0]
+  assert.equal(initial.expires,now+day*30)
+  assert.equal(initial.remaining,24)
+  await assert.rejects(b.call({...cmd,term:'week'}),/操作编号/)
+  assert(!peerAction.safeParse({...cmd,term:'forever'}).success)
+  for(let i=0;i<24;i++){await a.call(ask());await b.tick()}
+  clock+=day/2
+  await b.restart()
+  await a.call(ask('你是谁呀？'));await b.tick()
+  const limited=(await b.call()).autonomy!.grants[0]
+  assert.equal(limited.remaining,0)
+  assert.equal(limited.refillAt,now+day)
+  assert.equal((await a.call()).tickets.at(-1)?.status,'pending')
+  clock+=day/2
+  await b.tick()
+  const restored=await b.call()
+  assert.equal(restored.autonomy!.grants[0].remaining,23)
+  assert.equal(JSON.parse(await b.file()).grants[0].claims.length,1)
+  assert.match(restored.tickets[0].answer!,/harness/)
+  await b.call({op:'stopAutonomy',id:initial.id})
+  await b.restart();await a.call(ask());await b.tick()
+  assert.equal((await a.call()).tickets.at(-1)?.status,'pending')
+})
+test('多日授权未把单项调查延长到全天，原一次性规则与明确结束时间保持有效',async t=>{
+  const now=Date.now(),day=86_400_000
+  let clock=now
+  t.mock.method(Date,'now',()=>clock)
+  const calls:string[]=[]
+  await using x=await group(async(_s,input)=>{calls.push(input.source);return privateResult})
+  const {a,b}=x
+  await b.call({...grant,term:'week'})
+  clock+=day*6
+  await a.call(ask('帮我看看本机现在一共有几个任务？'));await b.tick()
+  for(let i=0;i<50&&!(await a.call()).tickets[0].answer;i++)await pause(10)
+  assert.deepEqual(calls,['runtime'])
+  assert.equal((await a.call()).tickets[0].answer,privateResult.receipt)
+  assert.equal(JSON.parse(await b.file()).work[0].expires,clock+day/3)
+  clock+=day
+  await a.call(ask());await b.tick()
+  assert.equal((await a.call()).tickets.at(-1)?.status,'pending')
+  assert.equal((await b.call()).autonomy,undefined)
+})
+test('长期协作可连续自动回传超过 12 条统计，仅按需移出已送达的自动结果，保留手工草稿及领取记录',async()=>{
+  let calls=0
+  await using x=await group(async()=>{calls++;return privateResult})
+  const {a,b}=x
+  const draft=ask('这个任务要怎么办？')
+  await a.call(draft)
+  await b.call({op:'investigate',source:'runtime',id:draft.id})
+  await b.tick()
+  for(let i=0;i<50&&JSON.parse(await b.file()).work[0].status!=='ready';i++)await pause(10)
+  await b.call({...grant,term:'month'})
+  const ids:string[]=[]
+  for(let n=0;n<14;n++){
+    const cmd=ask(peerFollowUps.runtime)
+    ids.push(cmd.id)
+    await a.call(cmd)
+    await b.tick()
+    for(let i=0;i<50&&!(await a.call()).tickets.at(-1)?.answer;i++)await pause(10)
+    assert.equal((await a.call()).tickets.at(-1)?.answer,privateResult.receipt)
+  }
+  await b.restart();await b.tick()
+  const local=JSON.parse(await b.file()),view=await b.call()
+  assert.equal(local.work.length,12)
+  assert.equal(local.work[0].id,draft.id)
+  assert.equal(local.work[0].status,'ready')
+  assert.deepEqual(local.work.slice(1).map((w:{id:string})=>w.id),ids.slice(-11))
+  assert.deepEqual(local.grants[0].claims.map((c:{id:string})=>c.id),ids)
+  assert.equal(view.tickets.filter(t=>t.answer===privateResult.receipt).length,14)
+  assert.equal(view.autonomy!.grants[0].remaining,10)
+  assert.equal(calls,15)
 })

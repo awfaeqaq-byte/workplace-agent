@@ -5,6 +5,8 @@ import {homedir} from 'node:os'
 import {dirname,isAbsolute,join,resolve} from 'node:path'
 import {StringDecoder} from 'node:string_decoder'
 import {promisify} from 'node:util'
+import {listDesktopFiles} from './files.ts'
+import {calculationInput} from './query.ts'
 
 type Result={code:number|null,reason:'exited'|'stopped'|'timeout'|'output_limit'}
 const limit=64*1024
@@ -15,7 +17,7 @@ const python='/Library/Developer/CommandLineTools/Library/Frameworks/Python3.fra
 // Mach services, other users' files or signals to other processes are granted.
 // Block new process groups/sessions, including the posix_spawn flags that
 // would let a child outlive a kill of the command's process group.
-const profile=String.raw`(version 1)
+const profile=(access:string)=>String.raw`(version 1)
 (deny default)
 (import "/System/Library/Sandbox/Profiles/dyld-support.sb")
 (allow process-fork)
@@ -40,7 +42,7 @@ const profile=String.raw`(version 1)
 ; Node walks parent directories. Hide outer manifests without reading them.
 (deny file-read* file-test-existence (with errno ENOENT)
   (require-all (regex #"/package\.json$") (require-not (subpath (param "DIR")))))
-(allow file-read* file-write* (subpath (param "DIR")))
+${access}
 (deny file-link file-write-owner file-write-flags)
 (deny file-write-unlink file-write-mode (literal (param "DIR")))
 (deny file-write-create (vnode-type SYMLINK) (vnode-type FIFO))`
@@ -54,14 +56,19 @@ ulimit -c 0 && ulimit -f 65536 || exit 126
 python3(){ ${python}/Versions/Current/Resources/Python.app/Contents/MacOS/Python "$@"; }
 `
 
-export function sandboxLaunch(directory:string,command:string){
+export function sandboxLaunch(directory:string,command:string,inputs?:string[]){
   const env={
     PATH:dirname(process.execPath)+':/bin:/usr/bin',HOME:directory,TMPDIR:directory,LANG:'en_US.UTF-8',
     PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1',OPENSSL_CONF:'/dev/null',
     NODE_OPTIONS:'--preserve-symlinks --preserve-symlinks-main',
   }
+  // An empty input list still means read-only. Never interpolate names
+  // into Seatbelt syntax. Only trusted parameter indices enter the profile.
+  const access=inputs===undefined?'(allow file-read* file-write* (subpath (param "DIR")))':
+    '(allow file-read* (literal (param "DIR")))\n'+
+      inputs.map((_,i)=>'(allow file-read* (literal (param "INPUT'+i+'")))').join('\n')
   const args=['-D','DIR='+directory,'-D','PARENT='+dirname(directory),'-D','NODE='+process.execPath,
-    '-p',profile,'/bin/sh','-c',setup+command]
+    ...(inputs??[]).flatMap((path,i)=>['-D','INPUT'+i+'='+path]),'-p',profile(access),'/bin/sh','-c',setup+command]
   return {sandbox,env,args}
 }
 
@@ -98,12 +105,14 @@ async function workspace(directory:string,signal:AbortSignal){
 }
 
 export async function runLocalCommand(directory:string,command:string,signal:AbortSignal,
-  onOutput:(text:string)=>void,timeoutMs=120000):Promise<Result>{
+  onOutput:(text:string)=>void,timeoutMs=120000,readOnly=false):Promise<Result>{
   if(process.platform!=='darwin')throw Error('本机系统沙箱不可用。')
   if(!command.trim()||command.length>12000||command.includes('\0'))throw Error('命令无效。')
   if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)throw Error('命令超时时限无效。')
   if(signal.aborted)return {code:null,reason:'stopped'}
   const cwd=await workspace(directory,signal)
+  if(signal.aborted)return {code:null,reason:'stopped'}
+  const inputs=readOnly?(await listDesktopFiles(cwd)).filter(file=>calculationInput(file.path)).map(file=>join(cwd,file.path)):undefined
   if(signal.aborted)return {code:null,reason:'stopped'}
   return new Promise<Result>((resolve,reject)=>{
     // A private IPC channel also closes if the service is killed without
@@ -152,7 +161,7 @@ export async function runLocalCommand(directory:string,command:string,signal:Abo
         if(result&&typeof result==='object'&&'code' in result&&(typeof result.code==='number'||result.code===null))
           exit=result.code
       })
-      child.send({cwd,command})
+      child.send({cwd,command,inputs:inputs??null})
     })
     child.once('close',code=>{
       clearTimeout(timer)

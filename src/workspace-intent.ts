@@ -35,6 +35,11 @@ export async function workspaceFetch(path:string,init:RequestInit={}):Promise<Re
   }
   return response
 }
+// A public workspace label rotates with the identity, including re-pairing.
+// Never use the actor name or a browser-wide boolean as an image grant.
+export function desktopImageKey(){
+  return !owner.expired&&owner.scope.startsWith('local.')?'nexus:desktop:images:'+owner.scope:undefined
+}
 export function workspaceOwner():object {
   return owner
 }

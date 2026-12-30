@@ -20,6 +20,7 @@ test('local actions are drafted, never executed by the planner',async()=>{
 test('malformed proposals, invisible instructions, invalid links and secrets are rejected',async()=>{
   for(const raw of ['{}','{"action":"run","action":"run","value":"pwd","summary":"a"}',
     ...[{action:'run',value:'echo\u202d y'},{action:'open',value:'file:///tmp'},{action:'run',value:'pwd',extra:1},
+    {action:'run',value:'pwd',readOnly:true},{action:'calculate',value:'pwd',readOnly:false},
     {action:'answer',value:'echo foo'}].map(item=>JSON.stringify({summary:'描述',...item}))]){
     await assert.rejects(desktopPlan('请帮忙',new AbortController().signal,async()=>raw))
   }

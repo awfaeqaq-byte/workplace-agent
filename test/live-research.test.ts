@@ -5,6 +5,7 @@ import {test} from 'node:test'
 import {randomUUID} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {investigateLive} from '../server/live/investigate.ts'
+import {suggestResearch} from '../src/research-suggestion.ts'
 import {researchSchema} from '../server/live/research-policy.ts'
 import {runResearch} from '../server/live/research.ts'
 import {rememberRun} from '../server/live/notebook.ts'
@@ -255,4 +256,25 @@ test('报价撤回后，临时停用自主查证或轮换历史不清除阻止�
   const stale=await check(j,valid.net)
   assert.equal(stale.research?.pricing,undefined)
   assert.match(stale.research?.summary??'',/曾被更正或撤回/)
+})
+
+test('公开变化建议仅取固定主题，确认后按既有调查流程核对本地与网络证据',async()=>{
+  const goal='保密分组甲的 NX-482 机械臂效率下降，帮我查看最新报价'
+  const suggested=suggestResearch(goal)
+  assert.deepEqual(suggested,{topic:'equipment',subject:'机械臂',provider:'bing',domains:[],budget:8})
+  assert.equal(researchSchema.safeParse(suggested).success,false)
+  assert.equal(suggestResearch('只跟进内部报表中的机械臂报价'),undefined)
+  assert.equal(suggestResearch('机械臂报价不需要联网'),undefined)
+  assert.equal(suggestResearch('核对停机时长'),undefined)
+  assert.equal(suggestResearch('关注未知公司的最新政策')?.subject,'')
+  assert.equal(suggestResearch('外部设备最新报价')?.subject,'工业设备')
+  assert.equal(suggestResearch('国际油价变化')?.subject,'国际油价')
+  assert.equal(suggestResearch('近期库存供货变化')?.topic,'inventory')
+  assert.equal(suggestResearch('最近制造业原材料成本')?.topic,'profit')
+  const confirmed=researchSchema.parse({...suggested,confirmed:true})
+  const {net,requests}=fixture()
+  const r=await check({...job(),goal,research:confirmed},net)
+  assert.ok(r.research?.requests&&r.research.requests<=confirmed.budget)
+  assert.ok(requests.some(q=>q.startsWith('机械臂 ')))
+  assert.doesNotMatch(requests.join(' '),/保密分组甲|NX-482|效率下降|良品率|20000/)
 })

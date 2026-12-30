@@ -205,7 +205,7 @@ export function HomeActivity({item,actor,sessionRev,open,overview,onClose,onAsk,
       if(kind==='watch'||kind==='studio'||kind==='peers'||kind==='handoff')editing.current=true
     }}>
       <Suspense fallback={<p className="hm-loading" role="status">正在读取本岗资料…</p>}>
-        {kind==='desktop'?desktop:kind==='watch'?<Watch {...props} minutes={item.minutes} jobId={record}/>:
+        {kind==='desktop'?desktop:kind==='watch'?<Watch {...props} minutes={item.minutes} jobId={record} suggestedUrl={item.suggestedUrl}/>:
           kind==='calculation'&&record?<Calculation key={sessionRev+':'+record} sessionRev={sessionRev} id={record}/>:
           kind==='receipt'&&record?<Receipt key={sessionRev+':'+record} sessionRev={sessionRev} id={record}/>:
           kind==='studio'?<Run {...props} runId={record}/>:

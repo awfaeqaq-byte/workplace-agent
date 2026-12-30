@@ -21,6 +21,15 @@ test('主对话只提供当前环境，措辞和平台不改变工具集',()=>{
   assert.ok(offerDesktop('打开 B 站\n点开第一个视频','',thread))
   assert.equal(offerDesktop('a'.repeat(2001),'',thread),undefined)
 })
+test('只有当前画面对应的跟进草稿能带入不含私密参数的公开网址',()=>{
+  const offer=offerDesktop('每天帮我盯这个页面',view,thread)!
+  const hint={op:'watch',suggestedUrl:'https://catalog.example.org/product/42'}
+  assert.deepEqual(selectedGesture(offer,hint),hint)
+  assert.throws(()=>selectedGesture(offerDesktop(offer.goal,'',thread)!,hint))
+  for(const patch of [{op:'studio'},{op:'agent'},{confirmed:true},{suggestedUrl:'https://u:p@catalog.example.org/'},
+    {suggestedUrl:'http://127.0.0.1/'},{suggestedUrl:hint.suggestedUrl+'?token=x'},{suggestedUrl:hint.suggestedUrl+'#session'}])
+    assert.throws(()=>selectedGesture(offer,{...hint,...patch}))
+})
 test('不能替换提议、画面或混入命令和额外授权',()=>{
   const offer=offerDesktop('看看',view,thread)!
   const base={op:'agent',action:'read',view,proposal}

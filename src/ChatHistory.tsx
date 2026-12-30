@@ -25,7 +25,7 @@ function browserPrompts(last:Turn|undefined,browserOnly:boolean){
 }
 
 // Local UI events stay out of the persisted transcript and provider context.
-export type DesktopLine={id:string;tool?:string;anchor?:string;question:string;reply:string;task?:DesktopTask;draft?:DesktopDraft}
+export type DesktopLine={id:string;tool?:string;anchor?:string;question:string;reply:string;task?:DesktopTask;draft?:DesktopDraft;suggestedUrl?:string}
 
 // The runtime retains only its last step. Keep the transitions this page
 // actually observed, without reconstructing missed steps or saving a page.

@@ -1,10 +1,10 @@
 import {execFile, spawn, type ChildProcessWithoutNullStreams} from 'node:child_process'
-import {randomUUID} from 'node:crypto'
+import {createHmac, randomBytes, randomUUID} from 'node:crypto'
 import {promisify} from 'node:util'
 import {setTimeout as wait} from 'node:timers/promises'
 import type {FastifyInstance, FastifyRequest, FastifyReply} from 'fastify'
 import {z} from 'zod'
-import type {RoomView} from '../../shared/meeting-room.ts'
+import {hasTranscript,type RoomView} from '../../shared/meeting-room.ts'
 import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
 import {fail} from '../store.ts'
 import {sensitive} from '../chat/content.ts'
@@ -66,6 +66,7 @@ type Choice={target:MeetingTarget;until:number}
 // executable path, an arbitrary PID, an empty process list or global capture.
 export function registerMacAudio(app:FastifyInstance,current:Current,write:Write,driver:MacAudioDriver=native){
   const choices=new Map<string,Map<string,Choice>>()
+  const instanceKey=randomBytes(32)
   let active:Session|undefined
   let closing=false
 
@@ -81,7 +82,7 @@ export function registerMacAudio(app:FastifyInstance,current:Current,write:Write
 
   const validate=async(req:FastifyRequest,id:string)=>{
     const room=await current(req,id)
-    if(closing||room.id!==id||room.state!=='listening'||!room.minutes||!(Date.parse(room.expires)>Date.now()))
+    if(closing||room.id!==id||room.state!=='listening'||!hasTranscript(room)||!(Date.parse(room.expires)>Date.now()))
       fail(409,'本场听会许可已失效。')
     return room
   }
@@ -103,7 +104,12 @@ export function registerMacAudio(app:FastifyInstance,current:Current,write:Write
       const apps=targets.map(target=>{
         const choice=randomUUID()
         options.set(choice,{target,until:Date.now()+60000})
-        return {choice,name:target.name,pid:target.pid,...canReadSpeaker(target)?{speakerHints:true}:{}}
+        // Resume may reuse the selection only for this exact process in this
+        // room. The stable marker is not accepted as a start credential.
+        const instance=createHmac('sha256',instanceKey).update(JSON.stringify([
+          cmd.id,target.bundle,target.pid,target.launch
+        ])).digest('hex')
+        return {choice,instance,name:target.name,pid:target.pid,...canReadSpeaker(target)?{speakerHints:true}:{}}
       })
       choices.set(cmd.id,options)
       return {apps}
@@ -126,7 +132,9 @@ export function registerMacAudio(app:FastifyInstance,current:Current,write:Write
     if(!fresh)fail(409,messages.changed)
     await validate(req,cmd.id)
     if(active||closing||reply.raw.destroyed)fail(409,'本次选择已失效。')
-    active=listen(req,reply,room,cmd.lease,fresh,cmd.speakerHints===true,driver,validate,write,session=>{
+    // The native confirmation names the scope. Respect an explicit audio-only client.
+    const speakerHints=canReadSpeaker(fresh)&&cmd.speakerHints!==false
+    active=listen(req,reply,room,cmd.lease,fresh,speakerHints,driver,validate,write,session=>{
       if(active===session)active=undefined
     })
     return reply
@@ -142,6 +150,7 @@ function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string
   const abort=new AbortController()
   let permit:'waiting'|'checking'|'granted'='waiting'
   let live=false,finishing=false,ended=false,checking=false
+  let labeled=0
   let lastPulse=Date.now(), verified=Date.now(), started=0, count=0, pending=0
   const opened=Date.now()
   let queue=Promise.resolve()
@@ -154,7 +163,7 @@ function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string
   res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store, private',
     'X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff'})
   const emit=(state:string,detail='')=>{
-    if(!res.destroyed&&!res.writableEnded)res.write(JSON.stringify({state,count,detail})+'\n')
+    if(!res.destroyed&&!res.writableEnded)res.write(JSON.stringify({state,count,detail,labeled:speakers?labeled:undefined})+'\n')
   }
   const frames=new MacFrames((pcm,offset,from,until)=>{
     if(ended||pending>=8){pcm.fill(0);end('busy');return}
@@ -177,7 +186,11 @@ function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string
         end(status&&[401,403,404,409,410].includes(status)?'expired':'failed')
         return
       }
-      if(!ended){count++;emit('heard')}
+      if(!ended){
+        count++
+        if(speaker)labeled++
+        emit('heard')
+      }
     }).catch(()=>end('failed')).finally(()=>{pending--;pcm.fill(0)})
   })
   const kill=()=>{if(child.exitCode===null&&child.signalCode===null&&!child.killed)child.kill('SIGKILL')}

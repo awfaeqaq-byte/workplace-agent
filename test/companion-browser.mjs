@@ -95,9 +95,13 @@ try{
   const v=await api('companion')
   assert.equal(v.rev,0)
   assert.deepEqual(v.items,[])
-  assert.ok(!v.settings.recall&&!v.settings.collect&&!v.settings.decisions)
+  assert.ok(v.settings.recall&&v.settings.collect&&v.settings.autoSave&&!v.settings.decisions&&!v.settings.externalRecall)
+  assert.ok(await page.getByLabel('自动记住称呼与偏好').isChecked())
   await responsive()
   await toggle('从新对话发现需求')
+  assert.equal(await page.getByLabel('自动记住称呼与偏好').count(),0)
+  await toggle('从新对话发现需求')
+  await toggle('在新对话中引用记忆')
   await toggle('在新对话中引用记忆')
   await toggle('勿扰时段')
   // A date in somebody's own words is a proposal. Only the confirmation
@@ -126,6 +130,8 @@ try{
   assert.ok(!home.focus.some(e=>e.area==='companion'))
   assert.ok(!JSON.stringify(home).includes(promise)&&!JSON.stringify(home).includes(candidate.id))
   await button('改期').waitFor()
+  await page.goto(base+'/#/companion?tab=scheduled&item='+candidate.id)
+  await page.locator('.cm-item:focus').filter({hasText:promise}).waitFor()
   await page.reload()
   await button('改期').click()
   await page.getByLabel('提醒时间',{exact:true}).fill('2000-01-01T09:00')
@@ -300,6 +306,14 @@ try{
   assert.ok(!cleared.settings.collect&&!cleared.settings.recall&&!cleared.items.length)
   assert.equal(cleared.removedTurns,0)
   assert.deepEqual((await api('chat','GET',undefined,3)).turns,[ordinary])
+  // An empty notebook after a reset matches the legacy all-off settings.
+  const enabled=await act('开启本地记忆','configure')
+  assert.deepEqual(enabled.settings,{...cleared.settings,collect:true,autoSave:true,recall:true})
+  assert.equal(enabled.rev,cleared.rev+1)
+  await page.reload()
+  await page.getByLabel('自动记住称呼与偏好').waitFor()
+  assert.ok(await page.getByLabel('自动记住称呼与偏好').isChecked())
+  assert.equal(await button('开启本地记忆').count(),0)
 
   // An editor left in the background cannot resurrect the record after its
   // server retention deadline. Set a short deadline through the normal API.

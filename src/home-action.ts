@@ -10,6 +10,7 @@ export type HomeWork={
   kind:'watch'|'studio'|'calculation'|'receipt'|'meeting'|'peers'|'handoff'|'progress'|'brief'|'desktop'
   goal:string
   minutes?:number
+  suggestedUrl?:string
   record?:string
   period?:BriefPeriod
 }

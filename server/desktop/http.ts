@@ -14,15 +14,19 @@ import {sensitive} from '../chat/content.ts'
 import {localRoot} from '../postgres.ts'
 import {fail,type Context} from '../store.ts'
 import {LocalDesktopBrowser} from './browser.ts'
+import {watchPage} from './watch-page.ts'
 import {BrowserHandoff} from './handoff.ts'
 import {agentGoalLimit,validAgentGoal} from '../../shared/desktop-choice.ts'
-import {chooseDesktop,DesktopChoiceError} from './choice.ts'
+import {companionContext} from '../companion/chat.ts'
+import {checkPins} from '../chat/history.ts'
+import {chooseDesktop,DesktopChoiceError,type PlanningContext} from './choice.ts'
 import {AgentSession} from './agent-session.ts'
 import {visionConfig} from './vision.ts'
 import {RuntimeTurns} from '../runtime/turns.ts'
 import {directRound,pageRound,submission,terminalTurn,trackedRound} from './turn.ts'
 import {listDesktopFiles,readDesktopFile,writeDesktopFile} from './files.ts'
 import {desktopPlan,visibleCommand} from './plan.ts'
+import {queryDesktop} from './query.ts'
 import {runLocalCommand,runnerAvailable} from './runner.ts'
 
 const endpoint='/v1/chat/desktop'
@@ -60,7 +64,10 @@ const input=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('assist'),...onView,goal:pageRequest(2000)}),
   z.strictObject({op:z.literal('browse'),...confirm,interactive:z.literal(true),operationId:taskId,view:z.uuid().optional(),goal:pageRequest(1000),image:z.literal(true).optional()}),
   z.strictObject({op:z.literal('plan'),goal:z.string().trim().min(1).max(12000)}),
-  z.strictObject({op:z.literal('run'),...operation,command:z.string().refine(visibleCommand)}),
+  // Only a tracked read-only sandbox job can start without a manual approval.
+  z.strictObject({op:z.literal('run'),...operation,confirmed:confirm.confirmed.optional(),
+    readOnly:z.literal(true).optional(),command:z.string().refine(visibleCommand)})
+    .refine(data=>data.confirmed===true||data.readOnly===true&&!!data.operationId),
   z.strictObject({op:z.literal('stop'),id:taskId}),
   z.strictObject({op:z.literal('import'),path:z.string().max(255),base64:z.string().max(11184812).refine(v=>!v||z.base64().safeParse(v).success)}),
   z.strictObject({op:z.literal('file'),path:z.string().max(4096)}),
@@ -98,6 +105,7 @@ class Desktop {
   takeover?:AbortController
   pending?:{id:string;rev:number;abort:AbortController;handoff?:BrowserHandoff;accepted:ReturnType<RuntimeTurns<DesktopTask>['accept']>}
   inputBusy=false
+  querying=false
   reading=false
   available?:Promise<boolean>
 
@@ -115,7 +123,7 @@ class Desktop {
     await this.browser.close()
   }
 
-  async start(directory:string,command:string,recheck:()=>Promise<void>,turn?:ReturnType<typeof terminalTurn>){
+  async start(directory:string,command:string,recheck:()=>Promise<void>,turn?:ReturnType<typeof terminalTurn>,readOnly=false){
     if(!await runnerAvailable())fail(409,'云电脑命令隔离不可用，执行已关闭。')
     const abort=turn?.abort??new AbortController()
     await turn?.prepare()
@@ -126,7 +134,7 @@ class Desktop {
     this.job=job
     const done=runLocalCommand(directory,command,abort.signal,text=>{
       job.output+=stripVTControlCharacters(text)
-    }).catch(()=>{
+    },readOnly?30000:120000,readOnly).catch(()=>{
       job.output+='\n未能启动或继续云电脑命令，请检查终端环境。'
       return {code:null,reason:'failed' as const}
     }).then(async result=>{
@@ -152,44 +160,59 @@ class Desktop {
       operationsSupported:true,terminalTaskSupported:true,handoffSupported:true,browsingSupported:true,visionSupported:!!visionConfig(),codexVisionSupported:codexEnabled()}
   }
 
-  // Decide only. The exact URL never leaves this check and the proposal
-  // carries no authority to execute, rotate a ticket or create a task.
-  async choose({goal,view,feed,thread,image,promptImage}:Extract<Request,{op:'choose'}>,rev:number,signal:AbortSignal,recheck:()=>Promise<void>){
+  // Decide only. Proposals carry no authority to execute, rotate a ticket
+  // or create a task. Only a watch draft can suggest a filtered public URL.
+  async choose({goal,view,feed,thread,image,promptImage}:Extract<Request,{op:'choose'}>,rev:number,signal:AbortSignal,recheck:()=>Promise<void>,planning?:PlanningContext&{scope:string}){
     if(this.worker)fail(409,'请先等当前命令结束或停止任务。')
     const current=async()=>{
       await recheck()
       if(!view)return
       const href=await this.browser.position(view,signal).catch(()=>undefined)
-      if(!this.browser.hasFrame(view)||feed&&!href?.startsWith('https://www.douyin.com/'))
-        fail(409,'云电脑画面已变化，请核对当前页面。')
-      return href
+      // A stale optional page is not an error until a browser call actually
+      // requires it. Explicit feed requests always require their own page.
+      const address=this.browser.hasFrame(view)?href:undefined
+      if(feed&&!address?.startsWith('https://www.douyin.com/'))fail(409,'云电脑画面已变化，请核对当前页面。')
+      return address
     }
     this.agent.clear()
     const before=await current()
     const host=before?new URL(before).hostname:undefined
     const context={live:!!before,host,image:!!image,promptImage,recent:this.agent.recent(rev,thread),
-      clarification:this.agent.takeQuestion(rev,thread,view)}
+      clarification:this.agent.takeQuestion(rev,thread,view,planning?.scope)}
     // A model round can exceed the screen stream's three-second idle
     // timeout. Keep only the document identity, and reacquire a fresh frame
     // before accepting the proposal. Navigation still invalidates the view.
-    const release=view?this.browser.retainDocument(view):undefined
+    const release=view&&before?this.browser.retainDocument(view):undefined
     let first
     try{
-      first=await chooseDesktop(goal,context,signal)
+      first=await chooseDesktop(goal,context,signal,undefined,planning)
+      await recheck()
+      // Pausing the screen stream while the model was choosing does not
+      // invalidate a text response or a job independent of the browser.
+      if(!first)return {choice:null}
+      if(first.action==='ask'){
+        this.agent.rememberQuestion(rev,thread,view,goal,first.target,planning?.scope)
+        return {choice:{op:'ask',reply:first.target}}
+      }
+      if(first.action==='watch'||first.action==='studio'){
+        if(first.action==='watch'&&first.target==='current'&&view&&before&&this.browser.hasFrame(view)){
+          const gated=await this.browser.checkpoint(signal,view).catch(()=>true)
+          const samePage=!gated&&await this.browser.position(view,signal).catch(()=>undefined)===before
+          await recheck()
+          if(samePage)return {choice:{op:first.action,...watchPage(before)}}
+        }
+        return {choice:{op:first.action}}
+      }
+      if(first.action==='terminal'||first.action==='files')return {choice:{op:first.action==='files'?'files':'plan'}}
       if(view&&release&&!this.browser.hasFrame(view)){
-        await recheck()
         if((await this.browser.frame())?.view!==view)fail(409,'云电脑画面已变化，请核对当前页面。')
       }
       if(await current()!==before)fail(409,'云电脑画面已变化，请核对当前页面。')
     }finally{release?.()}
-    if(!first)return {choice:null}
-    if(first.action==='ask'){
-      this.agent.rememberQuestion(rev,thread,view,goal,first.target)
-      return {choice:{op:'ask',reply:first.target}}
-    }
-    if(first.action==='watch'||first.action==='studio')return {choice:{op:first.action}}
-    if(first.action==='terminal'||first.action==='files')return {choice:{op:first.action==='files'?'files':'plan'}}
     if(view&&!before)fail(409,'当前页面受限，未操作浏览器。请先在云电脑中完成登录或离开此页。')
+    // Memory is for the initial choice only. A clarification informed by
+    // memory must not become part of the subsequent page interaction loop.
+    if(planning)context.clarification=undefined
     const proposal=this.agent.propose({goal,view,first,context,image},rev,this.ticket,thread)
     return {choice:{op:'agent',proposal,view,action:first.action}}
   }
@@ -209,7 +232,7 @@ class Desktop {
         result=await pageRound(this.browser,data,signal,recheck)
         break
       case 'run':
-        await this.start(directory,data.command,recheck)
+        await this.start(directory,data.command,recheck,undefined,data.readOnly)
         break
       case 'stop':
         if(!this.worker||this.job?.id!==data.id)fail(409,'任务已结束或发生变化，请刷新查看。')
@@ -385,6 +408,30 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
         fail(422,'暂时无法生成方案，请检查 Codex 登录及网络，去掉凭据或受限内容后重试。')
       }
       await authorize(signal)
+      if(plan.action==='list'||plan.action==='stats'){
+        // Share the command/import lock. A query never runs shell input,
+        // rotates an operation ticket or feeds its local result back to Codex.
+        while(desk.busy&&desk.reading){
+          await desk.busy.catch(()=>{})
+          await authorize(signal)
+        }
+        if(desk.busy||desk.worker)fail(409,'工作文件正在更新，请稍后重新查询。')
+        const {action,value}=plan
+        const query=childFolder(desk.root,'工作文件').then(directory=>queryDesktop(directory,{action,value},signal))
+        desk.reading=false
+        desk.querying=true
+        desk.busy=query
+        try{
+          const summary=await query
+          await authorize(signal)
+          return {action:'answer',query:true,summary,value:''}
+        }catch(e){
+          if(signal.aborted)stopped()
+          if(e instanceof Error&&'statusCode' in e)throw e
+          fail(422,'未能查询工作文件。请核对专属目录中的文件名和格式。')
+        }finally{desk.busy=undefined;desk.querying=false}
+      }
+      if(plan.action==='calculate')return {...plan,action:'run',readOnly:true}
       return plan
     }
     // Progress and stop requests must not wait behind a model call. A replay
@@ -408,7 +455,7 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
       const handoff=hold?.step===task.step?hold?.current:undefined
       return handoff?{task,handoff}:{task}
     }
-    if(data.op==='state'&&(desk.pending||desk.takeover)){
+    if(data.op==='state'&&(desk.pending||desk.takeover||desk.querying)){
       await desk.pending?.accepted
       return deliver(desk.snapshot(()=>turns.get(s)))
     }
@@ -422,6 +469,7 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
     }
     const submitted='operationId' in data?data:undefined
     const tracked=submitted?.operationId?submission(submitted.operationId,submitted):undefined
+    if(tracked&&data.op==='run'&&data.readOnly)tracked.input.push('read-only')
     const interactive='interactive' in data&&data.interactive
     if(interactive){
       if(!tracked)fail(409,'交还操作需要任务编号。')
@@ -440,7 +488,7 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
     if(desk.busy||desk.inputBusy&&data.op!=='state')fail(409,'云电脑操作尚未结束，请稍后再试。')
     const turn=tracked||data.op==='assist'||data.op==='observe'||data.op==='choose'?new AbortController():undefined
     const cancel=()=>turn?.abort()
-    const signal=turn?AbortSignal.any([desk.life.signal,...(tracked?[]:[req.signal]),turn.signal,AbortSignal.timeout(interactive?480_000:130_000)]):desk.life.signal
+    const signal=turn?AbortSignal.any([desk.life.signal,...(tracked?[]:[req.signal]),turn.signal,AbortSignal.timeout(interactive?900_000:130_000)]):desk.life.signal
     const recheck=()=>authorize(signal)
     try{
       if(turn){
@@ -449,7 +497,18 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
       }
       desk.reading=data.op==='state'
       if(data.op==='choose'){
-        desk.busy=desk.choose(data,s.rev,signal,recheck)
+        desk.busy=(async()=>{
+          // Browsing does not depend on a notebook being available. Only a
+          // successful lookup can include preferences. Once used, their pin
+          // must remain valid for the entire decision.
+          const memory=data.thread?await companionContext(pool,s,data.goal,'planning').catch(()=>undefined):undefined
+          const planning=memory?.pin?{prompt:memory.prompt,
+            scope:createHash('sha256').update(JSON.stringify([memory.pin,memory.refs.map(r=>r.id)])).digest('hex'),check:async()=>{
+            await recheck()
+            await checkPins(pool,s,{companion:memory.pin})
+          }}:undefined
+          return desk.choose(data,s.rev,signal,recheck,planning)
+        })()
       }else if(tracked&&turn&&submitted){
         if(desk.worker)fail(409,'请先等当前命令结束或停止任务。')
         const accepted=turns.accept(s,tracked)
@@ -462,7 +521,7 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
             const terminal=terminalTurn(turns,s,tracked.id,turn,desk.life.signal)
             try{
               const directory=await childFolder(desk.root,'工作文件')
-              await desk.start(directory,submitted.command,recheck,terminal)
+              await desk.start(directory,submitted.command,recheck,terminal,submitted.readOnly)
             }catch(error){
               await terminal.finish()
               throw error

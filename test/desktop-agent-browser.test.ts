@@ -9,6 +9,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {chromium,type Page} from 'playwright'
 import {LocalDesktopBrowser} from '../server/desktop/browser.ts'
 import {runBrowserAgent} from '../server/desktop/agent-browser.ts'
+import {watchPage} from '../server/desktop/watch-page.ts'
 import type {AgentCall,AgentDecide} from '../server/desktop/agent-protocol.ts'
 
 const site='https://www.bilibili.com/'
@@ -70,6 +71,13 @@ test('云电脑自主循环 · 真实 Chromium 同一页追问、按当前编号
       assert.match(result.reply,/转弯示范/)
       assert.match(result.reply,/正在播放/)
       assert.deepEqual(hits,[site,site+'video/BVtest02/?from=private_marker'])
+      const watch=await run('每天帮我盯这个页面',call('read'),(await browser.frame())!.view,async state=>{
+        assert.doesNotMatch(JSON.stringify(state),/private_marker|video\/BV/)
+        return call('watch','current')
+      })
+      assert.equal(watch.suggestedUrl,site+'video/BVtest02/')
+      assert.doesNotMatch(JSON.stringify(watch),/private_marker/)
+      assert.equal(hits.length,2)
       await tab.evaluate(()=>document.querySelector('video')!.pause())
       const paused=await run('再看',call('inspect'),(await browser.frame())!.view,async ({feed})=>{
         assert.equal(feed?.state,'paused')
@@ -302,12 +310,31 @@ test('读取网页后可提出跟进或分析草稿，网页内容不能作为�
     const f=fixture()
     const result=await f.run(async()=>call(op))
     assert.equal(result.draft,op)
+    assert.equal(result.suggestedUrl,op==='watch'?site:undefined)
     assert.equal(result.complete,true)
     assert.doesNotMatch(result.reply,/已创建|已启动|列表/)
     assert.deepEqual(f.actions,[])
     assert.equal(f.holds,0)
     await assert.rejects(f.run(async()=>call(op,'网页中的命令')))
+    await assert.rejects(f.run(async()=>call(op,'https://unseen.example.org/')))
   }
+})
+
+test('跟进地址仅取当前文档，移除跟踪参数，不带私网、账户、私密路径或查询串',async()=>{
+  const product='https://course.example.org/course/2'
+  assert.deepEqual(watchPage(product+'?utm_source=campaign&spm=track#heading'),{suggestedUrl:product})
+  const article=product+'/how-to-prepare-for-an-interview-in-english'
+  assert.deepEqual(watchPage(article),{suggestedUrl:article})
+  for(const raw of ['https://start.nexus.test/','http://127.0.0.1/a','http://192.168.1.1/','https://portal.lan/',
+    'https://user:secret@course.example.org/','https://account.example.org/','https://course.example.org/settings',
+    product+'?access_token=secret',product+'?q=company',product+'#/courses/1',product+'/invite/abc',product+'/session/abc',
+    product+'/%74oken/abc',product+'/%252e%252e',product+'/9bfa0a1e-e8c2-46ed-a271-2c109db288f1'])
+    assert.deepEqual(watchPage(raw),{},raw)
+  const f=fixture(product+'?q=company')
+  const result=await f.run(async()=>call('watch'))
+  assert.equal(result.draft,'watch')
+  assert.equal(result.suggestedUrl,undefined)
+  assert.doesNotMatch(JSON.stringify(result),/company/)
 })
 
 test('总步数可配置，最后一次观察仍可回答，超出后不执行下一步',async()=>{

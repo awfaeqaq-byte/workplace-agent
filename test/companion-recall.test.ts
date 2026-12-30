@@ -45,6 +45,8 @@ test('跨会话回顾只按本岗当次授权投影，不写入收件箱或模�
       const text='我喜欢回答先给结论'
       let v=await remember(pool,s,await command(pool,s),text)
       const saved=v.items[0]
+      assert.equal((await recall(pool,s)).enabled,true)
+      v=await command(pool,s,{op:'configure',rev:v.rev,settings:{...v.settings,recall:false}})
       assert.equal((await recall(pool,s)).enabled,false)
       assert.deepEqual((await recall(pool,s)).items,[])
       v=await enable(pool,s,v)

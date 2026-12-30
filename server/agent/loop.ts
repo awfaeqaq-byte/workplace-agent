@@ -306,7 +306,7 @@ export async function respondComputer(pool:Pool,session:Context,thread:ThreadDat
   const codex=engine.provider==='codex'&&!session.device
   const capability=!autoPlan&&asksAboutBrowsing(task)
   let automatic=!!autoPlan
-  let navigation=codex?autoPlan??webTask(task,thread.turns.at(-1)):null
+  let navigation=codex?autoPlan??webTask(task,thread.turns.at(-1)?.workspace===desk.id?thread.turns.at(-1):undefined):null
   const key=randomUUID()
   let summary:WebEvidence['summary']=navigation?.summarize?'skipped':undefined
   const step=(s:Step)=>{

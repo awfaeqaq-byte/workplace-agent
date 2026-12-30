@@ -1,5 +1,7 @@
 import type {TurnStatus} from './runtime-turn.ts'
-export type DesktopPlan={action:'run'|'open'|'answer';summary:string;value:string}
+export type DesktopPlan={summary:string;value:string}&(
+  {action:'run';readOnly?:true}|{action:'open'}|{action:'answer';query?:true}
+)
 // Scoped to one request and the current displayed document. Link refs are
 // transient handles, never URLs or selectors provided by the model.
 export type DesktopObservation={
@@ -25,6 +27,7 @@ export type DesktopState={
   desktopChoiceSupported?:boolean;observationSupported?:boolean;observation?:DesktopObservation;reply?:string
   // A single live response may offer an editor. Never persist this on DesktopTask.
   draft?:DesktopDraft
+  suggestedUrl?:string
   taskSupported?:boolean;operationsSupported?:boolean;terminalTaskSupported?:boolean;task?:DesktopTask
   handoffSupported?:boolean;browsingSupported?:boolean;visionSupported?:boolean;codexVisionSupported?:boolean
 }

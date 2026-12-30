@@ -3,7 +3,7 @@ import {z} from 'zod'
 import {fail,type Context} from '../store.ts'
 import {sensitive} from '../chat/content.ts'
 import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
-import type {RoomView} from '../../shared/meeting-room.ts'
+import {hasTranscript,type RoomView} from '../../shared/meeting-room.ts'
 import {speechStatus,transcribeSpeech,closeSpeech} from './speech.ts'
 import {registerLiveKit} from './livekit.ts'
 import {registerMacAudio,type MacAudioDriver} from './mac-audio.ts'
@@ -32,7 +32,7 @@ export function registerMedia(app:FastifyInstance,identity:(req:FastifyRequest)=
   const current=async(req:FastifyRequest,id:string):Promise<RoomSession>=>{
     const s=await local(req)
     const view=listening(s,id)
-    if(!view.minutes)fail(409,'请先允许本场在内存中生成纪要。')
+    if(!hasTranscript(view))fail(409,'请先允许本场在内存中临时转写。')
     return {s,view}
   }
   const stopLiveKit=registerLiveKit(app,async (req,id)=>(await current(req,id)).view)

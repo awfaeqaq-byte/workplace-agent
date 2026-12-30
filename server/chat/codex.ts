@@ -258,7 +258,7 @@ async function generate(messages:Message[],options:Options,lane:'interactive'|'a
   try{
     const text=await run(['exec','--ignore-user-config','--skip-git-repo-check','--ephemeral',
       '--sandbox','read-only','--web-search','disabled','--no-subagents','--no-read-memories',
-      '--effort','low','-m',codexModel,'--json','--color','never',
+      '-m',codexModel,'--json','--color','never',
       '-c','model_provider="openai_http"',
       '-c','model_providers.openai_http={name="OpenAI HTTP",wire_api="responses",requires_openai_auth=true,supports_websockets=false,supports_standalone_web_search=false}',
       ...disabled.flatMap(name=>['--disable',name]),'-'],input,AbortSignal.any([signal,timeout]),

@@ -40,6 +40,13 @@ test('不把用户对内容、回复长短的偏好识别成拒绝浏览',async(
     assert.equal((await chooseDesktop(goal,context,signal,reply('open',target)))?.target,target)
 })
 
+test('模型可指向眼前页面，不可自行给跟进草稿填写网址',async()=>{
+  const goal='每天帮我盯这个页面'
+  assert.deepEqual(await chooseDesktop(goal,context,signal,reply('watch','current')),{action:'watch',target:'current'})
+  await assert.rejects(chooseDesktop(goal,context,signal,reply('watch','https://example.org/')))
+  await assert.rejects(chooseDesktop(goal,context,signal,reply('studio','current')))
+})
+
 test('已观察页面后仍能访问用户指定的另一站或提议草稿，网页不能追加目标或草稿正文',async()=>{
   const goal='先在B站搜机械臂，再到快手搜索同样内容，然后持续跟进'
   const decide=(action:string,target='')=>agentDecision(goal,context,reply(action,target))(observed,signal)
@@ -328,4 +335,55 @@ test('按需看图 · 只申请不传图，本轮拒绝覆盖会话授权，决�
     await assert.rejects(chooseDesktop(text,{...context,image:true},signal,request),denied)
     await assert.rejects(agentDecision(text,ctx,never)(state,signal,Buffer.from('override'),true),denied)
   }
+})
+
+test('直接搜索按本轮站点绑定，无需先打开首页，未知或含糊的指定站点不退回通用搜索',async()=>{
+  const {initialSearchAddress,externalReading}=await import('../server/desktop/action-policy.ts')
+  const term='机械臂',encoded=encodeURIComponent(term)
+  for(const [goal,address] of [
+    ['搜索机械臂','https://www.bing.com/search?q='+encoded],
+    ['在百度搜索机械臂','https://www.baidu.com/s?wd='+encoded],
+    ['在 B 站搜索机械臂','https://search.bilibili.com/all?keyword='+encoded],
+    ['在小红书搜索机械臂','https://www.xiaohongshu.com/search_result?keyword='+encoded],
+    ['在抖音搜索机械臂','https://www.douyin.com/search/'+encoded]
+  ]){
+    const first=await chooseDesktop(goal,{},signal,reply('search',term))
+    assert.ok(first)
+    assert.equal(initialSearchAddress(goal,first),address)
+    assert.equal(initialSearchAddress(goal,{action:'search',target:'私人记录'}),undefined)
+  }
+  for(const goal of ['在 www.example.org 搜索机械臂','用快手搜索机械臂','机械臂，不要打开网页','在 B 站和小红书搜索机械臂'])
+    await assert.rejects(chooseDesktop(goal,{},signal,reply('search',term)))
+  const from='https://www.bing.com/search?q=test'
+  for(const goal of ['只在本站查询','只看当前页面','在B站搜机械臂','不要点击链接'])
+    assert.ok(!externalReading(goal,from)?.(new URL('https://example.org/prices')))
+  assert.ok(externalReading('搜一下机械臂',from)?.(new URL('https://example.org/prices')))
+  assert.ok(!externalReading('搜一下机械臂',from)?.(new URL('https://example.org/prices?x=private')))
+  assert.ok(!externalReading('搜一下机械臂','https://example.org/search?q=test')?.(new URL('https://example.net/')))
+  assert.deepEqual(await chooseDesktop('公开搜索C++课程',{},signal,reply('search','C++')),{action:'search',target:'C++'})
+})
+
+test('工具选择 · 授权的操作偏好只在初始选择时附加，搜索改写与网页循环不携带',async()=>{
+  const goal='在B站查一下机械臂维护'
+  const task={...context}
+  const memory='工作偏好：通常先看文字资料'
+  let checks=0,calls=0
+  const planning={prompt:memory,check:async()=>{checks++}}
+  const infer:typeof codexGenerate=async(messages,options)=>{
+    calls++
+    if(calls===1){
+      assert.equal(messages.at(-2)?.content,memory)
+      await options.beforeSend?.()
+      return JSON.stringify({action:'search',target:'工业机器人保养'})
+    }
+    assert.doesNotMatch(JSON.stringify(messages),/先看文字资料/)
+    return calls===2?'{"queries":["工业机器人保养"]}':'{"action":"finish","target":"已核对"}'
+  }
+  const chosen=await chooseDesktop(goal,task,signal,infer,planning)
+  assert.equal(chosen?.action,'search')
+  assert.equal(checks,2)
+  assert.equal((await agentDecision(goal,task,infer)(observed,signal)).action,'finish')
+  assert.equal(calls,3)
+  assert.doesNotMatch(JSON.stringify(task),/先看文字资料/)
+  await assert.rejects(chooseDesktop(goal,task,signal,reply('read'),{prompt:memory,check:async()=>{throw Error('已撤回')}}),/已撤回/)
 })

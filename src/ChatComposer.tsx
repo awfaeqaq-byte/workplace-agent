@@ -13,6 +13,7 @@ import {calendarLabel} from '../shared/live-calendar.ts'
 import {chatMeeting} from './meeting-intent.ts'
 import {runtimeLabels,workNames,type HomeWork,type RuntimeView} from './home-action.ts'
 import type {DesktopIntent} from '../shared/desktop.ts'
+import type {PeerKind} from './peer-intent.ts'
 import type {BrowseChoice} from './desktop-navigation.ts'
 import {ChatDictation} from './ChatDictation.tsx'
 import {PairLocal} from './PairLocal.tsx'
@@ -69,8 +70,8 @@ const modes=[
 type Props={
   conversation:string;desktopAction?:DesktopIntent;desktopShown?:boolean;browserPreview?:string;agency?:ReactNode;webWorkspace?:boolean
   browse?:BrowseChoice;toggleVision:()=>void
-  period?:BriefPeriod;delegation?:boolean;home?:boolean;progressQuery?:RuntimeView;action?:HomeWork;openWork?:(work:HomeWork)=>void
-  text:string;source:Source;mode:ChatMode;minutes?:number;team?:boolean
+  period?:BriefPeriod;delegation?:PeerKind;home?:boolean;progressQuery?:RuntimeView;action?:HomeWork;openWork?:(work:HomeWork)=>void
+  reminder?:boolean;text:string;source:Source;mode:ChatMode;minutes?:number;team?:boolean
   web:WebTask|null
   empty:boolean;computer:boolean;browserOnly:boolean;fileOnly?:boolean;disabled:boolean;sending:boolean
   engine:Engine;last?:Turn;blocked:string|false;input:RefObject<HTMLTextAreaElement|null>
@@ -142,7 +143,7 @@ function resize(el:HTMLTextAreaElement){
 }
 
 export function ChatComposer({
-  conversation,desktopAction,desktopShown,browserPreview,agency,webWorkspace,browse,toggleVision,
+  reminder,conversation,desktopAction,desktopShown,browserPreview,agency,webWorkspace,browse,toggleVision,
   text,source,mode,minutes,team,empty,computer,web,browserOnly,fileOnly,disabled,sending,engine,last,blocked,input,
   update,setSource,setMode,setMinutes,toggleComputer,retry,retrying,stop,submit,fill,reviewAddress,reviewWeb,period,delegation,home,progressQuery,action,openWork,
 }:Props){
@@ -153,6 +154,8 @@ export function ChatComposer({
   const shortcutButton=useRef<HTMLButtonElement>(null)
   const q=text.trim()
   const chatting=mode==='chat'
+  const peerLabel=delegation==='task'?'委托':'提问'
+  const sendLabel=delegation?'预览'+peerLabel:period?'查看简报':'发送消息'
   const meeting=chatting&&!delegation?chatMeeting(q,source,computer):null
   const issue=draftIssue(mode,text)
   const showCount=!!issue||q.length>=limits[mode]*.85
@@ -161,7 +164,7 @@ export function ChatComposer({
   // A previous model error must not block independent browser navigation.
   // Missing also covers an unpaired browser, which cannot send any action.
   const localWeb=!!web&&!web.summarize
-  const cannotSubmit=disabled||!q||!!issue||!!browse?.blocked||!action&&!delegation&&!period&&!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
+  const cannotSubmit=disabled||!q||!!issue||!!browse?.blocked||!reminder&&!action&&!delegation&&!period&&!meeting&&(chatting&&(missing||!!blocked)||codex&&engine.state==='error'&&!localWeb)
   function send(){
     if(cannotSubmit||composing.current)return
     // Only legacy clients rely on a visible preview for image permission.
@@ -194,7 +197,7 @@ export function ChatComposer({
     detected&&![60,1440,10080].includes(detected.minutes)?'每 '+detected.minutes+' 分钟':''
   const cadence=minutes??(suggested?'suggested':detected?.minutes??1440)
   const scheduleSummary=detected?.calendar?calendarLabel(detected.calendar):detected?.cadenceNote
-  const needsModel=!action&&chatting&&!delegation&&!period&&!meeting&&(!reviewAddress||codex)&&(missing||engine.state==='error'&&!localWeb)
+  const needsModel=!reminder&&!action&&chatting&&!delegation&&!period&&!meeting&&(!reviewAddress||codex)&&(missing||engine.state==='error'&&!localWeb)
   const description=[issue&&'nx-input-issue',browse&&!disabled&&'nx-browse-preview',needsModel&&'nx-model-issue',(reviewAddress||codex||period)&&'nx-codex-scope'].filter(Boolean).join(' ')
   const hint=desktopShown&&auto?'继续对话，或告诉我在云电脑上做什么…':computer&&fileOnly?'告诉我想核对的工作文件或计算内容…':
     home&&auto?(empty?'给管家发消息…':'继续追问，或交代一件新任务…'):
@@ -233,11 +236,11 @@ export function ChatComposer({
       {action&&!disabled?<div className="nx-switch-tip nx-web-intent hm-intent" role="status">
         <Workflow size={15}/><span ref={preview} id={browse?'nx-browse-preview':undefined}>{progressQuery?runtimeLabels[progressQuery]:workNames[action.kind]} · {desktopAction?{
           open:'展开桌面',hide:'收起桌面',terminal:'打开终端',files:'查看工作文件',browser:browserPreview??'打开浏览器面板',
-          status:'查看当前状态',plan:'仅发送这条指令给 Codex，确认后执行'
+          status:'查看当前状态',plan:'查询和只读计算可直接执行，普通脚本需确认'
         }[desktopAction]:progressQuery==='cooperation'?'只查协作状态，不发消息':action.kind==='watch'?'先核对资料与复查频率':action.kind==='studio'?'先核对输入与执行方式':action.kind==='meeting'?'在本机核对会议内容与授权':'仅在本机打开'}</span>
         {browse?.toggle&&<button type="button" onClick={toggleVision}>{browse.toggle}</button>}
       </div>:delegation&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
-        <MessagesSquare size={16}/><span>小组委托 · 下一步核对收件管家</span>
+        <MessagesSquare size={16}/><span>小组{peerLabel} · 下一步核对收件管家</span>
       </div>:period&&!disabled?<div className="nx-switch-tip nx-web-intent" role="status">
         <Clock3 size={16}/><span>查看{periodLabels[period]}简报 · 本岗记录</span>
       </div>:reviewAddress?<div className="nx-switch-tip nx-web-intent nx-review-link" role="status">
@@ -331,7 +334,7 @@ export function ChatComposer({
             {chatting&&!disabled&&!computer&&!shortcuts&&<ChatDictation key={conversation} input={input} update={update}/>}
             {/* Aborting may turn this button back into a submit button before the click completes. */}
             {sending?<button type="button" onClick={event=>{event.preventDefault();stop()}} className="nx-send nx-stop" aria-label="停止生成" title="停止生成"><Square size={14} fill="currentColor"/></button>:
-              chatting?<button type="submit" className="nx-send" disabled={cannotSubmit} aria-label={delegation?'预览委托':period?'查看简报':'发送消息'} title={delegation?'预览委托':period?'查看简报':'发送消息'}><ArrowUp size={21}/></button>:
+              chatting?<button type="submit" className="nx-send" disabled={cannotSubmit} aria-label={sendLabel} title={sendLabel}><ArrowUp size={21}/></button>:
               <button type="submit" className="nx-next" disabled={cannotSubmit}>{mode==='watch'?'核对跟进设置':home?'核对执行设置':'转到执行中心'}<ArrowRight size={16}/></button>}
           </div>
         </div>

@@ -5,8 +5,8 @@ import type {Pool} from 'pg'
 import {z} from 'zod'
 import {fail,scoped,type Context} from '../store.ts'
 import {sensitive} from '../chat/content.ts'
-import {roomLimits,type RoomCommand,type RoomResponse} from '../../shared/meeting-room.ts'
-import {openRoom,closeRoom,duplicate,ingest,recordSpeech,recordFeishu,verifySpeech,type Room} from './room.ts'
+import {hasTranscript,roomLimits,type RoomCommand,type RoomResponse} from '../../shared/meeting-room.ts'
+import {openRoom,closeRoom,duplicate,ingest,recordSpeech,recordFeishu,inspectSpeech,remindSpeech,verifySpeech,type Room} from './room.ts'
 import {feishuApp,feishuJoin,feishuMeetings,type FeishuFactory,type FeishuLine} from './feishu.ts'
 import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
 import {registerBriefs} from './brief.ts'
@@ -21,12 +21,15 @@ const event={...id,eventId:z.uuid(),text:z.string().trim().min(1).max(roomLimits
 const link=z.strictObject({...id,alias:z.string().trim().min(2).max(32).regex(/^[\p{L}\p{N} -]+$/u)
   .refine(t=>!sensitive(t)),recheck:z.boolean()})
 const grant=z.strictObject({consent:z.literal(true),auto:z.boolean(),link:link.optional(),share:z.literal(true).optional(),minutes:z.literal(true).optional()})
+const localGrant=grant.extend({transcript:z.literal(true).optional()}).refine(g=>!(g.transcript&&g.minutes))
 const feishuInvite=z.strictObject({grant:grant.extend({minutes:z.literal(true)}),connection:feishuJoin})
 const cmd=z.discriminatedUnion('op',[
-  z.strictObject({op:z.literal('invite'),grant}),
+  z.strictObject({op:z.literal('invite'),grant:localGrant}),
   z.strictObject({op:z.literal('caption'),...event}),
   z.strictObject({op:z.literal('verify'),...event,text:event.text.max(1600).refine(x=>!/\r|\n/.test(x)),
     index:z.number().int().min(0).max(roomLimits.events-1),confirmed:z.literal(true),process:z.boolean()}),
+  z.strictObject({op:z.literal('remind'),...id,note:z.uuid(),owner:z.string().trim().min(1).max(20)
+    .regex(/^[\p{L}\p{N} ._·-]+$/u).refine(t=>!sensitive(t))}),
   z.strictObject({op:z.literal('end'),...id,deliveryId:z.uuid().toLowerCase().optional()}),
   z.strictObject({op:z.enum(['revoke','issue','disconnect']),...id})
 ])
@@ -152,8 +155,13 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
         const room=structuredClone(original)
         if(command.op==='feishu'){
           if(!recordFeishu(room,command.row))return original
+          await inspectSpeech(c,s,room,room.feishuRows!.get(command.row.key)!.index,now)
         }else if(command.op==='heard'){
           if(!recordSpeech(room,command.eventId,command.line))return original
+          await inspectSpeech(c,s,room,room.transcript!.length-1,now)
+          checkAudio()
+        }else if(command.op==='remind'){
+          await remindSpeech(c,s,room,command.note,command.owner,now)
         }else if(command.op==='verify'){
           await verifySpeech(c,s,room,command,now)
           if(room.sharing&&command.process)appendPassages(room.sharing,command.text)
@@ -165,7 +173,7 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
         else if(command.op==='disconnect')delete room.permit
         else{
           if(command.op==='end'&&command.deliveryId)room.deliveryId=command.deliveryId
-          else if(command.op==='end')transcript=room.transcript
+          else if(command.op==='end'&&room.view.minutes)transcript=room.transcript
           else delete room.deliveryId
           await closeRoom(c,room,now,command.op==='revoke')
         }
@@ -179,12 +187,16 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
       // Device termination can dispose a room while an action is returning
       // from its transaction. A stale copy must never recreate that room.
       if(rooms.get(key)!==original)fail(409,'本次会议已失效。')
+      // A cancel may land during COMMIT. Preserve committed reminder IDs
+      // for the waiting revoke operation, even if its audio response is lost.
+      if(command.op==='heard'&&original&&JSON.stringify(original.jobs)!==JSON.stringify(current.jobs))
+        rooms.set(key,current)
       checkAudio()
       rooms.set(key,current)
       if(command.op==='end'||command.op==='revoke'){
         guestsChanged(original?.sharing,undefined,wake)
         leaving??=feishu.stop(current.view.id)
-        noteClosed(s,current.view,original?.transcript)
+        noteClosed(s,current.view,current.view.minutes?original?.transcript:undefined)
         if(leaving&&!await Promise.race([leaving,wait(1500,false,{ref:false})]))current.view.checkFeishuRoster=true
       }
       if(command.op==='end'||command.op==='revoke')await stopMedia(current.view.id).catch(()=>{})
@@ -227,18 +239,19 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
       return {room:feishu.present(room)}
     }catch(e){lease.release();throw e}
   })
-  app.get('/v1/meetings',async req=>{
+  app.get('/v1/meetings',async(req,reply)=>{
+    reply.header('cache-control','private, no-store')
     const s=await identity(req)
     sweep()
     const room=rooms.get(owner(s))?.view
-    return room?{room:feishu.present(room)}:{}
+    return room?{room:feishu.present(room),serverTime:Date.now()}:{}
   })
   app.get('/v1/meetings/transcript/:id',async req=>{
     const s=await identity(req)
     const {id}=z.strictObject({id:z.uuid()}).parse(req.params)
     const {from}=z.strictObject({from:z.coerce.number().int().min(0).max(roomLimits.events).default(0)}).parse(req.query)
     const view=listening(s,id)
-    if(!view.minutes)fail(403,'本场没有开启会议纪要。')
+    if(!hasTranscript(view))fail(403,'本场未开启转写记录。')
     return {rev:view.rev,from,lines:rooms.get(owner(s))!.transcript!.slice(from)}
   })
   app.post('/v1/meetings',{bodyLimit:32_000},async req=>{

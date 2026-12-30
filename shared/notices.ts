@@ -10,6 +10,8 @@ export type NoticeChannel={
 }
 export type NoticeView={
   items:NoticeItem[];unread:number;quiet:boolean;version:string
+  /** Unread scheduled reminders shown in the app while other notices are muted. */
+  quietUnread?:number
   paging?:{page:number;pages:number;total:number}
   first?:NoticeItem
   channels:Record<NotificationChannel,NoticeChannel>

@@ -32,7 +32,7 @@ function finish(){
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({action,target})}}))
   console.log(JSON.stringify({type:'turn.completed'}))
 }
-if(action==='inspect'&&fs.existsSync(__dirname+'/hold')){
+if((action==='inspect'||action==='none')&&fs.existsSync(__dirname+'/hold')){
   fs.writeFileSync(__dirname+'/waiting',String(process.pid))
   const watch=setInterval(()=>{if(!fs.existsSync(__dirname+'/hold')){clearInterval(watch);finish()}},20)
   setTimeout(()=>process.exit(2),5000).unref()
@@ -91,6 +91,8 @@ test('云电脑工具选择 · 决策不执行，提议绑定当前会话和画�
     const siteProposal=await proposal(site,'open')
     assert.deepEqual(await ok({...site,goal:'介绍一下抖音的用法'}),{choice:null})
     assert.equal((await post(feed)).status,409)
+    assert.deepEqual(await ok({...site,goal:'介绍一下抖音的用法',view:feed.view}),{choice:null})
+    assert.equal((await post({...site,view:feed.view})).status,409,'旧页面不能用来发起浏览操作')
     let current=feed.view
     const proto=LocalDesktopBrowser.prototype
     let streaming=true
@@ -127,10 +129,10 @@ test('云电脑工具选择 · 决策不执行，提议绑定当前会话和画�
     assert.equal(after.connected,false)
     assert.deepEqual((await ok({op:'tasks'})).tasks,[])
     const gate=join(dir.path,'hold'),ready=join(dir.path,'waiting')
-    async function hold(){
+    async function hold(data:object=feed){
       await writeFile(gate,'')
       const abort=new AbortController()
-      const pending=post(feed,abort.signal)
+      const pending=post(data,abort.signal)
       pending.catch(()=>{})
       for(let i=0;i<200&&!existsSync(ready);i++)await wait(10)
       assert.ok(existsSync(ready))
@@ -143,12 +145,20 @@ test('云电脑工具选择 · 决策不执行，提议绑定当前会话和画�
     const retain=t.mock.method(proto,'retainDocument',()=>()=>{released++})
     const refresh=t.mock.method(proto,'frame',async()=>{streaming=true;return {view:current}})
     try{
+      const question=await hold({op:'choose',goal:'介绍一下抖音的用法',view:current})
+      streaming=false
+      await question.release()
+      const chat=await question.pending
+      assert.equal(chat.status,200)
+      assert.deepEqual(await chat.json(),{choice:null})
+      assert.equal(refresh.mock.callCount(),0,'普通对话不依赖屏幕，也不应重新取帧')
+      streaming=true
       const slow=await hold()
       streaming=false
       await slow.release()
       assert.equal((await slow.pending).status,200)
       assert.equal(refresh.mock.callCount(),1)
-      assert.equal(released,1)
+      assert.equal(released,2)
     }finally{retain.mock.restore()}
     const stale=await hold()
     assert.equal((await post(site)).status,409)

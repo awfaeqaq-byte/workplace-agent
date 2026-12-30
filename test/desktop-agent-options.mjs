@@ -72,7 +72,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({root,p,pairHome,bt
       const [consent]=await Promise.all([responseFor('imageConsent'),btn(decision).click()])
       assert.equal(consent.status(),200)
       assert.equal(consent.request().postDataJSON().allow,decision!=='用文字继续')
-      granted=decision==='本次对话允许'
+      granted=decision==='本次对话允许'||decision==='此工作区允许'
       await permission.waitFor({state:'hidden'})
     }
     const response=await execution
@@ -110,6 +110,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({root,p,pairHome,bt
     const data=await (await reading).json()
     assert.equal(data.task?.state,'done',JSON.stringify(data))
     assert.equal(data.draft,kind)
+    assert.equal(data.suggestedUrl,kind==='watch'?'https://course.example.org/':undefined)
     const offer=history.getByRole('article').last().getByRole('button',{name:button,exact:true})
     await offer.waitFor()
     const card=history.getByRole('article',{name:title,exact:true})
@@ -121,12 +122,30 @@ if(process.platform==='darwin')await withTestWorkbench(async({root,p,pairHome,bt
     assert.equal(await target.inputValue(),goal)
     assert.equal(await card.getByRole('textbox',{name:material}).inputValue(),'')
     assert.equal(await editor.inputValue(),'尚未提交的下一句话')
+    if(kind==='watch'){
+      const url=card.getByRole('textbox',{name:'公开网址'})
+      assert.equal(await url.inputValue(),'https://course.example.org/')
+      await url.fill('')
+      await target.fill('每周跟进课程报价')
+      assert.equal(await url.inputValue(),'')
+      await url.fill('https://course.example.org/catalog')
+    }
     await target.fill('编辑后暂不提交')
+    if(kind==='watch')assert.equal(await card.getByRole('textbox',{name:'公开网址'}).inputValue(),'https://course.example.org/catalog')
     await card.getByRole('button',{name:'关闭此操作'}).click()
     await btn('放弃草稿').click()
     await card.waitFor({state:'hidden'})
     assert.deepEqual(unexpected,[])
   }
+  const currentWatch=history.getByRole('article',{name:'持续跟进',exact:true})
+  assert.deepEqual(await choose('每天帮我盯这个页面'),{op:'watch',suggestedUrl:'https://course.example.org/'})
+  await currentWatch.waitFor()
+  assert.equal(await currentWatch.getByRole('textbox',{name:'公开网址'}).inputValue(),'https://course.example.org/')
+  assert.equal(await currentWatch.getByRole('textbox',{name:'跟进目标'}).inputValue(),'每天帮我盯这个页面')
+  await currentWatch.getByRole('button',{name:'关闭此操作'}).click()
+  await btn('放弃草稿').click()
+  await currentWatch.waitFor({state:'hidden'})
+  assert.deepEqual(unexpected,[])
   const target='点开蓝色那门课程'
   await browse(target,'screenshot',/无法根据文字判断/,view,'用文字继续')
   assert.doesNotMatch(await journal(),/blue|click/)
@@ -175,7 +194,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({root,p,pairHome,bt
   assert.equal(operations.at(-1),'choose')
   const events=await readFile(join(testDataDir,'desktop-options-events'),'utf8')
   assert.deepEqual(events.trim().split('\n'),[
-    'open','finish','read','watch','read','studio','screenshot','finish','screenshot','blue right','click','finish',
+    'open','finish','read','watch','read','studio','watch','screenshot','finish','screenshot','blue right','click','finish',
     'open','screenshot','blue left','click','finish',
     'open','finish','screenshot','blue right','click','finish',
     'ask','read','finish','chat','files','terminal','plan','watch'
@@ -185,5 +204,19 @@ if(process.platform==='darwin')await withTestWorkbench(async({root,p,pairHome,bt
   assert.equal(await history.getByRole('button',{name:/打开(跟进|分析)草稿/}).count(),0)
   assert.equal(await p.locator('[data-home-work]').count(),0)
   assert.deepEqual(unexpected,[])
-  console.log('通过 · 浏览后接续跟进和分析草稿、按需看图、文字继续、对话授权与撤销、单次资料限制、模型追问、打开文件和待确认的命令')
+  // A persistent grant requires a distinct user decision, survives a reload,
+  // and can be revoked without clearing the paired desktop or chat.
+  const fresh=await browse(open,'open',/课程目录/)
+  await browse(target,'screenshot',/七节课/,fresh,'此工作区允许')
+  await p.reload()
+  await p.getByText('联网就绪',{exact:true}).waitFor()
+  assert.deepEqual(await choose('请展示工作成果所在的文件夹'),{op:'files'})
+  await btn('发送范围').click()
+  await btn('撤销此工作区看图授权').click()
+  granted=false
+  await p.reload()
+  await p.getByText('联网就绪',{exact:true}).waitFor()
+  assert.deepEqual(await choose('请展示工作成果所在的文件夹'),{op:'files'})
+  assert.deepEqual(unexpected,[])
+  console.log('通过 · 工作区看图授权跨刷新及撤销、浏览后接续跟进和分析草稿、按需看图、文字继续、对话授权与撤销、单次资料限制、模型追问、打开文件和待确认的命令')
 },{codex:true,desktopFixture:'options'})

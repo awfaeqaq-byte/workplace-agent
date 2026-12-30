@@ -11,7 +11,7 @@ import {today} from '../today.ts'
 
 const scope=(s:Context)=>'notices-'+s.actor
 const digest=(...values:string[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex')
-export type Messages={items:NoticeItem[];quiet:boolean}
+export type Messages={items:NoticeItem[];quiet:boolean;quietUnread?:number;localOnly?:Set<string>}
 export type Source=(s:Context)=>Promise<Messages>
 export type Reserve=(s:Context,name:NotificationChannel,ids:string[],stop:AbortSignal)=>Promise<string[]|null>
 export type PendingInvites=(s:Context)=>Promise<{id:string;at:string}[]>
@@ -39,6 +39,9 @@ export function source(pool:Pool,pending:PendingInvites,receipts?:ReceiptProgres
       const {book}=await snapshot(c,s,Date.now())
       const now=Date.now()
       const items:NoticeItem[]=[]
+      const localOnly=new Set<string>()
+      const quiet=inQuiet(book.settings,new Date(now))
+      const quietUnread=new Set<string>()
       for(const invite of invitations){
         const id=digest('meeting',invite.id)
         items.push({id,area:'meeting',title:'有一份会议邀请待答复',detail:'请核对邀请范围。',
@@ -48,6 +51,8 @@ export function source(pool:Pool,pending:PendingInvites,receipts?:ReceiptProgres
         if(!isCompanionPending(entry,now))continue
         const at=entry.remindAt??entry.createdAt
         const id=digest('companion',entry.id,at)
+        if(entry.localOnly)localOnly.add(id)
+        if(quiet&&!read.has(id)&&entry.remindAt)quietUnread.add(id)
         items.push({id,area:'companion',title:entry.text,detail:entry.remindAt?'你约好的提醒时间到了。':'这条线索需要你确认。',at,
           href:'#/companion',read:read.has(id)})
       }
@@ -56,8 +61,11 @@ export function source(pool:Pool,pending:PendingInvites,receipts?:ReceiptProgres
         const id=eventId(item,versions.get(item.href))
         items.push({id,area:item.area,title:item.title,detail:item.reason,href:item.href,at:item.at,read:read.has(id)})
       }
-      items.sort((a,b)=>Number(a.read)-Number(b.read)||b.at.localeCompare(a.at)||a.id.localeCompare(b.id))
-      return {items,quiet:inQuiet(book.settings,new Date(now))}
+      // Order before pagination so the inline card can never show a newer
+      // ordinary suggestion in place of an explicitly scheduled reminder.
+      items.sort((a,b)=>Number(a.read)-Number(b.read)||Number(quietUnread.has(b.id))-Number(quietUnread.has(a.id))||
+        b.at.localeCompare(a.at)||a.id.localeCompare(b.id))
+      return {items,quiet,...(quiet?{quietUnread:quietUnread.size}:{}),...(localOnly.size?{localOnly}:{})}
     })
   }
 }

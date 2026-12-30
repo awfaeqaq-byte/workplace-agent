@@ -56,14 +56,16 @@ function Evidence({report,source}:{report:Inspection;source:Source}){
   </div>
 }
 
-type Props={rev:number;kind:'home'|'live'|'notes';input?:Source;apply?:(sample:Source)=>void;disabled?:boolean}
+type Props={rev:number;kind:'home'|'live'|'notes';input?:Source;apply?:(sample:Source)=>void;disabled?:boolean
+  follow?:{cadence:string;start:()=>void}}
 type Check={source:Source;report?:Inspection;error?:string}
 
-export function InspectionButton({rev,kind,input,apply,disabled}:Props){
+export function InspectionButton({rev,kind,input,apply,disabled,follow}:Props){
   const [state,set]=useState<Check>()
   const current=useRef<AbortController|undefined>(undefined)
   const [owner]=useState(workspaceOwner)
   const example=kind!=='notes'
+  const canFollow=!!follow&&!example&&state?.source.goal===input?.goal.trim()&&state?.source.notes===input?.notes.trim()
   useEffect(()=>()=>{current.current?.abort()},[])
   function close(){
     current.current?.abort()
@@ -104,7 +106,7 @@ export function InspectionButton({rev,kind,input,apply,disabled}:Props){
     </button>}
     {state&&owner===workspaceOwner()&&<Overlay title={example?'设备巡检试查':'本次试查'} sub={example?'5 台设备 · 4 天合成记录':'仅使用本次提交的文字或表格'} close={close} wide>
       <div className="it-summary">
-        <p className="it-muted">仅用工作区规则。无需模型，不访问外网，不建立后台任务。</p>
+        <p className="it-muted">试查仅用工作区规则，不调用模型或访问外网。{canFollow?'开始跟进后，管家会保存本次资料并按周期复查。':'未建立后台任务。'}</p>
         {state.error?<div className="it-warnings" role="alert">
           <TriangleAlert size={17}/><p>{state.error}</p>
           <button type="button" className="btn" onClick={()=>void inspect()}>重新试查</button>
@@ -116,7 +118,11 @@ export function InspectionButton({rev,kind,input,apply,disabled}:Props){
             if(workspaceOwner()!==owner)return
             close();apply({...sample})
           }}>{kind==='home'?'用样表起草跟进':'填入这份样表'}<ArrowRight size={16}/></button>:
-            <button type="button" className="btn primary" onClick={close}>回到草稿</button>}
+            <button type="button" className={canFollow?'text-button':'btn primary'} onClick={close}>回到草稿</button>}
+          {canFollow&&<button type="button" disabled={disabled} className="btn primary" onClick={()=>{
+            if(workspaceOwner()!==owner)return
+            close();follow.start()
+          }}>{follow.cadence}跟进<ArrowRight size={16}/></button>}
         </div>}
       </div>
     </Overlay>}

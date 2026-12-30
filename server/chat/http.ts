@@ -4,7 +4,7 @@ import {z} from 'zod'
 import {sources,type ChatView,type ChatEvent,type Source} from '../../shared/chat.ts'
 import {fail,type Context} from '../store.ts'
 import {sensitive} from './content.ts'
-import {checkPins,checkStamp,readThread,storeThread,saveIntoThread,type ThreadData} from './history.ts'
+import {checkPins,checkStamp,readThread,storeThread,storeChatReminder,saveIntoThread,type ThreadData} from './history.ts'
 import {closeEngine,engineStatus,warm} from './interactive.ts'
 import {respond} from './assistant.ts'
 import {localBrowserMode} from '../agent/sandbox.ts'
@@ -85,6 +85,15 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
     const data=stamp.parse(req.body)
     return exclusive(s,async()=>view(await storeThread(pool,s,data)))
   })
+  app.post('/v1/chat/remind',async req=>{
+    const s=await session(req)
+    if(s.device||req.headers['x-session-revision']!==String(s.rev))fail(403)
+    const data=stamp.extend({text:safeText(240),due:z.iso.datetime()}).parse(req.body)
+    return exclusive(s,async()=>{
+      const current=await storeChatReminder(pool,s,data,data.text,data.due)
+      return {...view(current),engine:status(req)}
+    })
+  })
   app.post('/v1/chat/save',async req=>{
     const s=await session(req)
     const data=save.parse(req.body)
@@ -105,7 +114,6 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
     await exclusive(s,async signal=>{
       const thread=await readThread(pool,s)
       checkStamp(thread,input)
-      if(input.computer&&thread.pins.companion)fail(409,'这段对话引用了本人记忆。请新开对话后再使用电脑。')
       if(!!input.expired!==!!thread.expired)fail(409,'业务资料刚刚更新，请核对后重试。')
       if(reply.raw.destroyed||signal.aborted)return
       reply.hijack()
@@ -125,7 +133,7 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
         // selects a validated, read-only action. Never pass the proposal
         // through the request schema or let clients supply a model decision.
         const auto=input.autoBrowser
-        const browse=auto&&!thread.pins.companion?async()=>{
+        const browse=auto?async()=>{
           const plan=await browserChoice(input.text,cancel)
           if(!plan)return
           cancel.throwIfAborted()
@@ -140,14 +148,23 @@ export function registerAssistant(app:FastifyInstance,pool:Pool,auth:(req:Fastif
         // Only the paired, automatic chat may use the last few verified
         // receipts. Neither the browser DOM nor the client supplies history.
         const notes=recent&&!s.device&&paired(req)&&input.source==='auto'&&!input.computer&&!auto&&
-          !input.edited&&!thread.expired&&!thread.pins.companion?await recent(s,thread.id):[]
+          !input.edited&&!thread.expired?await recent(s,thread.id):[]
         const result=input.computer?
           await respondComputer(pool,s,thread,input.text,workspaces.ensure(s,input.computer.id),emit,cancel):
           await respond(pool,s,thread,input,emit,cancel,browse,hasDesktop&&!s.device,notes)
         const last=result.turns.at(-1)
-        if(last&&!last.workspace&&!cancel.aborted)await recordCompanionTurn(pool,s,last).catch(()=>{})
-        await checkPins(pool,s,result.pins)
-        emit({type:'done',view:view(result)})
+        let current=result
+        let memoryIssue:ChatView['memoryIssue']
+        if(last&&!last.workspace&&!cancel.aborted){
+          memoryIssue=await recordCompanionTurn(pool,s,last)
+          // Automatic memory updates may rebind old turns. Do not publish
+          // stale references or fail a successful turn on a notebook revision.
+          current=await readThread(pool,s)
+          checkStamp(current,result)
+          if(current.expired||current.turns.at(-1)?.key!==last.key)fail(409,'引用资料已更新，请重新提问。')
+        }
+        await checkPins(pool,s,current.pins)
+        emit({type:'done',view:{...view(current),memoryIssue}})
       }catch(error){
         if(!cancel.aborted)emit(failure(error))
       }finally{

@@ -78,6 +78,7 @@ await withTestWorkbench(async({p,root,api,btn,settled,out})=>{
   // The control renders disabled before the fresh catalog has arrived.
   await p.locator('#lv-work-file:enabled').waitFor()
   await control.waitFor()
+  assert.ok(await p.getByRole('checkbox',{name:'文件更新时提前复查'}).isChecked())
   assert.equal(await selected.inputValue(),version)
   assert.equal(await notes.inputValue(),'')
   assert.equal(await period.inputValue(),'')
@@ -96,6 +97,7 @@ await withTestWorkbench(async({p,root,api,btn,settled,out})=>{
   assert.equal(files.length,1)
   assert.equal(deliveries.length,2)
   assert.equal(live[0].input.workFile.version,version)
+  assert.equal(live[0].input.onFileChange,true)
   assert.equal(live[0].input.everyMinutes,1440)
   assert.equal(live[0].input.notes,'')
   assert.equal(live[0].input.query,'')

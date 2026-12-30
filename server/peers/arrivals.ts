@@ -11,9 +11,9 @@ type Window={from:string;after:number;until:number;seen?:string[]}
 
 // A grant begins at a particular sync, which can share its millisecond with
 // both old and new mail. Remember only the IDs tied at that boundary.
-export function afterSync(box:{now:number;tickets:Arrival[]},from:string,issuedAt?:number){
+export function afterSync(box:{now:number;tickets:Arrival[]},from:string,issuedAt?:number,duration=grantDuration){
   const now=Date.now()
-  const expires=Math.min(issuedAt??now,now)+grantDuration
+  const expires=Math.min(issuedAt??now,now)+duration
   if(expires<=now)fail(409,'这次授权已过期，请刷新并重新确认。')
   const seen=box.tickets.filter(t=>t.from===from&&t.created===box.now).map(t=>t.id)
   return {after:box.now,until:box.now+(expires-now),seen,expires}

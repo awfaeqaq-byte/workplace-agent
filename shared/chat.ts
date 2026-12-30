@@ -29,9 +29,11 @@ export type Turn={
   proposal?:{generation:string;rev:number;replaces:boolean}
   saved?:{version:number;content:string}
   workspace?:string
+  reminder?:{id:string;remindAt:string}
 }
 export type Thread={id:string;rev:number;turns:Turn[];expired?:boolean}
-export type ChatView=Thread&{engine:Engine}
+// A post-commit note for the sending tab, never part of the model's history.
+export type ChatView=Thread&{engine:Engine;memoryIssue?:'full'|'unavailable'}
 export type ChatEvent=
  | {type:'browser'}
  | {type:'step';step:Step}

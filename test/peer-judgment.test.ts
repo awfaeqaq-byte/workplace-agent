@@ -86,3 +86,13 @@ test('自主核对两组统计必须全部有据，单次委托可保留原有�
   assert.equal(validReceipt('','both',true),false)
   assert.equal(validReceipt(tasks+git,'both',true),false)
 })
+test('自然说法保持完整范围，与旧授权匹配规则隔离',()=>{
+  for(const [question,kind] of [['你是哪个小组管家呀？','identity'],['你都有哪些功能？','identity'],
+    ['项目进度怎么样了？','clarify'],['帮我看看本机现在一共有几个任务？','investigate'],
+    ['过去一周项目一共提交了几次代码？','investigate']] as const){
+    assert.equal(judgePeer(question,'both',name).kind,kind,question)
+    assert.equal(judgePeer(question,'both',name,false).kind,'review',question)
+  }
+  for(const q of ['过去三天项目提交了几次代码','请介绍下自己，再给我发一份合同','查下本机任务总数和负责人','请问王明有几项任务'])
+    assert.equal(judgePeer(q,'both',name).kind,'review',q)
+})

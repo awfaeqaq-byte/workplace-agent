@@ -66,11 +66,16 @@ const prepare={
   mac:'先在腾讯会议等客户端入会。选中应用后，勾选「同时收录我的麦克风」即可听到双方发言。',
   file:'授权后选择本机录音，文件在浏览器内解码。不会使用麦克风或进入外部会议。'
 }
-export function MeetingPreparation({sessionRev,method,captions}:{sessionRev:number;method:MeetingMethod;captions:()=>void}){
+export function MeetingPreparation({sessionRev,method,captions,tencent}:{
+  sessionRev:number;method:MeetingMethod;captions:()=>void;tencent?:'app'|'dual'
+}){
   const {status,check}=useSpeechCheck(sessionRev,method)
+  const detail=tencent&&method==='mac'?
+    '请在腾讯会议客户端入会。'+(tencent==='dual'?'将预选腾讯会议和麦克风两路声音。':'将优先选择腾讯会议。')+'确认收音后才开始转写。':
+    tencent==='dual'&&method==='tab'?'将预选会议标签页声音和麦克风。请在共享时勾选标签页音频。':prepare[method]
   return <div className="mc-prepare">
     <div className="meet-line">
-      <small>{prepare[method]}</small>
+      <small>{detail}</small>
       {(!status||status.ready)&&<span role="status" className="mc-badge">{status?'本机识别可用 · 未收音':'检查本机语音组件…'}</span>}
     </div>
     {status&&!status.ready&&<MissingSpeech status={status} check={check} captions={captions}/>}
@@ -86,7 +91,7 @@ const startLabel={room:'打开本机会议室',tab:'选择会议标签页',mic:'
 export type CaptureControl={finish:()=>Promise<boolean>;cancel:()=>void}
 export type PrepareMic=(onLost:(reason:string)=>void,onCount:(n:number)=>void)=>CaptureControl&{start:()=>Promise<void>}
 type Props={
-  ref:Ref<CaptureControl>;room:RoomView;sessionRev:number;name:string;preferred:MeetingMethod
+  ref:Ref<CaptureControl>;room:RoomView;sessionRev:number;name:string;preferred:MeetingMethod;tencent?:'app'|'dual'
   refresh:()=>void;busy:boolean;finish:()=>void;captions:()=>void;select:(id:MeetingMethod)=>void
 }
 type Flow={
@@ -221,25 +226,25 @@ export function TranscriptFeed({room,sessionRev,verify,busy}:FeedProps){
           placeholder="例如 许宁：我明天下午三点核对库存。" onChange={e=>modify({...edit,value:e.target.value,ready:0,eventId:crypto.randomUUID()})}/></label>
         {latest?<label className="meet-allow"><input type="checkbox" checked={process} disabled={busy} onChange={e=>modify({...edit,ready:0,process:e.target.checked,eventId:crypto.randomUUID()})}/>
           同时按本场权限处理这句。{room.auto?'明确承诺可能建立、调整或暂停本机核查提醒。':'仅提供跟进建议。'}{room.link?.recheck?'可触发已关联资料的复查。':''}{room.share?'可作为岗位邀请的备选原话。':''}</label>:
-          <p className="meet-warning">已有后续发言，补改这句只更新纪要，不触发提醒或资料复查。</p>}
+          <p className="meet-warning">补改只更新{room.minutes?'纪要':'本场转写'}并移除这句的候选，已设提醒保持不变。可在「会议中发现的事项」直接核对候选。</p>}
         <label className="meet-allow"><input type="checkbox" checked={verified} disabled={busy}
           onChange={e=>modify({...edit,ready:e.target.checked?room.rev:0})}/>我已核对发言人和原话，允许替换本场的这一句转写</label>
         {hint&&<p className="meet-warning" role="alert">{hint}</p>}
         <div className="actions-row end"><button className="btn" disabled={busy} onClick={()=>modify(undefined)}>取消</button>
-          <button className="btn primary" disabled={busy||!verified||!edit.value.trim()} onClick={()=>void send()}>{process?'确认并按本场权限处理':'只更新纪要'}</button></div>
+          <button className="btn primary" disabled={busy||!verified||!edit.value.trim()} onClick={()=>void send()}>{process?'确认并按本场权限处理':room.minutes?'只更新纪要':'只更新本场转写'}</button></div>
       </div>
     </Overlay>}
   </div>
 }
 
-export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,finish,captions,select}:Props){
+export function MeetingCapture({ref,room,sessionRev,name,preferred,tencent,refresh,busy,finish,captions,select}:Props){
   const [method,pick]=useState<MeetingMethod>(preferred==='mac'&&!macDesktop?'tab':preferred)
   const mac=useRef<CaptureControl>(null)
   const voice=useRef<{stop:(holdUntil?:AbortSignal)=>void}>(null)
   const [macActive,setMacActive]=useState(false)
   const {status,check}=useSpeechCheck(sessionRev,method)
   const [consent,confirm]=useState(false)
-  const [withMic,includeMic]=useState(false)
+  const [withMic,includeMic]=useState(method==='tab'&&tencent==='dual')
   const [micLevel,meterMic]=useState(0)
   const [running,run]=useState<AudioSource>()
   const [starting,start]=useState(false)
@@ -417,7 +422,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
         const sound=await f.file
         if(live(f)&&!f.stopping){
           reset(f);refreshFn.current()
-          note(f.count?'录音已转写为 '+f.count+' 段。请结束本场并核对纪要。':
+          note(f.count?'录音已转写为 '+f.count+' 段。'+(room.minutes?'请结束本场并核对纪要。':'请在结束前核对，结束后清空转写。'):
             sound==='silent'?'录音解码后没有声音。请先检查原文件和录制时的音源，再选择有声音的录音。':
             sound==='weak'?'录音音量偏低，未能转写。请提高录音音量后再试，或补充定稿字幕。':
             '录音中有声音，但没有识别到清晰发言。可换用更清晰的普通话录音或补充定稿字幕。')
@@ -457,10 +462,10 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
     {status&&!status.ready&&!capturing&&!macActive?<MissingSpeech status={status} check={check} captions={captions}/>:<>
       {method==='mac'?<Suspense fallback={<small>正在载入应用听会…</small>}>
         <MacMeetingAudio ref={mac} roomId={room.id} sessionRev={sessionRev} refresh={refresh} onActive={setMacActive}
-          prepareMic={prepareMic} disabled={busy||!status?.ready}>
+          preferTencent={!!tencent} preferMic={tencent==='dual'} prepareMic={prepareMic} disabled={busy||!status?.ready}>
           {channels&&!stopping&&<InputMonitor channels={channels} level={level} micLevel={micLevel}/>}
         </MacMeetingAudio>
-      </Suspense>:!capturing&&<><p>{help[method]}</p>
+      </Suspense>:!capturing&&<><p>{method==='tab'&&withMic?'共享会议标签页时请勾选「共享标签页音频」。确认后会同时收录麦克风。':help[method]}</p>
         {method==='tab'&&<label className="mr-check">
           <input type="checkbox" disabled={!enabled} checked={withMic} onChange={e=>{includeMic(e.target.checked);confirm(false)}}/>
           <span>同时收录我的麦克风（可选）
@@ -470,7 +475,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
         <div className="meet-line mc-cta">
           <label className="mr-check"><input type="checkbox" checked={consent} disabled={!enabled} onChange={e=>confirm(e.target.checked)}/>
             <span>已取得参会人同意，本次可以处理声音
-              <small>仅本机转写，不保存录音。转写需核对，不自动新建或改变职责。</small>
+              <small>仅本机转写，不保存录音。{!room.auto?'本场不自动创建提醒。':method==='room'?'具名音轨中明确的核查承诺可自动建立本机提醒。':'会中发现的事项可稍后核对。'}</small>
             </span>
           </label>
           <input ref={fileInput} hidden type="file" aria-label="选择会议录音" accept="audio/*,.wav,.mp3,.m4a,.aac,.webm,.ogg" onChange={e=>{
@@ -498,7 +503,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
             if(method==='file'||starting){cancel();note('已取消。已完成的转写保留在本场。')}
             else void drain()
           }}><Square size={14}/>{method==='file'||starting?'取消采集':'停止采集'}</button>
-          {running&&running!=='file'&&<button className="btn primary" disabled={busy||stopping} onClick={finish}>结束并整理纪要</button>}
+          {running&&running!=='file'&&<button className="btn primary" disabled={busy||stopping} onClick={finish}>{room.minutes?'结束并整理纪要':'结束听会并清空转写'}</button>}
         </div>
         {running==='tab'&&!stopping&&<div className="mc-wrong-tab">
           <button type="button" className="text-button" onClick={()=>{

@@ -2,19 +2,20 @@ import {createHash,randomUUID} from 'node:crypto'
 import {fail,type Client,type Context} from '../store.ts'
 import type {LiveJob} from '../../shared/live.ts'
 import {ownLocalJob} from '../../shared/meeting-guests.ts'
-import {matchesPreviousTime,meetingObjectLabel,sameMeetingObject} from '../../shared/meeting-desk.ts'
+import {matchesPreviousTime,meetingObjectLabel,namedSpeaker,sameMeetingObject} from '../../shared/meeting-desk.ts'
 import type {Sharing} from './guests.ts'
 import type {FeishuLine} from './feishu.ts'
 import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
 import {markAutomaticMeeting,meetingDutyExists,promiseText,untouchedReminder} from './followup.ts'
-import {dayAt,roomLimits,statements,wall,type RoomInvite,type RoomView,type RoomNote,type Statement} from '../../shared/meeting-room.ts'
+import {dayAt,hasTranscript,roomLimits,statements,wall,type RoomInvite,type RoomView,type RoomNote,type Statement} from '../../shared/meeting-room.ts'
 
-type RecordRef={id:string;owner:string;subject:string;quote:string;due:string;stamp:string;rev:number;active:boolean}
+type RecordRef={id:string;owner:string;subject:string;quote:string;due:string;stamp:string;rev:number;active:boolean;fromAudio?:true}
 export type Room={
   view:RoomView;events:Map<string,string>;holds:Set<string>;jobs:RecordRef[]
   permit?:{value:string;expires:number}
   transcript?:TranscriptLine[]
   feishuRows?:Map<string,{index:number;end?:number}>
+  speechHolds?:Set<string>
   deliveryId?:string
   sharing?:Sharing
 }
@@ -60,8 +61,8 @@ export async function openRoom(c:Client,grant:RoomInvite,now:number):Promise<Roo
     const target=await lock(c,grant.link.id)
     if(!readable(target)||target.rev!==grant.link.rev)fail(409,'请选择当前岗位正在跟进、没有联网配置的本机职责，并核对最新版本。')
   }
-  return {events:new Map(),holds:new Set(),jobs:[],...grant.minutes?{transcript:[]}: {},view:{
-    ...grant.minutes?{minutes:true as const}: {},
+  return {events:new Map(),holds:new Set(),jobs:[],...hasTranscript(grant)?{transcript:[]}: {},view:{
+    ...grant.minutes?{minutes:true as const}:grant.transcript?{transcript:true as const}:{},
     id:randomUUID(),rev:1,started:new Date(now).toISOString(),expires:new Date(now+roomLimits.hours*3600_000).toISOString(),
     state:'listening',auto:grant.auto,link:grant.link,batches:0,characters:0,created:0,notes:[]
   }}
@@ -128,11 +129,15 @@ async function adjust(c:Client,r:Room,entry:RecordRef,item:Statement,at:string,r
   push(r,at,{...note,due,state:'changed',detail:'本机核查从 '+wall(previous)+' 改至 '+wall(due)+'，保留原话和更正。'})
 }
 
-async function handle(c:Client,s:Context,r:Room,item:Statement,at:string){
+async function handle(c:Client,s:Context,r:Room,item:Statement,at:string,origin:'caption'|'audio'|'confirmed'='caption'){
   const {owner,subject,quote,due}=item
   const note={owner,subject,quote,due}
   if(item.kind==='reference')return related(c,r,item,at)
   if(item.kind==='ask')return push(r,at,{...note,state:'uncertain',detail:item.reason})
+  // A one-off reminder never enables automatic changes by subsequent captions.
+  if(!r.view.auto&&origin!=='confirmed')return item.kind==='create'?
+    push(r,at,{...note,state:'suggested',detail:'本场仅提出建议，未保存到职责。'}):
+    push(r,at,{...note,state:'uncertain',detail:'听到了变更，请核对原安排。未修改提醒。'})
   const active=r.jobs.filter(j=>j.active)
   const label=subject&&meetingObjectLabel(quote,subject)
   const same=active.filter(j=>{
@@ -148,6 +153,8 @@ async function handle(c:Client,s:Context,r:Room,item:Statement,at:string){
     const previous=own[0]
     if(own.length!==1||!sameMeetingObject(previous.quote,quote,subject))
       return push(r,at,{...note,state:'conflict',detail:'没有唯一匹配的原发言人和事项，未改动任何提醒。'})
+    if(origin==='audio'&&!previous.fromAudio)
+      return push(r,at,{...note,state:'conflict',detail:'转写提到变更，已保留人工确认的提醒，请核对。'})
     // The sole automatic job may not be the last thing this speaker
     // discussed. A proposal that needed review could also be the target.
     if(!subject){
@@ -167,9 +174,71 @@ async function handle(c:Client,s:Context,r:Room,item:Statement,at:string){
   // Its original words remain the anchor even after a reschedule and stop.
   if(r.jobs.some(j=>!j.active&&j.owner===owner&&j.subject===subject&&promiseText(j.quote)===promiseText(quote)))
     return push(r,at,{...note,state:'conflict',detail:'这条原话对应的核查已停止。请核对新安排，未重新建立提醒。'})
-  if(!r.view.auto)return push(r,at,{...note,state:'suggested',detail:'本场仅提出建议，未保存到职责。'})
-  if(r.view.created>=roomLimits.jobs)return push(r,at,{...note,state:'blocked',detail:'已到本场自动核查上限，请人工接续。'})
-  return create(c,s,r,item,at)
+  if(r.view.created>=roomLimits.jobs)return push(r,at,{...note,state:'blocked',detail:'已到本场提醒上限，请人工接续。'})
+  const count=r.view.created
+  await create(c,s,r,item,at)
+  if(origin==='audio'&&count!==r.view.created){
+    r.jobs.at(-1)!.fromAudio=true
+    r.view.notes[0].detail='根据本机独立音轨的转写建立，仅提醒你核实进度。请核对原话与时间。'
+  }
+}
+
+// Speaker identity can come from an independent room track, never from a
+// name guessed by the recognizer, mixed audio or a changing UI nickname.
+export async function inspectSpeech(c:Client,s:Context,r:Room,index:number,now:number){
+  const row=r.transcript?.[index]
+  if(!row||row.source==='caption')return
+  // A Feishu sentence can be rewritten in place after other people speak.
+  r.view.notes=r.view.notes.filter(n=>n.speechIndex!==index)
+  const speaker=row.speaker&&namedSpeaker(row.speaker)?row.speaker:''
+  const named=row.source==='room'&&speaker
+  const label=speaker||'待核实'
+  const at=new Date(now).toISOString()
+  const holds=r.speechHolds??=new Set()
+  let parsed:Statement[]
+  try{
+    parsed=statements(label+'：'+row.text,at,undefined,holds)
+  }catch{
+    return push(r,at,{owner:'',subject:'',quote:row.text.slice(0,165),state:'uncertain',detail:'发言包含过多事项，已保留转写，请分开核对。',speechIndex:index})
+  }
+  for(const item of parsed){
+    if(item.owner!==label)continue
+    const {subject,quote,due}=item
+    if(r.view.auto&&named&&item.kind!=='ask'){
+      await handle(c,s,r,item,at,'audio')
+      continue
+    }
+    const owner=row.source==='mac'?'':speaker
+    if(r.view.notes.some(n=>n.owner===owner&&promiseText(n.quote)===promiseText(quote)&&n.due===due))continue
+    // Only a clear first-person promise is eligible for a private reminder.
+    // Mixed audio cannot identify who cancelled or rescheduled someone else's work.
+    const candidate=item.kind==='create'&&row.source!=='file'
+    const hint=row.source==='mac'&&speaker?'画面昵称「'+speaker+'」待核实。':''
+    const detail=candidate?hint+'核对发言人后可直接设置本机提醒。':
+      row.source==='file'?'导入录音的会议日期待核实，未设置提醒。':
+      item.kind==='ask'?item.reason:'听到了变更，请核对原安排。未修改提醒。'
+    push(r,at,{owner,subject,quote,due:row.source==='file'?undefined:due,state:candidate?'suggested':'uncertain',detail,speechIndex:index})
+  }
+}
+
+// Use only the server-held sentence and original date. A later edit, change
+// or ambiguous cancellation must never be overwritten by an earlier offer.
+export async function remindSpeech(c:Client,s:Context,r:Room,id:string,owner:string,now:number){
+  const note=r.view.notes.find(n=>n.id===id)
+  const index=note?.speechIndex
+  if(!r.transcript||index===undefined||!note?.due||note.state!=='suggested'||!namedSpeaker(owner))
+    fail(409,'请核对候选原话及发言人。')
+  const raw=r.transcript[index].text
+  const tail=raw.slice(raw.indexOf(note.quote)+note.quote.length)
+  const changed=(text:string)=>promiseText(text.trim())!==promiseText(note.quote)&&
+    (text.includes(note.subject)||/改期|更正|撤回|取消|作废|撤销|说错|延到|推迟|提前/.test(text))
+  if(Date.parse(note.due)<=now||changed(tail)||r.transcript.slice(index+1).some(row=>changed(row.text)))
+    fail(409,'时间已过或后续发言可能影响这项安排，请在下方对照原文核对。')
+  const item=statements(owner+'：'+note.quote,note.at,undefined,new Set())[0]
+  if(!item||item.kind!=='create'||item.due!==note.due||item.owner!==owner||item.subject!==note.subject)
+    fail(409,'请核对发言人和原话。')
+  r.view.notes=r.view.notes.filter(n=>n.id!==id)
+  await handle(c,s,r,item,new Date(now).toISOString(),'confirmed')
 }
 
 async function evaluateCaption(c:Client,s:Context,r:Room,text:string,now:number){
@@ -199,6 +268,7 @@ export async function verifySpeech(c:Client,s:Context,r:Room,cmd:{index:number;t
   // A later confirmation must not silently advance or roll back work based
   // on an older statement. Earlier segments can only correct the minutes.
   if(cmd.process)await evaluateCaption(c,s,r,cmd.text,now)
+  r.view.notes=r.view.notes.filter(n=>n.speechIndex!==cmd.index)
   remember(r,cmd.eventId,['verify',cmd.index,cmd.text,cmd.process])
   r.transcript[cmd.index]={source:'caption',text:cmd.text,at:row.at,reviewed:true}
   r.view.edits=(r.view.edits??0)+1
@@ -211,6 +281,7 @@ export function duplicate(r:Room,eventId:string,text:unknown){
 }
 export async function closeRoom(c:Client,r:Room,now:number,revoke:boolean){
   delete r.feishuRows
+  delete r.speechHolds
   delete r.permit
   delete r.transcript
   delete r.sharing
@@ -228,11 +299,10 @@ export async function closeRoom(c:Client,r:Room,now:number,revoke:boolean){
   for(const j of r.jobs)j.quote=''
 }
 
-// Speech recognition is unverified evidence. It must never enter the
-// commitment parser, trigger job changes, or become a guest excerpt.
+// Keep raw intake idempotent. Only a newly accepted row can be inspected.
 export function recordSpeech(r:Room,eventId:string,line:TranscriptLine){
   const v=r.view
-  if(!r.transcript||!v.minutes||v.state!=='listening')fail(409,'本场未开启转写记录。')
+  if(!r.transcript||!hasTranscript(v)||v.state!=='listening')fail(409,'本场未开启转写记录。')
   const content=JSON.stringify(['speech',line])
   if(duplicate(r,eventId,content))return false
   if(v.characters+line.text.length>roomLimits.characters||v.batches>=roomLimits.events)
@@ -245,7 +315,7 @@ export function recordSpeech(r:Room,eventId:string,line:TranscriptLine){
 }
 
 // Feishu may revise a sentence several times, even after another speaker starts.
-// A human correction always wins. Machine updates never execute room actions.
+// A human correction always wins. Feishu updates only replace candidates.
 export function recordFeishu(r:Room,{key,line,end}:FeishuLine){
   if(!r.transcript||!r.view.minutes||r.view.state!=='listening'||line.source!=='feishu')fail(409)
   const rows=r.feishuRows??=new Map()

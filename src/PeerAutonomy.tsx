@@ -1,7 +1,8 @@
 import {useState} from 'react'
 import {Bot,Clock3,ShieldCheck} from 'lucide-react'
-import {peerClarification,peerFollowUps,type PeerAutonomy,type PeerAutonomyCommand,type PeerAutonomyItem,type PeerFollowUp} from '../shared/peer-autonomy.ts'
+import {peerClarification,peerFollowUps,peerTerms,peerWindows,type PeerTerm,type PeerAutonomy,type PeerAutonomyCommand,type PeerAutonomyItem,type PeerFollowUp} from '../shared/peer-autonomy.ts'
 import type {PeerSource,PeerWork} from '../shared/peer-work.ts'
+import {peerReplyState,type WorkState} from '../shared/peer-reply.ts'
 import type {Ticket} from './PeerPanel.tsx'
 import {time} from './HandoffScope.tsx'
 import {Overlay} from './ui.tsx'
@@ -40,16 +41,7 @@ export function peerAccess(box:AccessBox,name:string){
 }
 type Access=ReturnType<typeof peerAccess>
 
-// The relay reports delivery and answers, never who read or wrote them.
-// Only this device's own progress can assign an incoming ticket to its agent.
-export type WorkState=Pick<PeerWork,'mode'|'status'>
-export function peerReplyState(t:Ticket,own:boolean,work?:WorkState,task?:PeerAutonomyItem){
-  if(t.status==='cancelled')return 'cancelled'
-  if(t.status==='answered')return 'answered'
-  if(own)return 'outgoing'
-  if(task?.state==='thinking'||work?.mode==='receipt'&&['queued','running','confirming','sending'].includes(work.status))return 'automatic'
-  return 'manual'
-}
+export {peerReplyState,type WorkState}
 
 export function peerReplyLabel(t:Ticket,own:boolean,work?:WorkState,task?:PeerAutonomyItem){
   switch(peerReplyState(t,own,work,task)){
@@ -88,9 +80,12 @@ const taskLabels={
 
 export function PeerProgress({task,busy,run,viewNext}:{task:PeerAutonomyItem;busy:boolean;run:Run;viewNext?:()=>void}){
   const label=task.state==='done'&&task.nextId?'追问已答复':taskLabels[task.state]
+  const stopId=task.stopId
   return <div className={'pa-progress '+task.state}>
     <span><b>{label}</b> · {task.detail}</span>
     {viewNext&&<button type="button" className="text-button" onClick={viewNext}>查看追问</button>}
+    {stopId&&<button type="button" className="text-button" disabled={busy}
+      onClick={()=>void run({op:'stopAutonomy',id:stopId})}>停止处理本条</button>}
     {task.state==='waiting'&&!task.nextId&&<button type="button" className="text-button" disabled={busy}
       onClick={()=>void run({op:'stopFollowUp',id:task.id})}>取消自动追问</button>}
   </div>
@@ -100,12 +95,17 @@ export function PeerProgress({task,busy,run,viewNext}:{task:PeerAutonomyItem;bus
 // or status of any remote ticket from the last successful sync.
 export function OfflineAutonomy({data,busy,run}:{data:PeerAutonomy;busy:boolean;run:Run}){
   const plans=data.items.filter(t=>t.state==='waiting'&&!t.nextId)
-  if(!data.grants.length&&!plans.length)return null
+  const singles=data.items.filter(t=>t.stopId)
+  if(!data.grants.length&&!plans.length&&!singles.length)return null
   return <section className="ho-preview">
     <b>本机协作授权</b>
     {data.grants.map(g=><div key={g.id} className="ho-line">
       <small>{g.from} · {time(g.expires)} 到期</small>
       <button className="text-button ho-danger" type="button" disabled={busy} onClick={()=>void run({op:'stopAutonomy',id:g.id})}>撤销授权</button>
+    </div>)}
+    {singles.map(t=><div key={t.id} className="ho-line">
+      <small>{t.peer} · {time(t.updated)} · {t.id.slice(0,6)}</small>
+      <button className="text-button ho-danger" type="button" disabled={busy} onClick={()=>void run({op:'stopAutonomy',id:t.stopId!})}>停止处理本条</button>
     </div>)}
     {plans.map(t=><div key={t.id} className="ho-line">
       <small>{t.peer} · {time(t.updated)} · {t.id.slice(0,6)}</small>
@@ -128,7 +128,7 @@ export function PeerAutonomyDialog({close,choose,...props}:Settings&{close:()=>v
     setProblem('')
     const ok=await run(cmd)
     if(!ok)setProblem('操作未确认，请核对当前授权和来信状态后重试。')
-    else if(cmd.op==='stopAutonomy')close()
+    else if(cmd.op==='stopAutonomy'||cmd.op==='autonomy'&&cmd.term==='ticket')close()
     return ok
   }
   return <Overlay title={name?'与 '+name+' 自主协作':'自主协作'} sub={'我的管家 · '+self} close={()=>{if(!busy)close()}}>
@@ -139,7 +139,7 @@ export function PeerAutonomyDialog({close,choose,...props}:Settings&{close:()=>v
           {choose.names.map(n=><option key={n} value={n}>{n}</option>)}
         </select>
       </label>}
-      {name&&<Grant key={name+'/'+access.grant?.id} {...props} run={perform}/>}
+      {name&&<Grant key={name+'/'+access.grant?.id+'/'+props.target?.id} {...props} run={perform}/>}
       {problem&&<span role="alert">{problem}</span>}
       {!!tasks.length&&<section className="pa-timeline" aria-label="协作进度">
         <h3>协作进度</h3>
@@ -155,12 +155,18 @@ export function PeerAutonomyDialog({close,choose,...props}:Settings&{close:()=>v
 
 function Grant({name,self,access:{grant,once,full},target,tickets,run,busy}:Settings){
   const [source,select]=useState<PeerSource>('question')
-  const [include,setInclude]=useState(false)
+  const [term,setTerm]=useState<PeerTerm>(target?'ticket':'shift')
+  const single=term==='ticket'
+  const window=peerWindows[term]
+  const refillNotice='额度恢复后，管家会自动补处理尚未过期的待答来信。你可以先手动答复或撤销授权。'
+  const conditions=single?'仅处理这条来信，其他来信不受影响。授权最长 8 小时，来信到期即失效。':
+    window.label+'内'+(term==='shift'?'':'每 24 小时')+'最多 '+window.limit+' 次，直接转给你的来信不计次。'
   const [preview,review]=useState<Extract<PeerAutonomyCommand,{op:'autonomy'}>>()
+  const proposed={op:'autonomy' as const,from:name,source,term,...(target?{id:target.id}:{})}
   function confirm(){
-    if(!preview||busy)return
-    // Start the 8-hour window at confirmation and reuse this ID on retry.
-    const cmd=preview.attempt?preview:{...preview,attempt:{id:crypto.randomUUID(),issuedAt:Date.now()}}
+    if(!preview&&!single||busy)return
+    // Start the selected window at confirmation and reuse this ID on retry.
+    const cmd=preview?.attempt?preview:{...proposed,attempt:{id:crypto.randomUUID(),issuedAt:Date.now()}}
     review(cmd)
     void run(cmd)
   }
@@ -168,9 +174,10 @@ function Grant({name,self,access:{grant,once,full},target,tickets,run,busy}:Sett
     t.created===target.created&&t.question===target.question&&t.status==='pending'&&t.expires>Date.now())
   if(grant)return <>
     <div className="pa-grant" role="status">
-      <b><ShieldCheck size={17}/>{grant.remaining?'已开启自动答复':'次数已用完，请亲自答复新消息'}</b>
+      <b><ShieldCheck size={17}/>{grant.remaining?'已开启自动答复':grant.refillAt?'自动答复等待额度恢复':'次数已用完，请亲自答复新消息'}</b>
       <div>{scopes[grant.source]}。{grant.source!=='question'&&'进度问题不明确时，管家会先问清统计范围。'}</div>
-      <small>剩余 {grant.remaining} 次 · {time(grant.expires)} 到期</small>
+      <small>{grant.term&&grant.term!=='shift'?'每 24 小时最多 '+peerWindows[grant.term].limit+' 次 · ':''}剩余 {grant.remaining} 次 · {time(grant.expires)} 到期</small>
+      {grant.refillAt&&<small>{time(grant.refillAt)} 起恢复。{refillNotice}</small>}
     </div>
     <div className="actions-row end">
       <small>撤销无法收回已发出的答复。</small>
@@ -179,37 +186,41 @@ function Grant({name,self,access:{grant,once,full},target,tickets,run,busy}:Sett
     </div>
   </>
   if(once)return <p>{once.label}。对 {name} 的一次性授权将于 {time(once.expires)} 到期。要开启自主协作，请先在「小组管家」撤销原授权。</p>
-  if(full)return <p>已有 8 位联系人开启自主协作。请先在「小组管家」撤销一项授权。</p>
+  if(full&&!target)return <p>已有 8 位联系人开启自主协作。请先在「小组管家」撤销一项授权。</p>
   if(target&&!available)return <p role="status">这条来信已变化，未新增授权。请返回核对。</p>
   return <>
     {preview?<div className="pa-grant">
       <b><ShieldCheck size={17}/>确认 {self} 可直接回复 {name}</b>
       <div>{scopes[source]}。{source!=='question'&&'进度问题不明确时，管家会先问清统计范围。'}</div>
-      <small>{include?'包含下面这条来信及后续新消息':'仅处理授权后收到的新消息'} · 8 小时内最多 8 条，转人工也计数。</small>
-      {target&&include&&<blockquote dir="auto">{target.question}</blockquote>}
+      <small>{!single&&(target?'包含下面这条来信及后续新消息 · ':'仅处理授权后收到的新消息 · ')}{conditions}</small>
+      {target&&<blockquote dir="auto">{target.question}</blockquote>}
     </div>:<>
-      <p>让你的管家 {self} 自动回复 {name} 的新消息。想让对方的管家答复你，需要对方也开启授权。</p>
+      {target?<div className="pa-grant"><b>让 {self} 直接回复 {name} 的这条来信</b>
+        <blockquote dir="auto">{target.question}</blockquote>
+      </div>:<p>让你的管家 {self} 自动回复 {name} 的新消息。想让对方的管家答复你，需要对方也开启授权。</p>}
       <label>允许自动答复的范围
         <select aria-label="允许自动答复的范围" value={source} disabled={busy} onChange={e=>select(e.target.value as PeerSource)}>
           {Object.entries(scopes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
         </select>
       </label>
-      {target&&<label className="pa-target">
-        <span><input type="checkbox" checked={include} aria-label="同时处理这条来信" disabled={busy}
-          onChange={e=>setInclude(e.target.checked)}/>同时处理这条来信</span>
-        <blockquote dir="auto">{target.question}</blockquote>
-      </label>}
-      <small><Clock3 size={14}/>8 小时内最多 8 条，转人工也计数。请保持本机 Nexus 运行。</small>
+      <label>授权时长
+        <select aria-label="授权时长" value={term} disabled={busy} onChange={e=>setTerm(e.target.value as PeerTerm)}>
+          {peerTerms.filter(key=>key!=='ticket'||target).map(key=><option key={key} value={key} disabled={full&&key!=='ticket'}>
+            {target&&key!=='ticket'?'本条及未来 ':''}{peerWindows[key].label}</option>)}
+        </select>
+      </label>
+      <small><Clock3 size={14}/>{conditions}请保持本机 Nexus 运行。</small>
     </>}
+    {!single&&term!=='shift'&&<small>{refillNotice}</small>}
     <small>{source==='question'?'本机按规则回复，不调用模型。':
       '查统计时，将问题和'+disclosures[source]+'交给 Codex 复核，消耗本机账号额度。仅回传'+answerCounts[source]+'。'}
       委托和其他请求由你处理。中继管理员可读，消息最多保留 24 小时。</small>
     <div className="actions-row end">
       {preview?<><button key="edit" className="btn" type="button" disabled={busy} onClick={()=>review(undefined)}>返回修改</button>
         <button className="btn primary" type="button" disabled={busy} onClick={confirm}>确认授权</button></>:
-        <button key="preview" className="btn primary" type="button" disabled={busy} onClick={()=>review({
-          op:'autonomy',from:name,source,...(target&&include?{id:target.id}:{}),
-        })}><Bot size={16}/>预览授权</button>}
+        single?<button key="single" className="btn primary" type="button" disabled={busy} onClick={confirm}>
+          <Bot size={16}/>确认管家回复本条</button>:
+        <button key="preview" className="btn primary" type="button" disabled={busy} onClick={()=>review(proposed)}><Bot size={16}/>预览授权</button>}
     </div>
   </>
 }

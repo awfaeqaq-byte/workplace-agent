@@ -108,6 +108,13 @@ for(const first of ['mic','mac'])test('腾讯会议双轨 · '+first+' 先写时
   const macLine=lines.find(l=>l.source==='mac')
   assert.equal(macLine?.speaker,'林岚')
   assert.equal(macLine.text,remote)
+  const state=(await h.post(meetings)).json().room
+  assert.equal(state.created,0)
+  const candidate=state.notes.find((n:{quote:string})=>n.quote===local)
+  assert.equal(candidate.state,'suggested')
+  assert.equal(candidate.owner,'')
+  assert.ok(candidate.due)
+  assert.equal((await h.post(meetings,{op:'remind',id:h.id,rev,note:candidate.id,owner:'林岚：改期'})).statusCode,422)
   assert.equal(localMinutes(formatTranscript(lines),'2026-12-27').items.some(item=>item.owner==='林岚'),false)
   const end=(await h.post(meetings,{op:'end',id:h.id,rev})).json()
   assert.deepEqual(end.transcript,lines)

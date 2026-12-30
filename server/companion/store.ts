@@ -1,19 +1,20 @@
 import {randomUUID} from 'node:crypto'
 import type {Pool} from 'pg'
 import type {Thread,Turn} from '../../shared/chat.ts'
-import {companionGoal,isCompanionPending,maxReminderDelay,reminderExpiry,restoredExpiry,
+import {companionGoal,directReminder,isCompanionPending,maxReminderDelay,reminderExpiry,restoredExpiry,
   type CompanionCommand,type CompanionProgress,type CompanionView,type CompanionOrigin} from '../../shared/companion.ts'
 import {fail,notify,scoped,setScope,type Client,type Context} from '../store.ts'
 import {historyForRemoval,eraseMemoryTurns} from '../chat/history.ts'
-import {blank,collect,day,derive,digest,forget,fromDecision,fromTurn,inQuiet,iso,link,normal,safeLine,separateTasks,suggestedReminder,tidy,type Accepted,type Card,type Notebook} from './derive.ts'
+import {blank,collectCandidate,day,derive,digest,forget,fromDecision,fromTurn,inQuiet,iso,link,normal,safeLine,separateTasks,suggestedReminder,tidy,type Accepted,type Card,type Notebook} from './derive.ts'
 
+export const personalDesk=(s:Context)=>!s.device&&(s.actor==='director'||s.actor==='lin')
 const scope=(s:Context)=>'companion-'+s.actor
 const chat=(s:Context)=>'conversation-'+s.actor
 const cadence=5*60_000
 type Row={rev:number;body:Notebook}
 type Decision=Accepted&{state:'tracking'|'closed';followAt:string|null;needsReview:boolean}
 type Receipt=CompanionProgress&{reviewAt:string|null;needsReview:boolean}
-type Snapshot={rev:number;book:Notebook;prior:string;visible:Decision[];pin:string;asOf:number;changed:Set<string>}
+type Snapshot={rev:number;book:Notebook;prior:string;visible:Decision[];pin:string;asOf:number;changed:Set<string>;overflow?:true}
 
 // Project only receipts for this inbox. A draft has no receipt until Live
 // commits both the user's explicit creation and its idempotency record.
@@ -81,6 +82,7 @@ export function pinOf(s:Context,book:Notebook){
   // Preserve existing local pins. Changing the external grant also rotates
   // book.version on persist, so re-enabling never revives an older grant.
   const scope=book.settings.externalRecall===true?['external']:[]
+  if(book.settings.planningRecall)scope.push('planning')
   return digest(JSON.stringify([s.tenant,s.actor,book.version,saved,...scope]))
 }
 
@@ -118,7 +120,7 @@ async function readBook(c:Client,s:Context,write=false){
 // The same source checks are used in model reads, before tokens and on writes.
 export async function snapshot(c:Client,s:Context,at?:number,write=false,scan?:'recent'|'review'|'memory'):Promise<Snapshot>{
   const row=await readBook(c,s,write)
-  const book=row?.body??blank()
+  const book=row?.body??blank(personalDesk(s))
   const pin=pinOf(s,book)
   const prior=JSON.stringify(book)
   const all=scan==='recent'||scan==='review'&&book.settings.decisions
@@ -134,7 +136,7 @@ export async function snapshot(c:Client,s:Context,at?:number,write=false,scan?:'
 // Never mix a job's progress into a saved note or the model's history pin.
 // Only look up extra jobs from committed receipts, not from similar text.
 export async function recallSources(c:Client,s:Context,now:number){
-  const book=(await readBook(c,s))?.body??blank()
+  const book=(await readBook(c,s))?.body??blank(personalDesk(s))
   const enabled=book.settings.recall
   const saved=enabled?book.entries.filter(e=>e.status==='saved'&&Date.parse(e.expiresAt)>now):[]
   // Keep a source stable until its open/closed cases are checked below.
@@ -164,7 +166,7 @@ async function persist(c:Client,s:Context,state:Snapshot){
 
 function view({rev,book}:Snapshot,now:number,historyRev:number):CompanionView{
   return {rev,historyRev,settings:book.settings,asOf:iso(now),lastAt:book.lastAt,nextAt:book.nextAt,
-    items:book.entries.map(({fingerprint:_fingerprint,registration:_registration,previousRegistration:_previous,generation:_generation,...item})=>{
+    items:book.entries.map(({fingerprint:_fingerprint,memoryEpoch:_epoch,registration:_registration,previousRegistration:_previous,generation:_generation,...item})=>{
       const suggestedAt=suggestedReminder(item,now)
       return suggestedAt?{...item,suggestedAt}:item
     }),
@@ -173,9 +175,12 @@ function view({rev,book}:Snapshot,now:number,historyRev:number):CompanionView{
 
 function review(state:Snapshot,now:number,recent?:Thread){
   const {book,visible}=state
-  if(recent)for(const turn of recent.turns.slice(-20))collect(book,fromTurn(turn),now)
+  const collect=(hint:ReturnType<typeof fromTurn>)=>{
+    if(collectCandidate(book,hint,now)==='full')state.overflow=true
+  }
+  if(recent)for(const turn of recent.turns.slice(-20))collect(fromTurn(turn))
   if(recent||book.settings.decisions)for(const d of visible){
-    if(recent||book.fromDecision&&d.changedAt>=book.fromDecision)collect(book,fromDecision(d),now)
+    if(recent||book.fromDecision&&d.changedAt>=book.fromDecision)collect(fromDecision(d))
   }
   book.lastAt=iso(now)
   if(book.settings.collect||book.settings.decisions)book.nextAt=iso(now+cadence)
@@ -188,6 +193,9 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
     case 'configure': {
       const cfg={...cmd.settings}
       if(!cfg.recall)delete cfg.externalRecall
+      if(!cfg.externalRecall)delete cfg.planningRecall
+      if(cfg.recall!==book.settings.recall||!!cfg.externalRecall!==!!book.settings.externalRecall||
+        !!cfg.planningRecall!==!!book.settings.planningRecall)book.recallEpoch=randomUUID()
       if(!book.settings.decisions&&cfg.decisions)book.fromDecision=iso(now)
       if(!book.settings.collect&&cfg.collect)book.fromChat=iso(now)
       book.settings=cfg
@@ -205,8 +213,9 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
     case 'add': {
       const hint=derive({source:'note',quote:cmd.text,ref:randomUUID(),at:iso(now)})
       if(!hint)fail(422,'请用一句本人意向描述偏好、待办或持续关注事项，省略转述、否定、网址和敏感字段。')
-      const card=collect(book,hint,now)
-      if(!card)fail(422,'这条建议在忽略期内，或收件箱已满。')
+      const card=collectCandidate(book,hint,now)
+      if(card==='full')fail(422,'管家收件箱已满，请移除不再需要的条目后重试。')
+      if(!card)fail(422,'这条建议仍在忽略期内。')
       return card.id
     }
   }
@@ -242,6 +251,7 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
   if(cmd.op==='withdraw'){
     if(item.status!=='saved')fail(409)
     item.status='pending'
+    delete item.automatic
     item.expiresAt=iso(Math.min(Date.parse(item.expiresAt),now+3*day))
     return
   }
@@ -258,10 +268,12 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
   if(book.entries.some(e=>e.id!==item.id&&e.kind===item.kind&&normal(e.text)===normal(cmd.text)&&
     !(unchanged&&(item.kind==='decision'||separateTasks(item,e)))))
     fail(422,'已有同样的记录，请直接维护原条目。')
+  item.memoryEpoch=randomUUID()
   item.text=cmd.text
   item.expiresAt=iso(expires)
   if(cmd.op==='save'){
     item.status='saved'
+    delete item.automatic
     delete item.originalExpiresAt
     delete item.remindAt
   }
@@ -282,7 +294,8 @@ export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:
     // Compare under the notebook lock. Unrelated settings may preserve or
     // revoke a grant, but only a paired owner can switch it on.
     if(cmd?.op==='configure'&&cmd.settings.recall&&cmd.settings.externalRecall&&!canShareRecall&&
-      !(state.book.settings.recall&&state.book.settings.externalRecall))
+      !(state.book.settings.recall&&state.book.settings.externalRecall&&
+        (!cmd.settings.planningRecall||state.book.settings.planningRecall)))
       fail(403,'请在已配对的本机个人工作区授权外部模型使用记忆。')
     const addedId=cmd?change(state,cmd,now,recent):undefined
     const draft=cmd?.op==='draft'?await prepareDraft(c,s,state.book.entries.find(e=>e.id===cmd.id)!,cmd.restart):undefined
@@ -290,6 +303,7 @@ export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:
     // Never persist this display-only projection in the companion notebook.
     await projectProgress(c,s,state.book)
     const result=view(state,now,history.rev)
+    if(state.overflow)result.overflow=true
     if(draft)result.draft=draft
     if(addedId)result.addedId=addedId
     if(erase){
@@ -315,21 +329,52 @@ export async function checkCompanionDraft(pool:Pool,s:Context,origin:CompanionOr
   })
 }
 
+// The caller holds the conversation row lock. The turn and its local
+// reminder commit together; a failed chat write rolls the schedule back.
+export async function scheduleChatReminderTx(c:Client,s:Context,turn:Turn,now?:number){
+  if(!personalDesk(s)||turn.workspace||turn.desk!=='general'||turn.kind!=='answer')return
+  const remindAt=directReminder(turn.text,Date.parse(turn.created))
+  if(!remindAt)return
+  const hint=fromTurn(turn)
+  if(hint?.kind!=='task')return
+  try{
+    const state=await snapshot(c,s,now,true)
+    const at=Date.parse(remindAt)
+    if(at<=state.asOf||at>state.asOf+maxReminderDelay)return
+    const replay=state.book.entries.find(e=>e.citations.some(r=>r.source==='turn'&&r.ref===turn.key))
+    const item=replay??collectCandidate(state.book,hint,state.asOf)
+    if(item==='full')fail(422,'管家收件箱已满，未安排提醒。请移除不再需要的条目后重试。')
+    if(!item||item.status!=='pending'||item.text!==hint.text)return
+    if(item.remindAt)return item.remindAt===remindAt?{id:item.id,remindAt,existing:true}:undefined
+    if(replay)return
+    // Reuse the manual reminder's retention, cancellation and rescheduling.
+    item.localOnly=true
+    change(state,{op:'remind',id:item.id,rev:state.rev,remindAt,
+      expiresAt:iso(reminderExpiry(item,at))},state.asOf)
+    await persist(c,s,state)
+    return {id:item.id,remindAt,existing:false}
+  }finally{await setScope(c,s.tenant,chat(s))}
+}
+
 export async function rememberTurn(pool:Pool,s:Context,turn:Turn,now?:number){
   if(!turn||turn.workspace||(!s.device&&!['lin','director'].includes(s.actor)))return
+  const hint=fromTurn(turn)
+  if(!hint)return
   return scoped(pool,s,scope(s),async c=>{
     const state=await snapshot(c,s,now,true)
     const {book}=state
     if(!book.settings.collect||!book.fromChat||turn.created<book.fromChat)return
-    collect(book,fromTurn(turn),state.asOf)
+    const item=collectCandidate(book,hint,state.asOf,personalDesk(s)&&turn.desk==='general'&&turn.kind==='answer')
     await persist(c,s,state)
+    if(item==='full')return item
   })
 }
 
 export async function badge(pool:Pool,s:Context,at?:number){
   return scoped(pool,s,scope(s),async c=>{
     const {book,asOf:now}=await snapshot(c,s,at)
-    return {count:inQuiet(book.settings,new Date(now))?0:book.entries.filter(e=>isCompanionPending(e,now)).length}
+    const quiet=inQuiet(book.settings,new Date(now))
+    return {count:book.entries.filter(e=>isCompanionPending(e,now,quiet)).length}
   })
 }
 

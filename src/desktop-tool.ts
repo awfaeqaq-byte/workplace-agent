@@ -1,4 +1,4 @@
-import {agentActions,validAgentGoal,type AgentAction,type AgentChoice} from '../shared/desktop-choice.ts'
+import {agentActions,isWatchSuggestion,validAgentGoal,type AgentAction,type AgentChoice} from '../shared/desktop-choice.ts'
 
 // The server advertises one catalog. Send the user's request and the
 // visible session, without inferring a site or classifying the utterance.
@@ -17,6 +17,8 @@ export function selectedGesture(offer:DesktopOffer,raw:unknown):AgentChoice|null
     const r=raw as Record<string,unknown>
     const size=Object.keys(r).length
     if((r.op==='files'||r.op==='plan'||r.op==='watch'||r.op==='studio')&&size===1)return {op:r.op}
+    if(r.op==='watch'&&size===2&&offer.context.view&&isWatchSuggestion(r.suggestedUrl))
+      return {op:r.op,suggestedUrl:r.suggestedUrl}
     if(r.op==='ask'&&typeof r.reply==='string'&&r.reply.trim()&&r.reply.length<=2400&&size===2)
       return {op:'ask',reply:r.reply}
     const {view}=offer.context

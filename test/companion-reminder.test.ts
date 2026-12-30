@@ -4,7 +4,7 @@ import {mkdtempDisposable} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {isCompanionPending,isCompanionScheduled,reminderExpiry,restoredExpiry} from '../shared/companion.ts'
+import {directReminder,isCompanionPending,isCompanionScheduled,reminderExpiry,restoredExpiry} from '../shared/companion.ts'
 import {blank,collect,day,derive,iso,suggestedReminder,tidy} from '../server/companion/derive.ts'
 import {badge,command,tickCompanion} from '../server/companion/store.ts'
 import {companionContext} from '../server/companion/chat.ts'
@@ -14,6 +14,27 @@ import {applyLive,initLiveStore} from '../server/live/store.ts'
 const authored=new Date(2026,11,31,16,30).getTime()
 const note=(quote:string,at=authored)=>derive({source:'note',ref:randomUUID(),quote,at:iso(at)})
 const at=(day:number,hour:number,minute=0)=>iso(new Date(2027,0,day,hour,minute).getTime())
+
+test('对话直接提醒 · 明确本人、单一时点、有效内容才允许直接排期',()=>{
+  for(const [text,expected] of [
+    ['明天上午9点提醒我核对报价',at(1,9)],['请明天下午三点半提醒我核对报价。',at(1,15,30)],
+    ['请在明天 14:20 提醒我核对报价',at(1,14,20)],['提醒我下周一上午十点复核合同',at(4,10)],
+    ['明早七点，提醒我核对交期',at(1,7)],
+    ['明天9:00提醒我登录网页',at(1,9)],['明天上午九点提醒我上传报价',at(1,9)],
+  ])assert.equal(directReminder(text,authored),expected,text)
+  for(const text of [
+    '我明天上午9点要核对报价','帮我明天上午9点查询报价','假设明天上午9点提醒我核对报价',
+    '同事说，明天上午9点提醒我核对报价','“明天上午9点提醒我核对报价”','明天上午9点提醒我核对报价吗？',
+    '明天上午9点提醒我核对报价，如果有空','明天上午9点提醒我核对密码','明天上午9点提醒我核对报价或取消',
+    '明天9点提醒我核对报价','明天上午9点左右提醒我核对报价','今天上午9点提醒我核对报价',
+    '明天上午9点和10点提醒我核对报价','每天上午9点提醒我核对报价','明天上午17点提醒我核对报价',
+    '明天9:00提醒我登录网页 密码123456','明天9:00提醒我登录 www.example.org',
+    '明天上午九点提醒我上传报价到 a@example.org','明天上午九点提醒我发给 13800000000',
+    '明天9:00提醒我使用 API_KEY=example 登录','明天9:00提醒我登录会议号123456789',
+    '明天上午九点提醒我上传报价\n','明天上午九点提醒我执行命令 sudo echo',
+    '明天上午9点提醒我核对报价，后天上午10点提醒我办结','明天上午9点提醒我核对报价是假设',
+  ])assert.equal(directReminder(text,authored),undefined,text)
+})
 
 test('收件箱 · 明确约定只预填时间，依据发言日解析，跨年、周次与过期不漂移',()=>{
   for(const [line,expected] of [
@@ -25,6 +46,7 @@ test('收件箱 · 明确约定只预填时间，依据发言日解析，跨年�
     ['明早七点提醒我核对交期',at(1,7)],
     ['我明晚八点要核对当前报价',at(1,20)],
     ['我会明天下午15点检查清单',at(1,15)],
+    ['明天9:00提醒我登录网页',at(1,9)],['明天上午九点提醒我上传报价',at(1,9)],
   ]){
     const hint=note(line)
     assert.equal(hint?.kind,'task',line)
@@ -41,7 +63,8 @@ test('收件箱 · 明确约定只预填时间，依据发言日解析，跨年�
 test('收件箱 · 旁人、转述、假设、否定、敏感信息、时间歧义均不预填',()=>{
   for(const text of [
     '同事说我明天9点要核对报价','他明天9点要核对报价','请明天9点提醒我核对密码',
-    '明天9:00提醒我核对密码：123456','小张：明天9:00提醒我核对运价','明天9:00提醒我登录网页',
+    '明天9:00提醒我核对密码：123456','小张：明天9:00提醒我核对运价','明天9:00提醒我登录网页 密码123456',
+    '明天9:00提醒我上传报价到 a@example.org','我会登录网页','我明天上午九点要上传报价',
     '明天9:00提醒我核对供应商，取消提醒','假如提价了，明天下午3点提醒我核价','我明天9点不要核对运价',
   ])assert.equal(note(text),undefined,text)
   for(const text of [
@@ -55,6 +78,18 @@ test('收件箱 · 旁人、转述、假设、否定、敏感信息、时间歧�
     const hint=note(text)
     if(hint)assert.equal(suggestedReminder(collect(blank(),hint,authored)!,authored),undefined,text)
   }
+})
+
+test('勿扰时段 · 只提示明确预约并到点的提醒，建议时刻不算预约',()=>{
+  const item=collect(blank(),note('明早七点，提醒我核对交期'),authored)!
+  const early=Date.parse(at(1,7))
+  const scheduled={...item,remindAt:iso(early)}
+  assert.equal(isCompanionPending({...item,suggestedAt:iso(early)},early,true),false)
+  assert.equal(isCompanionPending(scheduled,early-1,true),false)
+  assert.equal(isCompanionPending(scheduled,early,true),true)
+  assert.equal(isCompanionPending({...scheduled,status:'saved'},early,true),false)
+  assert.equal(isCompanionPending(scheduled,Date.parse(item.expiresAt),true),false)
+  assert.equal(isCompanionPending(item,early,false),true)
 })
 
 test('收件箱 · 原条目只在一个队列，按时恢复且不越过原文保留期',()=>{
@@ -176,7 +211,7 @@ test('收件箱 · 独立 PostgreSQL 持久排期、静默、去重、改期冲�
     v=await command(pool,s,{op:'add',rev:v.rev,text:'我会复核生产计划'})
     const lastId=v.items[0].id,clock=new Date(now)
     clock.setDate(clock.getDate()+1)
-    clock.setHours(8,59,0,0)
+    clock.setHours(7,0,0,0)
     v=await command(pool,s,{...schedule(+clock),id:lastId})
     await db.stop()
     const restarted=await openCluster()
@@ -187,8 +222,9 @@ test('收件箱 · 独立 PostgreSQL 持久排期、静默、去重、改期冲�
       const after=await command(restarted.pool,s,undefined,undefined,+clock)
       assert.equal(after.rev,v.rev)
       assert.ok(after.quiet&&after.items.some(i=>i.id===lastId&&isCompanionPending(i,+clock)))
-      assert.deepEqual(await badge(restarted.pool,s,+clock),{count:0})
-      assert.deepEqual(await badge(restarted.pool,s,+clock+60_000),{count:1})
+      assert.deepEqual(await badge(restarted.pool,s,+clock-1),{count:0})
+      assert.deepEqual(await badge(restarted.pool,s,+clock),{count:1})
+      assert.deepEqual(await badge(restarted.pool,s,+clock+2*3_600_000),{count:1})
       await command(restarted.pool,s,{op:'clear',rev:after.rev})
       assert.deepEqual(await badge(restarted.pool,s,+clock+60_000),{count:0})
     }finally{await restarted.stop()}

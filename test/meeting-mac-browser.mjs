@@ -38,22 +38,25 @@ async function run(){
   await app.register(serve,{root:join(dir,'dist')})
   const lines=[]
   const real=speechStatus().ready
-  let children=0,launches=0,allowed=true,axAvailable=false
+  let children=0,launches=0,allowed=true,axAvailable=false,useSample=false,zoomLaunch=1700333300000
   const stop=registerMacAudio(app,async(req,room)=>{
     if(req.headers['x-session-revision']!=='1'||room!==id||!allowed)throw Object.assign(Error('模拟配对已失效'),{statusCode:403})
     return {id,minutes:true,state:'listening',started:new Date().toISOString(),expires:new Date(Date.now()+60000).toISOString()}
   },async(_req,_id,_event,line)=>lines.push(line),{
-    list:async()=>parseTargets(JSON.stringify([{bundle:'us.zoom.xos',pid:7351,launch:1700333300000},
+    list:async()=>parseTargets(JSON.stringify([{bundle:'us.zoom.xos',pid:7351,launch:zoomLaunch},
       {bundle:'com.tencent.meeting',pid:7352,launch:1700333300000}])),
-    start:(_target,hints)=>{
+    start:(target,hints)=>{
+      assert.equal(hints,target.bundle==='com.tencent.meeting','仅腾讯会议默认读取发言昵称')
       launches++
       const mode=hints?(axAvailable?(real?'sample-tencent':'tencent'):'ax-denied'):real?'sample':'tone'
+      // The permission-denied fixture only plays a tone, even when local ASR is installed.
+      useSample=mode.startsWith('sample')
       const child=spawn(process.execPath,['test/meeting-mac-helper.mjs',mode],{stdio:'pipe'})
       children++
       child.once('close',()=>children--)
       return child
     },
-    transcribe:real?transcribeSpeech:async()=> '合成声音已收到',tickMs:250,leaseMs:12000
+    transcribe:async(pcm,signal)=>useSample?transcribeSpeech(pcm,signal):'合成声音已收到',tickMs:250,leaseMs:12000
   })
   const url=await app.listen({host:'127.0.0.1',port:0})
   const browser=await chromium.launch({channel:'chrome'}).catch(()=>chromium.launch())
@@ -64,19 +67,32 @@ async function run(){
     const p=await ctx.newPage()
     p.setDefaultTimeout(7000)
     p.on('pageerror',e=>errors.push(e.message))
+    const starts=[],choices=[]
+    p.on('request',req=>{
+      if(req.url()===url+'/v1/chat/meeting-mac-audio'&&req.method()==='POST'){
+        const data=req.postDataJSON()
+        if(data.op==='start'){starts.push(data.speakerHints);choices.push(data.choice)}
+      }
+    })
     await p.addInitScript(()=>{
       for(const key of ['getDisplayMedia','getUserMedia']){
         Object.defineProperty(navigator.mediaDevices,key,{value:()=>{throw Error('Unexpected hardware access')}})
       }
     })
     const btn=name=>p.getByRole('button',{name})
+    const consent=p.getByRole('checkbox',{name:/已获参会人许可/})
+    const choose=async name=>{
+      await btn(name).click()
+      assert.equal(await p.getByRole('checkbox').count(),1,'发言昵称无需另行勾选')
+      assert.equal(await p.getByRole('checkbox',{name:/已获参会人许可.*发言昵称/}).count(),name==='腾讯会议'?1:0)
+      assert.equal(await consent.isChecked(),false)
+      assert.equal(await btn('确认应用并开始').isDisabled(),true)
+    }
     const prepare=async()=>{
       await btn('查看可用应用').click()
-      const consent=p.getByRole('checkbox',{name:/已获参会人许可/})
       await consent.waitFor()
       assert.equal(await consent.isDisabled(),true)
-      await btn(/Zoom/).click()
-      assert.equal(await btn('确认应用并开始').isDisabled(),true)
+      await choose('Zoom')
       await consent.check()
     }
     const begin=async()=>{
@@ -93,42 +109,56 @@ async function run(){
     await btn('确认应用并开始').click()
     await p.getByText(/已转写 1 段/).waitFor()
     assert.equal(lines[0].source,'mac')
+    assert.equal(lines[0].speaker,undefined)
+    assert.equal(starts.at(-1),undefined)
+    assert.doesNotMatch(await p.locator('.mac-controls').innerText(),/标注发言人/)
     if(real)assert.match(lines[0].text,/大家如果对我的研究感兴趣/)
     assert.ok(!await p.locator('body').innerText().then(t=>t.includes(lines[0].text)))
     await p.locator('.mac-meeting').screenshot({path:'.local/speech-review/mac-live.png'})
     assert.equal(await p.evaluate(()=>window.finish()),true)
     await btn('查看可用应用').waitFor()
     await btn('查看可用应用').click()
-    await btn(/腾讯会议/).click()
-    const speaker=p.getByRole('checkbox',{name:/正在讲话/})
-    assert.equal(await speaker.isChecked(),false)
-    await speaker.check()
-    await btn(/Zoom/).click()
-    assert.equal(await speaker.count(),0)
-    await btn(/腾讯会议/).click()
-    assert.equal(await speaker.isChecked(),false)
-    await speaker.check()
-    await p.getByRole('checkbox',{name:/已获参会人许可/}).check()
+    await choose('腾讯会议')
+    await consent.check()
+    await choose('Zoom')
+    await consent.check()
+    await choose('腾讯会议')
+    await consent.check()
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    const beforeDenied=lines.length
     await btn('确认应用并开始').click()
     await p.getByText(/未获辅助功能/).waitFor()
-    await btn('立即暂停').click()
-    axAvailable=true
-    await btn('查看可用应用').click()
-    await btn(/腾讯会议/).click()
-    assert.equal(await speaker.isChecked(),false)
-    await speaker.check()
-    await p.getByRole('checkbox',{name:/已获参会人许可/}).check()
-    await btn('确认应用并开始').click()
-    await p.getByText(/正在按「正在讲话」/).waitFor()
     await p.getByText(/已转写 1 段/).waitFor()
+    assert.equal(lines.length,beforeDenied+1,'辅助功能不可用时仍应转写声音')
+    assert.equal(lines.at(-1).text,'合成声音已收到')
+    assert.equal(lines.at(-1).speaker,undefined)
+    assert.equal(starts.at(-1),true)
+    await p.getByText(/暂未标注发言人/).waitFor()
+    await btn('暂停收音').click()
+    await btn('继续收音').waitFor()
+    assert.equal(children,0)
+    axAvailable=true
+    await btn('继续收音').click()
+    await p.getByText(/正在按「正在讲话」/).waitFor()
+    await p.getByText(/已转写 2 段/).waitFor()
+    assert.notEqual(choices.at(-1),choices.at(-2),'恢复须重新签发一次性应用选择')
     assert.equal(lines.at(-1).speaker,'林岚')
+    assert.equal(starts.at(-1),true)
+    await p.getByText(/1 段已标注发言人/).waitFor()
     if(real)assert.match(lines.at(-1).text,/大家如果对我的研究感兴趣/)
     assert.doesNotMatch(await p.locator('.mac-meeting').innerText(),/林岚|张明/)
     assert.equal(await p.evaluate(()=>window.finish()),true)
     await btn('查看可用应用').waitFor()
+    await p.getByText(/本次已收录 2 段 · 1 段已标注发言人/).waitFor()
     await begin()
-    await btn('立即暂停').click()
+    await p.getByText(/已转写 1 段/).waitFor()
+    await btn('暂停收音').click()
+    await btn('继续收音').waitFor()
+    const beforeRestart=launches
+    zoomLaunch++
+    await btn('继续收音').click()
+    await p.getByText(/原会议应用已退出或重启/).waitFor()
+    assert.equal(launches,beforeRestart,'同 PID 不同进程不能自动恢复')
     await btn('查看可用应用').waitFor()
     await begin()
     await p.evaluate(()=>window.dispatchEvent(new Event('offline')))
@@ -143,7 +173,7 @@ async function run(){
     assert.equal(children,0)
     assert.equal(launches,7)
     assert.deepEqual(errors,[])
-    console.log('Mac 听会页面回放通过。模拟腾讯会议发言人匹配、缺少权限、应用选择、确认、暂停、断网、撤权和离页均按预期。'+
+    console.log('Mac 听会页面回放通过。模拟腾讯会议默认匹配发言人、缺少权限时继续转写、切换应用、确认、暂停、断网、撤权和离页均按预期。'+
       (real?'使用真实本机模型和公开普通话样音。':'仅使用模拟转写。')+'未启动原生采集。')
   }finally{
     await stop(id)

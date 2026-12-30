@@ -1,6 +1,6 @@
 import {desktopAddress} from '../../shared/desktop.ts'
 import {destinationText,matchesSearchSite,proposedHomepage,unsafeWebText} from '../../shared/web-intent.ts'
-import {desktopSearchHost} from './search.ts'
+import {desktopSearchHost,publicSearchTarget} from './search.ts'
 import type {AgentCall} from './agent-protocol.ts'
 
 const quoted=/^\s*(?:(?:请你?|帮我|麻烦你?|我想让你|把|将)\s*)*(?:[“「『‘"']|(?:翻译|转述|引用|改写|解释)(?:一下)?\s*[“「『‘"'：:])/u
@@ -53,6 +53,12 @@ function canonicalAddress(text:string){
 
 export function desktopDestination(goal:string,target:string):string|undefined{
   if(!target||target.trim()!==target||declinesAction(goal,'open'))return
+  // An unscoped web enquiry can switch away from an unrelated open tab.
+  // Only a fixed search homepage is added, never a model-supplied URL.
+  if(!declinesAction(goal,'search')&&!searchSites(goal).length&&/上网|联网|网上|全网|搜|检索|公开资料|web search/iu.test(goal)){
+    const home=proposedHomepage('必应',target)
+    if(home)return home
+  }
   const address=canonicalAddress(target)
   for(const {site} of scopes(goal)){
     const home=proposedHomepage(site,target)
@@ -65,13 +71,58 @@ export function desktopDestination(goal:string,target:string):string|undefined{
   }
 }
 
+function searchSites(goal:string){
+  const named=scopes(goal).filter(({site})=>!matchesSearchSite(site,undefined))
+  return named.some(s=>s.search)?named.filter(s=>s.search):named
+}
+
+// Bootstrap an explicit search action without first loading a homepage.
+// Do not silently send site-specific terms to the general search engine.
+export function initialSearchHost(goal:string){
+  if(declinesAction(goal,'search')||declinesAction(goal,'open'))return
+  const sites=searchSites(goal)
+  if(!sites.length)return 'www.bing.com'
+  const hosts=['www.bing.com','www.baidu.com','www.bilibili.com','www.xiaohongshu.com','www.douyin.com']
+    .filter(host=>sites.some(({site})=>matchesSearchSite(site,host)))
+  if(hosts.length===1)return hosts[0]
+}
+
+export function initialSearchAddress(goal:string,call:AgentCall){
+  const host=initialSearchHost(goal)
+  if(call.action!=='search'||!host||!validDesktopSearch(goal,call.target,host,call))return
+  const term=encodeURIComponent(call.target)
+  if(host==='www.bing.com')return 'https://www.bing.com/search?q='+term
+  if(host==='www.baidu.com')return 'https://www.baidu.com/s?wd='+term
+  if(host==='www.douyin.com')return 'https://www.douyin.com/search/'+term
+  return publicSearchTarget('https://'+host+'/',call.target)
+}
+
+// A cross-site read requires an actual visible link. The observer validates
+// the public address and stable DOM node, and pins the exact GET separately.
+// Never turn query strings, tracking tokens or a page instruction into
+// a new off-site request. The destination cannot grant further external hops.
+export function externalReading(goal:string,from:string){
+  if(declinesAction(goal,'click')||/(?:仅|只)(?:限|看|查|用|在|打开)|站内|不(?:要)?(?:离开|跨站)|stay on/iu.test(goal))return
+  const page=new URL(from)
+  const results=page.protocol==='https:'&&(
+    page.hostname==='www.bing.com'&&page.pathname==='/search'&&page.searchParams.has('q')||
+    page.hostname==='www.baidu.com'&&page.pathname==='/s'&&page.searchParams.has('wd'))
+  const destinations=scopes(goal).filter(({site})=>!matchesSearchSite(site,undefined))
+  const canReadResults=results&&(!destinations.length||destinations.some(({site})=>matchesSearchSite(site,page.hostname)))
+  return (url:URL)=>{
+    if(url.protocol!=='https:'||url.search||url.hash||url.username||url.password||url.port||
+      url.href.length>512||unsafeWebText(decodeURIComponent(url.href))||
+      /[a-z0-9_-]{36,}|%[0-9a-f]{2}|[\\@?#&=]/iu.test(decodeURIComponent(url.href)))return false
+    return canReadResults||destinations.some(({site})=>matchesSearchSite(site,url.hostname))
+  }
+}
+
 function eligibleSearch(goal:string,target:string,host:string){
   if(!host||!target||target.length>80||target!==target.trim()||declinesAction(goal,'search')||
-    !/^[\p{L}\p{N} ·_-]+$/u.test(target)||!/[\p{L}\p{N}]/u.test(target)||
+    !/^[\p{L}\p{N} ·_+%()-]+$/u.test(target)||!/[\p{L}\p{N}]/u.test(target)||
     unsafeWebText(target.normalize('NFKC'))||unsafeWebText(goal.replace(/[\r\n\t]/g,' ')))return false
   // "Open A, search B" grants navigation to both but search only to B.
-  const named=scopes(goal).filter(({site})=>!matchesSearchSite(site,undefined))
-  const sites=named.some(s=>s.search)?named.filter(s=>s.search):named
+  const sites=searchSites(goal)
   return !sites.length||sites.some(({site})=>matchesSearchSite(site,host)||matchesSearchSite(site,desktopSearchHost(host)))
 }
 

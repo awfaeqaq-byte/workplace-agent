@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {ArrowUpRight,Network,RefreshCw,Send} from 'lucide-react'
 import {Overlay} from './ui.tsx'
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
-import {peerRecipient,peerText,type PeerIntent} from './peer-intent.ts'
+import {peerKind,peerRecipient,peerText,type PeerIntent,type PeerKind} from './peer-intent.ts'
 import {containsPrivateGoal} from './workbench-intent.ts'
 import './peer-chat.css'
 
@@ -11,7 +11,7 @@ type Directory={name:string;origin:string;peers:string[];peerBinding?:string}
 type State=Directory&{enabled:boolean;offline?:boolean;revoked?:boolean
   tickets:{id:string;from:string;to:string;question:string;status:string}[]}
 type Props={onGroup?:()=>void;intent:PeerIntent;owner:object;sessionRev:number;open:boolean
-  close:()=>void;normal:()=>void;sent:(name:string)=>void}
+  close:()=>void;normal:()=>void;sent:(name:string,kind:PeerKind)=>void}
 
 const link='#/handoff?peers=1'
 const issue='暂时无法核对结果。请到小组查看，或用原编号重试。'
@@ -63,7 +63,7 @@ export function PeerChat({onGroup,intent,sessionRev,owner,open,close,normal,sent
       if(controller.signal.aborted)return
       const {name,origin,peers,peerBinding}=data
       if(initial.current&&(initial.current.name!==name||initial.current.origin!==origin||initial.current.peerBinding!==peerBinding))throw Error(different)
-      if(attempt.current&&receipt(data,attempt.current))return onSent.current(attempt.current.to)
+      if(attempt.current&&receipt(data,attempt.current))return onSent.current(attempt.current.to,peerKind(attempt.current.question))
       if(!peers.length)throw Error('小组中暂无其他管家。请等队友加入后再试。')
       if(!initial.current)setTo(peerRecipient(intent,peers))
       initial.current={name,origin,peerBinding}
@@ -74,9 +74,11 @@ export function PeerChat({onGroup,intent,sessionRev,owner,open,close,normal,sent
     return ()=>{controller.abort();posting.current?.abort()}
   },[open,owner,sessionRev,retry,intent.target])
   if(!open)return null
-  const question=peerText(body)
+  const question=peerText(body,intent.kind)
+  const task=peerKind(question)==='task'
+  const label=task?'委托':'问题'
   const selected=directory?.peers.includes(to)?to:''
-  const invalid=question==='【委托】'?'请填写委托内容。':question.length>300?'请缩短委托内容。':
+  const invalid=!question||question==='【委托】'?'请填写'+label+'内容。':question.length>300?'请缩短'+label+'内容。':
     containsPrivateGoal(question)?'请移除密钥、会议凭据或受限链接。':''
   const repeat=attempt.current?.to===selected&&attempt.current.question===question
   async function send(){
@@ -91,7 +93,7 @@ export function PeerChat({onGroup,intent,sessionRev,owner,open,close,normal,sent
       const data=await mailbox(owner,sessionRev,controller.signal,directory.peerBinding,cmd)
       if(controller.signal.aborted)return
       if(!receipt(data,cmd))throw Error(issue)
-      sent(cmd.to)
+      sent(cmd.to,peerKind(cmd.question))
     }catch(e){
       if(!controller.signal.aborted&&e instanceof Recheck)setDirectory(undefined)
       if(!controller.signal.aborted)setError(e instanceof Error&&e.name==='Error'?e.message:issue)
@@ -100,7 +102,7 @@ export function PeerChat({onGroup,intent,sessionRev,owner,open,close,normal,sent
       if(!controller.signal.aborted)setSending(false)
     }
   }
-  return <Overlay title="核对小组委托" sub="跨电脑 · 小组管家" close={()=>{if(!posting.current)close()}}>
+  return <Overlay title={task?'核对小组委托':'核对小组提问'} sub="跨电脑 · 小组管家" close={()=>{if(!posting.current)close()}}>
     <div className="nx-peer-review">
       {directory?<><div className="nx-peer-path"><Network size={16}/><b>{directory.name}</b><span>经 {directory.origin}</span></div>
         <label>收件管家
@@ -109,11 +111,11 @@ export function PeerChat({onGroup,intent,sessionRev,owner,open,close,normal,sent
             {directory.peers.map(p=><option key={p} value={p}>{p}</option>)}
           </select>
         </label>
-        <label><span>委托内容 <small>含【委托】标记共 {question.length} / 300 字</small></span>
+        <label><span>{label}内容 <small>{task&&'含【委托】标记共 '}{question.length} / 300 字</small></span>
           <textarea rows={4} value={body} disabled={sending} aria-invalid={!!invalid} onChange={e=>setBody(e.target.value)}/>
         </label>
         {invalid&&<span role="alert">{invalid}</span>}
-        <p>只发送这条委托，不附带聊天记录。中继管理员可读，保存 24 小时。队友可能授权 Codex 处理来信。请先移除敏感信息。</p>
+        <p>{task?'由对方决定是否让管家协助调查。':'由对方本人或其授权管家答复。'}只发送这条{label}，不附带聊天记录。中继管理员可读，最多保留 24 小时。队友可能授权 Codex 处理来信。请先移除敏感信息。</p>
       </>:!error&&<p role="status">正在核对本机身份和小组成员…</p>}
       {error&&<div className="nx-peer-error" role="alert">{error}
         <div className="actions-row"><button type="button" onClick={()=>setRetry(n=>n+1)}><RefreshCw size={14}/>重新核对</button>
@@ -122,7 +124,7 @@ export function PeerChat({onGroup,intent,sessionRev,owner,open,close,normal,sent
       <div className="actions-row end">
         <button type="button" className="btn" disabled={sending} onClick={normal}>改为仅对话</button>
         {directory&&<button type="button" className="btn primary" disabled={!!invalid||!selected||sending}
-          onClick={()=>void send()}><Send size={15}/>{sending?'正在发送':repeat?'按原编号重试':'确认发送委托'}</button>}
+          onClick={()=>void send()}><Send size={15}/>{sending?'正在发送':repeat?'按原编号重试':'确认发送'+label}</button>}
       </div>
     </div>
   </Overlay>

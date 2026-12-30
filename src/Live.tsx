@@ -11,7 +11,7 @@ import {equipmentLines} from '../shared/equipment-update.ts'
 import {Loading,Overlay} from './ui.tsx'
 import {acknowledge,badgeChanged,unread} from './live-badges.ts'
 import {request} from './live-request.ts'
-import {watchEntry,watchDraft,unrecognizedPeriod,type WatchDraft} from './watch-intent.ts'
+import {watchEntry,watchDraft,watchPlan,unrecognizedPeriod,type WatchDraft} from './watch-intent.ts'
 import type {CompanionOrigin} from '../shared/companion.ts'
 import {calendarLabel,calendarStamp,isCalendarSchedule} from '../shared/live-calendar.ts'
 import {deviceZone,LiveCalendar,periodDraft,type PeriodDraft} from './LiveCalendar.tsx'
@@ -29,7 +29,9 @@ import {EquipmentQuotes} from './EquipmentQuotes.tsx'
 import './live-plan.css'
 import {editorMemory,workspaceOwner,workspaceFetch} from './workspace-intent.ts'
 import {Notebook} from './Notebook.tsx'
-import {ResearchSettings,ResearchPanel} from './ResearchPanel.tsx'
+import {ResearchOffer,ResearchSettings,ResearchPanel} from './ResearchPanel.tsx'
+import {suggestResearch} from './research-suggestion.ts'
+import {hasMeetingAccess} from '../shared/meeting-links.ts'
 import {PolicySettings,PolicyPanel} from './PolicyPanel.tsx'
 import {policyLines} from '../shared/policy.ts'
 import {proofLines} from '../shared/policy-proof.ts'
@@ -52,9 +54,15 @@ const statusFor=(j:LiveJob)=>j.status==='paused'&&j.bindingLost?'待重新授权
 const inProgress=(j:LiveJob)=>j.status==='queued'||j.status==='running'
 const when=(at:string)=>new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
 function cadence(minutes:number){
+  if(minutes===10080)return '每周'
   if(minutes%1440===0)return minutes===1440?'每天':'每 '+minutes/1440+' 天'
   if(minutes%60===0)return minutes===60?'每小时':'每 '+minutes/60+' 小时'
   return '每 '+minutes+' 分钟'
+}
+// A local action never introduces a new file read, public query or special review.
+function localSnapshot(job:LiveJob){
+  return !!job.notes.trim()&&!job.feed&&!job.workFile&&!job.bindingLost&&!job.urls.length&&!job.query&&
+    !job.onSignal&&!job.research&&!job.policy&&!job.bid&&!job.crm
 }
 function scheduleLabel(job:LiveJob){
   return job.calendar?isCalendarSchedule(job.calendar)?calendarLabel(job.calendar):'请核对计划时区和时刻':cadence(job.everyMinutes)+'复查'
@@ -102,15 +110,19 @@ function sameSettings(a:LiveJob,b:LiveJob){
     &&a.urls.join('\n')===b.urls.join('\n')&&b.status!=='revoked'&&(a.status==='paused')===(b.status==='paused')
 }
 const dutyDraft=editorMemory<{goal:string;notes:string;period:PeriodDraft;companion?:CompanionOrigin}>()
-function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,draft,keepDraft,standalone=false}:{sessionRev:number;standalone?:boolean;draft?:WatchDraft;keepDraft?:boolean;job?:LiveJob;submit:Submit;busy:boolean;cancel?:()=>void;error:string;clearError:()=>void;conflict?:boolean}){
+export function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,draft,keepDraft,standalone=false,embedded=false,followPeriod=false}:{
+  sessionRev:number;standalone?:boolean;embedded?:boolean;followPeriod?:boolean;draft?:WatchDraft;keepDraft?:boolean
+  job?:LiveJob;submit:Submit;busy:boolean;cancel?:()=>void;error:string;clearError:()=>void;conflict?:boolean
+}){
   const [owner]=useState(workspaceOwner)
-  const [saved]=useState(()=>!job&&!draft?dutyDraft.read(owner):undefined)
+  const [saved]=useState(()=>!embedded&&!job&&!draft?dutyDraft.read(owner):undefined)
   const [origin,setOrigin]=useState(draft?.companion??saved?.companion)
   const original=draft?.goal??saved?.goal
   // Only a fresh, untouched editor can follow text as the user types.
   // Imported duties (including meetings), saved drafts and edits keep their
   // explicit plan. Changing a form control also disables further inference.
-  const infer=useRef(!job&&!draft&&!saved)
+  const infer=useRef(!job&&!saved&&(!draft||followPeriod))
+  const addressEdited=useRef(false)
   const [period,setPeriod]=useState(()=>saved?.period??periodDraft(job?{minutes:job.everyMinutes,calendar:job.calendar}:draft))
   const {calendar}=period
   const everyMinutes=calendar?1440:Number(period.minutes)
@@ -125,7 +137,10 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
   const [policy,setPolicy]=useState<LiveInput['policy']>(job?.policy)
   const [bid,setBid]=useState<LiveInput['bid']>(job?.bid)
   const [crm,setCrm]=useState<LiveInput['crm']>(job?.crm)
-  const [onFileChange,setFileChange]=useState(!!job?.onFileChange)
+  const [onFileChange,setFileChange]=useState(job?!!job.onFileChange:!!hint)
+  const [customResearch,customize]=useState(false)
+  const [methodsOpen,showMethods]=useState(false)
+  const special=!!(bid||crm||policy)
   const [review,setReview]=useState(localMinute(job?.reviewAt??draft?.reviewAt))
   const [query,setQuery]=useState(job?.query??'')
   const [conditional,setConditional]=useState(!!job?.onSignal)
@@ -134,6 +149,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
   useEffect(()=>()=>verifying.current?.abort(),[])
   const [invalid,setInvalid]=useState('')
   const picker=useRef<HTMLInputElement>(null)
+  const form=useRef<HTMLFormElement>(null)
   // Consent follows the exact plan. Do not leave a one-render window where
   // a changed destination or schedule can use the previous authorization.
   const scope=useMemo(()=>({}),[mode,goal,onFileChange,period,review,addresses,query,conditional,research,policy,crm,bid])
@@ -148,7 +164,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
   const registration=useRef<{key:string;body:string}|undefined>(undefined)
   const full=Boolean(research||policy||crm||bid||goal||addresses||notes||query||watching)
   const preserve=(nextGoal:string,nextNotes:string,nextPeriod=period)=>{
-    if(job||keepDraft)return
+    if(job||keepDraft||embedded)return
     restore(false)
     // A restored draft cannot reopen web access, a watched path, a bid, a
     // policy review or a CRM grant. These need a separate explicit choice.
@@ -158,8 +174,15 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
     dutyDraft.save(owner,nextGoal||text?{goal:nextGoal,notes:text,period:nextPeriod,companion:nextGoal.trim()===original?origin:undefined}:undefined)
   }
   function changeGoal(next:string){
-    const nextPeriod=infer.current?periodDraft(watchDraft(next)??unrecognizedPeriod(next,60)):period
-    setGoal(next);setPeriod(nextPeriod);preserve(next,notes,nextPeriod)
+    const parsed=watchDraft(next)
+    const nextPeriod=infer.current?periodDraft(parsed??(embedded?watchPlan(next):unrecognizedPeriod(next,60))):period
+    if(embedded&&!addressEdited.current){
+      const hints=draft?.urls??[]
+      const seeded=draft&&watchDraft(draft.goal)?.urls.length
+      const urls=parsed?.urls.length?parsed.urls:seeded||/https?:\/\//i.test(next)?[]:hints
+      setAddresses(urls.join('\n'))
+    }
+    setGoal(next);setPeriod(nextPeriod);setInvalid('');preserve(next,notes,nextPeriod)
   }
   function changePeriod(next:PeriodDraft){
     infer.current=false
@@ -187,14 +210,32 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
   const uploading=imports.blocked
   const urls=bid||crm?[]:Array.from(new Set(addresses.split(/\n/).map(v=>v.trim()).filter(Boolean)))
   const publicQuery=bid||crm?'':query.trim()
-  async function save(e:FormEvent){
+  const proposal=!job&&!restored&&!customResearch&&!bid&&!crm&&!policy&&!research&&!publicQuery&&!urls.length
+    ?suggestResearch(goal):undefined
+  const schedule=calendar?isCalendarSchedule(calendar)?calendarLabel(calendar):'':
+    Number.isInteger(everyMinutes)&&everyMinutes>=1&&everyMinutes<=10080?cadence(everyMinutes):''
+  const blocked=busy||checkingOrigin||uploading||conflict||!!calendar&&!isCalendarSchedule(calendar)||
+    !watching&&notes.length>30000||workspace&&!work.grant
+  const needsSource=!research&&!watching&&!urls.length&&!publicQuery&&!notes.trim()
+  async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault()
     if(busy||uploading||conflict||verifying.current||workspaceOwner()!==owner)return
+    // Enter, an inspection follow-up and the ordinary start button do not
+    // grant a suggested search. Only the explicit online submitter can do so.
+    let grant=research
+    if((e.nativeEvent as SubmitEvent).submitter?.getAttribute('name')==='publicResearch'){
+      if(!proposal)return
+      const subject=proposal.subject||String(new FormData(e.currentTarget).get('publicSubject')??'').trim()
+      if(subject.length<2)return setInvalid('请填写至少两个字的公开主题，或只跟进本机资料。')
+      grant={...proposal,subject,confirmed:true}
+    }
+    if(embedded&&hasMeetingAccess([goal,addresses,query,watching?'':notes,grant?.subject].join('\n')))
+      return setInvalid('请移除口令或入会信息，会议请在听会时授权。')
     if(calendar&&!isCalendarSchedule(calendar))return setInvalid('请至少选一天，并核对复查时刻和时区。')
     if(workspace&&!work.grant)return setInvalid('请先选择工作区文件并确认持续读取范围。')
     if(review&&!Number.isFinite(Date.parse(review)))return setInvalid('请检查到点提醒的日期和时间。')
     const reviewAt=review&&review===localMinute(job?.reviewAt)?job?.reviewAt:review?new Date(review).toISOString():''
-    const input:LiveInput={research,policy,crm,bid,goal:goal.trim(),urls,query:publicQuery,notes:watching?'':notes.trim(),
+    const input:LiveInput={research:grant,policy,crm,bid,goal:goal.trim(),urls,query:publicQuery,notes:watching?'':notes.trim(),
       feed,workFile:work.grant,onFileChange:watching&&onFileChange,reviewAt,onSignal:!!publicQuery&&conditional,everyMinutes,...calendar&&{calendar}}
     if(bid&&(!bid.project.trim()||!bid.lot.trim()||!bid.party.trim()||!bid.archive.trim()||!bid.receipt.trim()||!watching&&!input.notes))
       return setInvalid('请填写完整的投标回执和公告档案来源，并导入档案或指定本机文件。')
@@ -206,7 +247,8 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
     }
     if(input.onSignal&&!urls.length&&!input.notes&&!watching)return setInvalid('按需搜索需要一份内部资料或一个指定网址。')
     if(input.goal.length<2)return setInvalid('请用至少两个字描述需要跟进的事项。')
-    if(!research&&!watching&&!urls.length&&!input.query&&!input.notes)return setInvalid('请添加内部资料、公开网址、公开搜索词或持续读取的文件。')
+    if(input.goal.length>300)return setInvalid('请把跟进目标缩短至 300 字以内。')
+    if(!grant&&needsSource)return setInvalid('请添加内部资料、公开网址、公开搜索词或持续读取的文件。')
     if(urls.length>4)return setInvalid('最多可添加 4 个公开网址，每行一个。')
     if(urls.some(item=>item.length>2000))return setInvalid('每个网址最多 2,000 个字符。')
     if(urls.some(item=>!safeUrl(item)))return setInvalid('请逐行输入完整的 http 或 https 网址，勿包含登录凭证。')
@@ -241,7 +283,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
     }
     if(!ok&&workspace&&workspaceOwner()===owner){work.confirm(false);work.refresh()}
   }
-  return <form className={'live-form'+(standalone?' lv-setup':' lv-modal-form')} onSubmit={save}>
+  return <form ref={form} className={'live-form'+(standalone?' lv-setup':' lv-modal-form')} onSubmit={save}>
     <section className={standalone?'panel lv-source':'lv-source'}>
     <fieldset disabled={busy||checkingOrigin}>
       {keepDraft&&<p className="nx-draft-note" role="status">已保留另一份未提交的草稿。本次带入的内容只在此页编辑，离开前请确认是否开始调查。</p>}
@@ -252,10 +294,10 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
         <button type="button" onClick={forgetDraft}>清除草稿</button></p>}
       <div className="live-field">
         <div className="live-line">
-          <label className="live-label" htmlFor="lv-goal">长期职责</label>
+          <label className="live-label" htmlFor="lv-goal">{embedded?'跟进目标':'长期职责'}</label>
         </div>
         <textarea id="lv-goal" value={goal} onChange={e=>changeGoal(e.target.value)} maxLength={300} rows={2} placeholder="想让管家持续关注什么？哪些变化值得提醒你？"/>
-        {!job&&!full&&<div className="lws-examples">
+        {!embedded&&!job&&!full&&<div className="lws-examples">
           <InspectionButton rev={sessionRev} kind="live" apply={sample=>{
             setGoal(sample.goal);setNotes(sample.notes);setInvalid('')
             requestAnimationFrame(()=>document.getElementById('lv-goal')?.focus())
@@ -265,8 +307,10 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
           <button type="button" className="text-button" onClick={followSite}><Globe2 size={15}/>填入 Python 官网</button>
         </div>}
       </div>
-      <section className={'lv-methods'+(bid||policy||crm?' selected':'')} aria-label="专项核验方式">
-      <h3>专项核验<small>按需开启</small></h3>
+      {embedded&&!special&&<button type="button" className="text-button hw-methods" aria-expanded={methodsOpen}
+        onClick={()=>showMethods(!methodsOpen)}>专项核验 · 投标、询盘与制度 <ChevronDown size={15}/></button>}
+      {(!embedded||methodsOpen||special)&&<section className={'lv-methods'+(special?' selected':'')} aria-label="专项核验方式">
+      {!embedded&&<h3>专项核验<small>按需开启</small></h3>}
       {!policy&&!crm&&<BidSettings input={bid} locked={!!job?.bid} change={v=>{setResearch(undefined);setBid(v)}}/>}
       {!bid&&!policy&&<label className="live-feed-toggle"><input type="checkbox" checked={!!crm} onChange={e=>{
         setResearch(undefined)
@@ -279,10 +323,10 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
           setNotes(sample.notes)
           setPolicy({scope:sample.scope,text:sample.text})
         }:undefined}/>}
-      </section>
+      </section>}
       <div className="live-field lws-source">
         <div className="live-line">
-          <label className="live-label" htmlFor={workspace?'lv-work-file':feed?undefined:'lv-notes'}>{bid?'公告档案明细':policy?'本部门制度':crm?'CRM 询盘明细':'内部资料'}</label>
+          <label className="live-label" htmlFor={workspace?'lv-work-file':feed?undefined:'lv-notes'}>{bid?'公告档案明细':policy?'本部门制度':crm?'CRM 询盘明细':embedded?'本机资料':'内部资料'}</label>
           {!watching&&<div className="live-upload">
             <input type="file" aria-label="选择资料文件" accept={draftFileTypes} ref={picker} onChange={e=>{
               const chosen=e.target.files?.[0]
@@ -300,6 +344,12 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
             <span>Excel (.xlsx) 或 UTF-8 文本 · 仅读本次内容</span>
             <span className={notes.length>30000?'live-danger':''}>{notes.length.toLocaleString()} / 30,000</span>
           </div>
+          {embedded&&!bid&&!policy&&!crm&&(!notes||notes===productionSample.notes)&&<div className="actions-row">
+            {notes&&<small>已选 A01 的 6 天模拟数据，含停机、残值和报价。</small>}
+            <button type="button" className="text-button" onClick={()=>{setNotes(notes?'':productionSample.notes);setInvalid('')}}>
+              <Table2 size={15}/>{notes?'移除样例':'使用机械臂样例'}
+            </button>
+          </div>}
           <RecordPreview text={notes}/>
           {!crm&&!bid&&!policy&&<EquipmentQuotes text={notes} scope={scope} locked={busy||checkingOrigin||uploading||!!conflict}
             apply={value=>{setNotes(value);preserve(goal,value);setInvalid('')}}/>}
@@ -312,7 +362,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
       </div>
       {!crm&&!bid&&<><div className="lv-public-sources"><div className="live-field live-links">
         <label htmlFor="lv-urls">公开网址</label>
-        <textarea id="lv-urls" rows={2} value={addresses} placeholder="每行一个完整网址，最多 4 个" onChange={e=>setAddresses(e.target.value)} spellCheck={false}/>
+        <textarea id="lv-urls" rows={2} value={addresses} placeholder="每行一个完整网址，最多 4 个" onChange={e=>{addressEdited.current=true;setAddresses(e.target.value)}} spellCheck={false}/>
       </div>
       <div className="live-field">
         <label htmlFor="lv-query">公开搜索词</label>
@@ -323,7 +373,7 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
         填入建议公开词「{job.runs[0].discovery?.search}」</button>}
       {query.trim()&&<label className="live-feed-toggle"><input type="checkbox" checked={conditional} onChange={e=>setConditional(e.target.checked)}/>仅在发现异常、成本机会或相关事件时搜索</label>}
       <div id="lv-public" className="live-fine">选填。搜索词发给必应。仅填可公开的关键词和网址。</div>
-      <ResearchSettings value={research} onChange={setResearch}/></>}
+      <ResearchSettings value={research} onChange={setResearch} onCustomize={()=>customize(true)}/></>}
     </fieldset>
     </section>
     <aside className={standalone?'panel lv-schedule':'lv-schedule'}>
@@ -343,16 +393,24 @@ function JobForm({sessionRev,job,submit,busy,cancel,error,clearError,conflict,dr
     </fieldset>
     <LivePlan feed={feed} workspace={workspace} workFile={work.selected} onFileChange={onFileChange} notes={notes} addresses={urls} query={publicQuery}
       conditional={conditional} policy={!!policy} bid={!!bid} crm={!!crm} research={research} minutes={everyMinutes} calendar={calendar}
-      review={review} paused={job?.status==='paused'}/>
+      review={review} paused={job?.status==='paused'} suggested={!!proposal}/>
     {workspace&&<WorkSourceConsent work={work} online={!!(urls.length||publicQuery||research)} disabled={busy||checkingOrigin||!!conflict}/>}
     {conflict?<div role="alert" className="live-warning">职责设置或授权已在别处变更。你的草稿还在，请先复制需保留的内容，再关闭查看最新状态。</div>
       :(invalid||error)&&<div role="alert" className="live-error"><AlertCircle size={16}/>{invalid||error}</div>}
+    {embedded&&!proposal&&!error&&!invalid&&needsSource&&<p className="live-fine">可添加一份本机资料、选择工作文件，或填写公开网址或搜索词。</p>}
     <div className="actions-row end live-actions">
-      {cancel&&<button className="btn" type="button" disabled={busy} onClick={()=>{if(!job&&!keepDraft)dutyDraft.save(owner,undefined);cancel()}}>取消</button>}
+      {cancel&&<button className="btn" type="button" disabled={busy} onClick={()=>{if(!embedded&&!job&&!keepDraft)dutyDraft.save(owner,undefined);cancel()}}>取消</button>}
       {!job&&!watching&&!research&&!policy&&!bid&&!crm&&!query.trim()&&!urls.length&&!!notes.trim()&&
-        <InspectionButton kind="notes" rev={sessionRev} input={{goal,notes}} disabled={busy||checkingOrigin||uploading||notes.length>30000||goal.trim().length<2}/>}
-      <button className="btn primary" type="submit" disabled={busy||checkingOrigin||uploading||conflict||!!calendar&&!isCalendarSchedule(calendar)||(!watching&&notes.length>30000)||workspace&&!work.grant}>{busy||checkingOrigin?<LoaderCircle size={16} className="spin"/>:<ArrowRight size={16}/>}{!job?'开始调查':job.status==='paused'?'保存资料，保持暂停':'保存并重新调查'}</button>
+        <InspectionButton kind="notes" rev={sessionRev} input={{goal,notes}} disabled={busy||checkingOrigin||uploading||notes.length>30000||goal.trim().length<2}
+          follow={!calendar&&!review&&Number.isInteger(everyMinutes)&&everyMinutes>=1&&everyMinutes<=10080?
+            {cadence:cadence(everyMinutes),start:()=>form.current?.requestSubmit()}:undefined}/>}
+      <button className={proposal?'btn':'btn primary'} type="submit" disabled={blocked||(embedded||!!proposal)&&(goal.trim().length<2||needsSource)}>
+        {busy||checkingOrigin?<LoaderCircle size={16} className="spin"/>:<ArrowRight size={16}/>}
+        {embedded?'确认开始跟进':!job?'开始调查':job.status==='paused'?'保存资料，保持暂停':'保存并重新调查'}
+      </button>
     </div>
+    {proposal&&<ResearchOffer key={goal} offer={proposal} schedule={schedule} advance={watching&&onFileChange} disabled={!!blocked||!schedule}
+      onEdit={()=>{setInvalid('');if(workspace)work.confirm(false)}}/>}
     </aside>
     {imports.dialog}
   </form>
@@ -478,7 +536,7 @@ function ToolPanel({job,busy,approve}:{job:LiveJob;busy:boolean;approve:()=>void
     {active&&<div className="live-tool-action">
       {ok?<button className="btn" disabled={busy||!tool.program} onClick={()=>setFailedVersion(downloadTool(job)?'':tool.version)}><Download size={16}/>导出工具</button>
         :<button className="btn primary" disabled={busy} onClick={approve}><Check size={16}/>批准并复算</button>}
-      <p className="live-fine">{!ok?'目前只做预览。批准后才会在后续调查中复用此版本。':tool.program
+      <p className="live-fine">{!ok?localSnapshot(job)?'点击后立即复算，后续调查会复用本版规则。':'目前只做预览。批准后才会在后续调查中复用此版本。':tool.program
         ?'离线 HTML 内含字段名、关注词和规则，不含原始数据。导出后可独立运行，请妥善保管。':'此版本缺少离线规则，请先复查。'}</p>
       {ok&&failedVersion===tool.version&&<p role="alert" className="live-error">规则不完整或含网址，未导出。请检查资料后复查。</p>}
     </div>}
@@ -587,7 +645,7 @@ function JobCard({job,busy,run,show,submit,sessionRev,actor}:{submit:Submit;sess
         {job.feed&&<FeedCard job={job}/>}
         {(job.workFile||job.bindingLost)&&<WorkSourceCard job={job}/>}
         {!stopped&&<Notebook job={job} submit={submit} busy={busy} sessionRev={sessionRev} actor={actor}/>}
-        <ToolPanel job={job} busy={busy} approve={()=>show({kind:'review',action:'approve',job})}/>
+        <ToolPanel job={job} busy={busy} approve={()=>localSnapshot(job)?run('approve'):show({kind:'review',action:'approve',job})}/>
         {job.runs.length>0&&<section className="panel live-history">
           <div className="live-line"><h2><History size={18} className="live-panel-icon"/>调查历史</h2><span className="live-fine">最近 {job.runs.length} 轮</span></div>
           {job.runs.map((r,i)=><button key={r.at} onClick={()=>show({kind:'history',job,run:r})}>
@@ -662,6 +720,7 @@ export function Live({sessionRev,actor}:Props){
     }finally{if(reader.current===ticket)reader.current=null}
   },[sessionRev])
   const jobs=state?.jobs??[]
+  const localJobs=jobs.filter(j=>j.status==='active'&&localSnapshot(j))
   useEffect(()=>{
     if(!draft||!state)return
     if(!jobs.length)pinEditor(true)
@@ -774,6 +833,22 @@ export function Live({sessionRev,actor}:Props){
       if(!ticket.signal.aborted){setBusy(false);writer.current=null}
     }
   }
+  async function recheckLocal(){
+    // Keep the list and revisions from the click. If a job is edited (e.g.
+    // to add a web source), the server rejects its old revision. Never retry
+    // that job using the new scope or automatically replay earlier requests.
+    const owner=workspaceOwner()
+    let sent=0
+    for(const {id,rev} of localJobs){
+      if(workspaceOwner()!==owner||writer.current)return
+      if(!await submit({op:'run',id,rev})){
+        if(sent&&workspaceOwner()===owner)setNotice('已安排 '+sent+' 项复查，后续操作已停止。')
+        return
+      }
+      sent++
+    }
+    setNotice('已安排 '+sent+' 项本地资料复查。')
+  }
   if(!state)return failure?<div className="panel no-access"><AlertCircle size={24}/><h2>暂时无法读取职责</h2><p>{failure}</p><button className="btn" onClick={()=>void load()}>重试</button></div>:<Loading/>
   const close=()=>{
     if(busy||checking)return
@@ -814,6 +889,10 @@ export function Live({sessionRev,actor}:Props){
         <select id="lv-selected" value={job.id} onChange={e=>{setSelected(e.target.value);setProblem('');setNotice('')}} disabled={busy}>
           {jobs.map(j=><option key={j.id} value={j.id}>{statusFor(j)}　{j.goal}</option>)}
         </select>
+        {localJobs.length>1&&<button className="btn" type="button" onClick={()=>void recheckLocal()} disabled={busy||!!failure}
+          title="仅复查持续跟进中的已导入资料，跳过文件、联网来源和专项核验。">
+          <RefreshCw size={15}/>复查 {localJobs.length} 项本地资料
+        </button>}
       </div>}
       <JobCard actor={actor} sessionRev={sessionRev} submit={submit} job={job} key={job.id} busy={busy} run={op=>void submit({id:job.id,rev:job.rev,op})} show={show}/>
     </>}

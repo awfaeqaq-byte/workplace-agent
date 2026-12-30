@@ -139,17 +139,20 @@ test('腾讯会议 · 禁止其他应用启用和网页注入发言人',async t=
   assert.equal(h.stats().launched,0)
 })
 
-for(const mode of ['tencent','ax-denied','hints-off'])test('腾讯会议 · '+mode+' 只为本人选择的本场音轨标注姓名',async t=>{
+for(const mode of ['tencent','ax-denied','hints-off'])test('腾讯会议 · '+mode+' 默认匹配发言人，尊重仅收音请求和系统权限',async t=>{
   const h=await serve(mode,{...target,bundle:'com.tencent.meeting'})
   t.after(async()=>{await h.stop(h.id);await h.app.close()})
   assert.equal(h.option.speakerHints,true)
-  const stream=await h.post({...h.start,...mode!=='hints-off'?{speakerHints:true}:{}})
+  const stream=await h.post(mode==='hints-off'?{...h.start,speakerHints:false}:h.start)
   assert.equal(stream.status,200)
   for(let n=0;n<45&&!h.lines.length;n++)await wait(15)
   await h.post({op:'finish',lease:h.lease})
   const report=await stream.text()
   assert.equal(h.lines.length,1)
   assert.equal(h.lines[0].speaker,mode==='tencent'?'林岚':undefined)
+  const events=report.trim().split('\n').map(row=>JSON.parse(row))
+  assert.deepEqual(events.filter(e=>['heard','finished'].includes(e.state)).map(e=>e.labeled),
+    mode==='tencent'?[1,1]:mode==='ax-denied'?[0,0]:[undefined,undefined])
   assert.doesNotMatch(report,/林岚|周五核对|张明/)
   if(mode==='ax-denied')assert.match(report,/辅助功能/)
   if(mode==='hints-off')assert.doesNotMatch(report,/辅助功能|发言人/)
@@ -197,6 +200,17 @@ test('Mac 听会 · 相同 PID 的应用重启后原来的授权失效',async t=
   h.room.state='revoked'
   assert.equal((await h.post({op:'list'})).status,409)
   assert.deepEqual(h.stats(),{launched:0,ended:0})
+})
+for(const mode of ['tail','changed'])test('Mac 听会 · '+mode+' 暂停重选替换一次性凭据，只为同一进程保留识别标记',async t=>{
+  const h=await serve(mode)
+  t.after(async()=>{await h.stop(h.id);await h.app.close()})
+  const [next]=(await (await h.post({op:'list'})).json()).apps
+  assert.ok(next.instance)
+  assert.notEqual(next.choice,h.option.choice)
+  assert.equal(next.instance===h.option.instance,mode==='tail')
+  assert.equal((await h.post({...h.start,choice:next.instance})).status,422)
+  assert.equal((await h.post(h.start)).status,409)
+  assert.equal(h.stats().launched,0)
 })
 for(const mode of ['delayed','restricted','empty'])test('Mac 听会 · '+mode+' 不会写入已撤销或受限的文本',async t=>{
   const h=await serve(mode)

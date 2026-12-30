@@ -224,8 +224,23 @@ test('同一个资料选择接口使用模型提议，明确选择仅对话时�
   })
   assert.equal(plan.desk,'pricing')
   readOnly('核对一下那笔数字',plan)
+  for(const text of ['我叫星舟','我负责的是 Runtime','我喜欢回答先给结论']){
+    await route({source:'auto',text:'继续核对'}, {...turn('general'),text},signal,async messages=>{
+      assert.ok(!JSON.stringify(messages).includes(text))
+      return JSON.stringify({desk:'general',action:'answer'})
+    })
+  }
   assert.equal((await route({source:'general',text:'我是谁'},prior,signal,async()=>assert.fail('已明确选择来源'))).desk,'general')
   for(const output of ['{"desk":"sales","action":"answer","extra":true}','{"desk":"sales","action":"answer","desk":"oa"}','{}']){
     await assert.rejects(route({source:'auto',text:'核实一下'},undefined,signal,async()=>output),/模型未能选择任务/)
   }
+})
+
+test('对话选路 · 提及多个业务时由模型选主来源，纯文稿不依赖固定动词',()=>{
+  const goal='对照交期评审和政策复核，哪个条款最值得注意？'
+  assert.equal(pick(goal,'policy').desk,'policy')
+  assert.equal(pick(goal,'meeting').desk,'meeting')
+  assert.equal(pick('继续，运费变动有多大？','pricing','answer',turn('sales')).desk,'pricing')
+  assert.equal(pick('来一份三分钟路演开场白','general','write').wantsText,true)
+  readOnly('先别写',pick('先别写，聊聊路演方向','general','write'))
 })

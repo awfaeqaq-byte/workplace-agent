@@ -146,9 +146,12 @@ export async function today(pool:Pool,s:Context,noticeVersions?:Map<string,strin
     // routine scan must not bring an old suggestion back to the top.
     const {book,asOf}=await snapshot(c,s)
     view.quiet=inQuiet(book.settings,new Date(asOf))
-    const pending=book.entries.filter(e=>isCompanionPending(e,asOf))
-    if(pending.length&&!view.quiet)focus.push({id:'companion',title:pending.length+' 条个人建议等待核对',reason:'只有确认后才会记住',href:'#/companion',
-      area:'companion',at:pending.map(e=>e.remindAt??e.createdAt).sort().at(-1)!,level:'reply'})
+    const pending=book.entries.filter(e=>isCompanionPending(e,asOf,view.quiet))
+    const due=pending.flatMap(e=>e.remindAt?[e.remindAt]:[])
+    if(pending.length)focus.push({id:'companion',href:'#/companion',area:'companion',
+      title:due.length?due.length+' 条预约提醒已到时间':pending.length+' 条个人建议等待核对',
+      reason:due.length?(pending.length>due.length?'另有 '+(pending.length-due.length)+' 条建议待确认':'请在收件箱核对事项'):'只有确认后才会记住',
+      at:(due.length?due:pending.map(e=>e.createdAt)).sort().at(-1)!,level:due.length?'verify':'reply'})
     const schedule=new Map<string,number>()
     for(const entry of book.entries)if(isCompanionScheduled(entry,asOf)){
       const time=entry.remindAt

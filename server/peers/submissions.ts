@@ -36,7 +36,7 @@ export function checkSubmission(device:Device,revision:number,cmd:Command){
   const expired='这次操作已过期，请刷新并重新确认。'
   if(issuedAt<=now-lifetime||issuedAt>now+60_000)fail(409,expired)
   const fields=cmd.op==='investigate'?[cmd.id,cmd.source]:cmd.op==='delegate'?
-    [cmd.from,cmd.source,cmd.mode]:cmd.op==='autonomy'?[cmd.from,cmd.source,cmd.id]:[cmd.from,cmd.question,cmd.answer]
+    [cmd.from,cmd.source,cmd.mode]:cmd.op==='autonomy'?[cmd.from,cmd.source,cmd.id,...(cmd.term?[cmd.term]:[])]:[cmd.from,cmd.question,cmd.answer]
   const fingerprint=createHash('sha256').update(JSON.stringify([revision,id,issuedAt,cmd.op,...fields])).digest('hex')
   const history=device.submissions
   const previous=history?.entries.find(entry=>entry.id===id)

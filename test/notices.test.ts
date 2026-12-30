@@ -37,6 +37,24 @@ test('按新事件重新通知，静默复查不重复提醒，改期和新提�
   assert.notEqual(eventId(watch,'1/'),eventId(watch,'2/'))
 })
 
+test('对话站内提醒可显示，已授权外部渠道也不统计',async()=>{
+  const {api,calls,messages}=scenario()
+  messages.items.push(message('chat'))
+  messages.localOnly=new Set(['chat'])
+  messages.quiet=true
+  messages.quietUnread=1
+  await api.tick()
+  assert.equal(calls.length,0)
+  messages.quiet=false
+  delete messages.quietUnread
+  await api.tick()
+  assert.equal(calls.length,0)
+  messages.items.push(message('ordinary'))
+  await api.tick()
+  assert.deepEqual(calls.map(c=>c.count),[1])
+  await api.close()
+})
+
 test('屏蔽存量、勿扰时保留，醒来仅合并新未读，并发轮询和一分钟内不重复',async()=>{
   const {api,calls,messages,advance}=scenario()
   await api.tick()

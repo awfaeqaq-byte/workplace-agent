@@ -10,7 +10,7 @@ import {home,publicAddress,resolvePublic} from '../agent/network.ts'
 import {sensitive} from '../chat/content.ts'
 import {linkCarriesCredential} from '../upstream/orca/support.ts'
 import {desktopAddress,type DesktopInput,type DesktopObservation,type FeedResult} from '../../shared/desktop.ts'
-import {DesktopObserver,navigateObserved,unseen,type Visit} from './observe.ts'
+import {DesktopObserver,navigateObserved,unseen,type Visit,type ReadRequest,type ExternalRead} from './observe.ts'
 import {controlFeed,feedSequence} from './feed.ts'
 import {visibleGate} from './handoff.ts'
 import {publicSearchTarget,sameDesktopSite,SearchUnavailable,siteSearch} from './search.ts'
@@ -373,8 +373,8 @@ export class LocalDesktopBrowser{
       }catch{throw Error('画面已变化或操作未完成，请核对当前页面后重试。')}
     })
   }
-  observe(view:string,target?:string,signal?:AbortSignal,visited?:Visit):Promise<DesktopObservation>{
-    return this.inspectScreen(view,{target,visited},signal)
+  observe(view:string,target?:string,signal?:AbortSignal,visited?:Visit,external?:ExternalRead):Promise<DesktopObservation>{
+    return this.inspectScreen(view,{target,visited,external},signal)
   }
   retainDocument(view:string){
     return this.display?.retain(view)
@@ -492,7 +492,7 @@ export class LocalDesktopBrowser{
       return target.ref
     })
   }
-  private inspectScreen(view:string,request:{target?:string;ref?:string;visited?:Visit},signal?:AbortSignal,
+  private inspectScreen(view:string,request:ReadRequest,signal?:AbortSignal,
     visual?:()=>Promise<LinkBox>){
     return this.serialize(async()=>{
       const context=this.context

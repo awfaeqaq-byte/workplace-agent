@@ -9,7 +9,7 @@ export class AgentSession{
   private timer?:NodeJS.Timeout
   private notes?:{thread:string;rev:number;items:{goal:string;result:string}[];until:number}
   private clearNotes?:NodeJS.Timeout
-  private question?:{rev:number;thread:string;view?:string;goal:string;question:string;until:number}
+  private question?:{rev:number;thread:string;view?:string;goal:string;question:string;until:number;memoryScope?:string}
   private clearQuestion?:NodeJS.Timeout
 
   clear(){
@@ -28,17 +28,20 @@ export class AgentSession{
   }
   // An unanswered question belongs to the next decision on this document.
   // It cannot become a successful receipt or augment the user's tool grants.
-  rememberQuestion(rev:number,thread:string|undefined,view:string|undefined,goal:string,question:string){
+  rememberQuestion(rev:number,thread:string|undefined,view:string|undefined,goal:string,question:string,memoryScope?:string){
     this.forgetQuestion()
     if(!thread||!safe(goal)||!safe(question)||/@e\d+/u.test(goal+question)||goal.length>180||question.length>350)return
-    const keep=5*60_000
-    this.question={rev,thread,view,goal,question,until:Date.now()+keep}
+    const keep=15*60_000
+    this.question={rev,thread,view,goal,question,until:Date.now()+keep,memoryScope}
     this.clearQuestion=setTimeout(()=>this.forgetQuestion(),keep).unref()
   }
-  takeQuestion(rev:number,thread?:string,view?:string){
+  takeQuestion(rev:number,thread?:string,view?:string,memoryScope?:string){
     const q=this.question
     if(!q||q.rev!==rev||q.thread!==thread||q.view!==view||q.until<=Date.now())return
     this.forgetQuestion()
+    // A model's clarification can quote the memory it just saw. Do not
+    // replay it unless the same records are still selected and authorized.
+    if(q.memoryScope&&q.memoryScope!==memoryScope)return
     return {goal:q.goal,question:q.question}
   }
   propose(plan:AgentPlan,rev:number,ticket:string,thread?:string){
@@ -59,9 +62,9 @@ export class AgentSession{
   }
   remember(rev:number,thread:string|undefined,goal:string,result:string){
     if(!thread||!safe(goal)||!safe(result))return
-    const keep=15*60_000
+    const keep=60*60_000
     const note={goal:goal.slice(0,180).toWellFormed(),result:result.slice(0,350).toWellFormed()}
-    const items=[...this.recent(rev,thread).slice(-2),note]
+    const items=[...this.recent(rev,thread).slice(-7),note]
     this.notes={rev,thread,items,until:Date.now()+keep}
     clearTimeout(this.clearNotes)
     this.clearNotes=setTimeout(()=>{this.notes=undefined},keep).unref()

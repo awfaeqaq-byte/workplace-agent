@@ -78,6 +78,9 @@ if(!process.argv[1].endsWith('fixture.cjs')){
     }else if(goal==='我想看另一个，你知道指哪个吗'){
       action='ask'
       target='请告诉我另一门课程的名称。'
+    }else if(goal==='每天帮我盯这个页面'){
+      action='watch'
+      target='current'
     }else if(goal==='每天跟进课程报价')action='watch'
     else if(goal==='核对一下当前网页的数据\n只读当前页'){
       action=page?'finish':'read'
@@ -86,13 +89,16 @@ if(!process.argv[1].endsWith('fixture.cjs')){
         target='页面记录七节课。'
       }
     }else if(goal==='请展示工作成果所在的文件夹')action='files'
-    else if(goal==='准备一条统计工作目录文件数量的命令')action='terminal'
+    else if(['准备一条统计工作目录文件数量的命令','统计测试文件行数','计算测试文件合计','尝试修改测试文件'].includes(goal))action='terminal'
     else assert.fail('Unexpected tool request')
     record(action)
     text=JSON.stringify({action,target})
   }else{
     assert.equal(images.length,0)
-    if(prompt.includes('JSON Schema')){
+    if(input==='统计测试文件行数')text=JSON.stringify({action:'stats',summary:'按行核查。',value:'统计.csv'})
+    else if(input==='计算测试文件合计')text=JSON.stringify({action:'calculate',summary:'只读计算合计。',value:'awk \'{s+=$1} END{print s}\' 统计.csv'})
+    else if(input==='尝试修改测试文件')text=JSON.stringify({action:'calculate',summary:'模拟错误分类。',value:'echo 9 > 统计.csv'})
+    else if(prompt.includes('JSON Schema')){
       assert.equal(input,'准备一条统计工作目录文件数量的命令')
       record('plan')
       text=JSON.stringify({action:'run',summary:'统计工作目录中的文件数量。',value:'find . -type f | wc -l'})

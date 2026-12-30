@@ -10,6 +10,17 @@ const page='https://industry.org/production'
 const article='历史背景。'.repeat(75)+'工业生产月报，本期产量 300 件。'
 const data='产线,产量\n甲,3\n甲,5'
 const reviewed='本次试算合计 8 [C]。行业产量为 300 件 [P1]。两者范围不同。'
+// These cases exercise evidence checks. Explicitly ask the model double to
+// choose public reading before calculation, then request a single review.
+function planned(ask:Options['ask'],finish=false):Options['ask']{
+  return async(messages,schema,tokens,signal)=>{
+    if(!schema)return ask(messages,schema,tokens,signal)
+    const available=(schema.properties as {action:{enum:string[]}}).action.enum
+    const action=['research','compute','author',finish?'finish':'review'].find(op=>available.includes(op))
+    assert.ok(action)
+    return JSON.stringify({action})
+  }
+}
 function setup(answer:string,body:string|null=article){
   const trace:Omit<TraceEntry,'at'>[]=[],requests:string[]=[],prompts:string[]=[]
   const controller=new AbortController()
@@ -26,19 +37,20 @@ function setup(answer:string,body:string|null=article){
   const input:Intent={goal:'按产线汇总产量',mode:'agent',model:'local',source:{kind:'note',text:data},
     public:{query:'工业生产',urls:[],confirmed:true}}
   const options:Options={input,material:{title:'本次提供的资料',value:data,version:'1'},
-    signal:controller.signal,net,step:async e=>{trace.push(e)},ask:async messages=>{
+    signal:controller.signal,net,step:async e=>{trace.push(e)},ask:planned(async messages=>{
       prompts.push(messages[1].content)
       return answer
-    }}
+    })}
   return {options,trace,requests,prompts,controller}
 }
 
-test('执行中心 · 只取回检索摘要时不分配原文编号，不计算或询问模型',async()=>{
+test('执行中心 · 模型选择先查原文，只取回检索摘要时不分配原文编号、不计算或生成答复',async()=>{
   const {options,trace,requests,prompts}=setup('产量 999 件 [P1]。',null)
   await assert.rejects(runAgent(options),/未取得可核查的公开原文/)
   assert.equal(requests.length,2)
   assert.equal(requests[1],page)
   assert.equal(prompts.length,0)
+  assert.deepEqual(trace.map(e=>e.tool).slice(0,4),['scope','model','plan','research'])
   assert.ok(trace.some(e=>e.tool==='research'&&e.status==='skip'&&e.detail.includes('摘要')))
   assert.ok(!trace.some(e=>e.source||e.tool==='sandbox'||e.tool==='finish'))
 })
@@ -47,7 +59,7 @@ test('执行中心 · 计算和公开查证共用一次复核，首个原文编�
   const {options,trace,requests,prompts}=setup(reviewed)
   const result=await runAgent(options)
   assert.equal(result.answer,reviewed)
-  assert.equal(result.modelCalls,1)
+  assert.equal(result.modelCalls,4)
   assert.equal(prompts.length,1)
   assert.equal(requests.length,2)
   const prompt=JSON.parse(prompts[0])
@@ -60,7 +72,7 @@ test('执行中心 · 计算和公开查证共用一次复核，首个原文编�
   assert.equal(refs[0].detail,article)
   assert.equal(prompt.public,refs[0].title+'\n'+refs[0].detail+'\n')
   assert.doesNotMatch(prompts[0],/999|必应检索摘要/)
-  assert.deepEqual(trace.filter(e=>['model','plan','review','finish'].includes(e.tool)).map(e=>e.tool),['model','review','finish'])
+  assert.deepEqual(trace.filter(e=>['model','plan','review','finish'].includes(e.tool)).map(e=>e.tool),['model','plan','model','plan','model','plan','model','review','finish'])
 })
 
 test('执行中心 · 只引用一方或在文末孤立列号，保留原始摘录和试算，不采纳草稿',async()=>{
@@ -115,7 +127,7 @@ test('执行中心 · 提供核对样例时，模型不能直接交文字跳过�
   options.input.goal='结合行业原文分析本表'
   options.input.examples=[{input:'产线,产量\n乙,17',expected:'17'}]
   const requests:number[]=[]
-  options.ask=async(messages,schema,tokens)=>{
+  options.ask=planned(async(messages,schema,tokens)=>{
     assert.equal(schema,undefined)
     requests.push(tokens)
     const context=JSON.parse(messages[1].content)
@@ -123,7 +135,7 @@ test('执行中心 · 提供核对样例时，模型不能直接交文字跳过�
     assert.equal(context.computed,'[C] 8')
     assert.match(context.public,/300 件/)
     return reviewed
-  }
+  })
   const result=await runAgent(options)
   assert.deepEqual(requests,[1050,760])
   assert.equal(result.checks,1)
@@ -211,13 +223,13 @@ test('执行中心 · 错误引用仅修正一次，资料不增加，坏答复�
   for(const corrected of [true,false]){
     const {options,trace,requests}=setup(wrong)
     const payloads:string[]=[]
-    options.ask=async messages=>{
+    options.ask=planned(async messages=>{
       assert.ok(!JSON.stringify(messages).includes('上一条错误记录应被丢弃'))
       payloads.push(messages[1].content)
       return corrected&&payloads.length>1?reviewed:wrong
-    }
+    })
     const result=await runAgent(options)
-    assert.equal(result.modelCalls,2)
+    assert.equal(result.modelCalls,5)
     assert.equal(payloads[0],payloads[1])
     assert.equal(requests.length,2)
     assert.equal(trace.filter(e=>e.tool==='sandbox'&&e.status==='ok').length,1)
@@ -249,14 +261,14 @@ test('执行中心 · 纯文本样例原样送入编程阶段，核对通过才�
   options.material.value=value
   options.input.examples=[{input:'产量为17件。',expected:'17'}]
   const samples:string[]=[]
-  options.ask=async messages=>{
+  options.ask=planned(async messages=>{
     const context=JSON.parse(messages[1].content)
     if(context.examples){
       samples.push(context.examples[0].input)
       return 'return text.match(/[0-9]+/g).reduce((n,v)=>n+Number(v),0)'
     }
     return reviewed
-  }
+  })
   const result=await runAgent(options)
   assert.deepEqual(samples,['产量为17件。'])
   assert.equal(result.checks,1)
@@ -276,10 +288,11 @@ test('执行中心 · 直接提供搜索页地址不能把标题当作原始材�
 })
 
 test('执行中心 · 无公开授权时仍可本地结束，不外查也不追加复核请求',async()=>{
-  const {options,requests,trace,prompts}=setup('{"action":"finish"}')
+  const {options,requests,trace}=setup('')
   delete options.input.public
+  options.ask=planned(async()=>assert.fail('直接结束不能追加复核请求'),true)
   const result=await runAgent(options)
-  assert.equal(prompts.length,1)
+  assert.equal(result.modelCalls,2)
   assert.deepEqual(requests,[])
   assert.match(result.computed!,/"合计": 8/)
   assert.ok(!trace.some(e=>e.tool==='research'||e.tool==='review'))

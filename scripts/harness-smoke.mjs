@@ -49,8 +49,11 @@ try{
   console.log(JSON.stringify({model,modelCalls:result.modelCalls,checks:result.checks,computed:JSON.parse(result.computed),
     simulatedPages:requests.length,adopted,citations:result.answer?.match(/\[(?:C|D|P\d+)\]/g),issue:evidence?.detail}))
   assert.deepEqual(requests,[page])
-  assert.equal(result.modelCalls,1+trace.filter(e=>e.tool==='repair').length)
-  assert.ok(result.modelCalls<=2)
+  const plans=trace.filter(e=>e.tool==='plan')
+  assert.ok(plans.some(e=>e.status==='ok'))
+  assert.equal(result.modelCalls,trace.filter(e=>e.tool==='model').length)
+  assert.equal(result.modelCalls,plans.length+1+Number(trace.some(e=>e.tool==='author'))+trace.filter(e=>e.tool==='repair').length)
+  assert.ok(result.modelCalls<=10)
   assert.equal(result.checks,1)
   assert.deepEqual(JSON.parse(result.computed),[{组:'北仓',合计:29,记录数:2}])
   assert.equal(adopted,true,'模型草稿未通过逐项核对，已保留原始材料。')

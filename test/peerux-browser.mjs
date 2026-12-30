@@ -1,4 +1,4 @@
-// Mount just the two peer surfaces. All mailbox responses and clipboard writes
+// Mount just the peer surfaces. All mailbox responses and clipboard writes
 // stay in this disposable browser context, including the synthetic invitation.
 import assert from 'node:assert/strict'
 import {mkdtempDisposable,readFile,writeFile,symlink} from 'node:fs/promises'
@@ -18,8 +18,11 @@ test('小组 · 核对入组地址、邀请权限、来信处理人和离线状�
     import './src/handoff.css'
     import {PeerPanel} from './src/PeerPanel.tsx'
     import {PeerConversation} from './src/PeerConversation.tsx'
+    import {PeerContacts} from './src/PeerContacts.tsx'
     createRoot(document.querySelector('main')).render(location.pathname==='/chat'
-      ? <PeerConversation name="bob" self="alice" sessionRev={1} onClose={()=>{}} onUpdate={()=>{}}/>
+      ? <><PeerContacts revision={1} compact={false} active={{self:'alice',name:'bob'}}/>
+        <PeerConversation name="bob" self="alice" sessionRev={1} onClose={()=>{}}
+          onUpdate={()=>window.dispatchEvent(new Event('nexus-peers-changed'))}/></>
       : <div className="live-page ho-page peer-page"><PeerPanel dedicated actor="director" sessionRev={1}/></div>)
   `)
   await build({root:tmp.path,configFile:false,define:{"process.env.NODE_ENV":"'production'"},envDir:false,publicDir:false,logLevel:'error',
@@ -31,6 +34,7 @@ test('小组 · 核对入组地址、邀请权限、来信处理人和离线状�
     const empty={enabled:true,origin:'',tickets:[],peers:[]}
     const group={...empty,name:'alice',peers:['bob'],origin,canInvite:false}
     let box=empty
+    let contact={name:'bob',pending:1,last:'received'}
     const page=await browser.newPage({viewport:{width:320,height:700},serviceWorkers:'block'})
     const errors=[],writes=[]
     page.setDefaultTimeout(4000)
@@ -41,6 +45,8 @@ test('小组 · 核对入组地址、邀请权限、来信处理人和离线状�
       if(url.origin!==base){errors.push('external');return route.abort()}
       if(url.pathname==='/ui.js')return route.fulfill({body:js,contentType:'text/javascript'})
       if(url.pathname==='/ui.css')return route.fulfill({body:css,contentType:'text/css'})
+      if(url.pathname==='/v1/chat/peers/contacts')
+        return route.fulfill({json:{enabled:true,name:'alice',contacts:[contact]}})
       if(url.pathname==='/v1/chat/peers'){
         if(req.method()==='POST')writes.push(req.postDataJSON())
         return route.fulfill({json:box})
@@ -98,6 +104,7 @@ test('小组 · 核对入组地址、邀请权限、来信处理人和离线状�
     await fits()
     box={...box,delegate:{id:'once',from:'bob',source:'runtime',mode:'review',expires:now+3600000}}
     await page.goto(base+'/chat')
+    await btn('联系 bob，1 条待答复').waitFor()
     await btn('1 条待我答复').click()
     assert.equal(await btn('自主协作').getAttribute('aria-description'),'管家仅拟稿，由我答复')
     assert.equal(await page.locator('article:focus').getAttribute('data-ticket'),'manual')
@@ -109,7 +116,10 @@ test('小组 · 核对入组地址、邀请权限、来信处理人和离线状�
       {id:'manual',peer:'bob',state:'thinking',detail:'核对授权',updated:now},
       {id:'sent',peer:'bob',state:'waiting',detail:'核对追问回执',updated:now}
     ]}}
+    contact={name:'bob',pending:0,last:'automatic'}
     await btn('刷新对话').click()
+    await btn('联系 bob，我的管家处理中').waitFor()
+    assert.equal(await page.locator('.pr-meta b').count(),0)
     await btn('取消自动追问').waitFor()
     assert.equal(await btn('答复').count(),0)
     assert.equal(await btn('1 条待我答复').count(),0)

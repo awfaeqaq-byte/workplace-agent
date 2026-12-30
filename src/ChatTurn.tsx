@@ -163,6 +163,7 @@ export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,
           {done&&!computer&&done.desk!=='general'&&<a href={'#/'+done.desk} title="打开对应工作台">{sources[done.desk]}<ArrowUpRight size={13}/></a>}
           {done&&Number.isFinite(at)&&<time dateTime={done.created}>{stamp.format(at)}</time>}
         </div>
+        {done?.reminder&&<a className="nx-saved" href={'#/companion?tab=scheduled&item='+encodeURIComponent(done.reminder.id)}>查看、改期或取消提醒<ArrowUpRight size={14}/></a>}
         <Notes steps={turn.steps} refs={turn.refs} elapsed={done?.elapsed}/>
         {!turn.output&&!done&&turn.steps.length<=1&&<div className="nx-pending" role="status">{turn.steps.at(-1)?.detail||'正在接收你的任务'}<i/><i/><i/></div>}
         {turn.steps.some(s=>s.title==='等待演示员推进时钟')&&<a className="nx-saved" href="#/sales">查看跟进进度<ArrowUpRight size={14}/></a>}

@@ -162,7 +162,7 @@ export function useChatNotices(revision:number,enabled:boolean,navigation:Naviga
       setBusy(false)
     }
   }
-  const count=view&&!view.quiet?view.unread:0
+  const count=view?.quiet?view.quietUnread??0:view?.unread??0
   const paging=view?.paging
   const first=view?.first??view?.items[0]
   const button=<>
@@ -175,7 +175,7 @@ export function useChatNotices(revision:number,enabled:boolean,navigation:Naviga
           <button type="button" disabled={busy} onClick={()=>{setError('');void sync()}}><RefreshCw size={14}/>刷新</button></div>
         {error&&<p role="alert">{error}</p>}
         {view&&<>
-          {view.quiet&&<p>当前处于勿扰时段。未读提醒保留在这里，恢复后再按需推送。</p>}
+          {view.quiet&&<p>勿扰时段只在站内提示你约好的提醒。其他消息可在这里查看。</p>}
           {view.channels.mac.available||view.channels.wecom.available?<details className="nt-settings">
             <summary>通知渠道 <span>{[view.channels.mac,view.channels.wecom].filter(c=>c.enabled).length} 个已开启</span></summary>
             <p>只推送开启后的新提醒数量，不含事项内容。关闭网页后仍可推送，切换岗位或重启服务后需要重新开启。送达未确认时不会自动重发。渠道受理并不代表本人已读。</p>

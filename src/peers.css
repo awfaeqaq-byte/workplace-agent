@@ -79,7 +79,7 @@
 .peer-studio input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--green)}
 
 /* Shared by the contact thread and the group mailbox, including portal dialogs. */
-.pa-open,.pa-group,.pa-progress,.pa-grant b,.pa-target span{display:flex;align-items:center;gap:7px}
+.pa-open,.pa-group,.pa-progress,.pa-grant b{display:flex;align-items:center;gap:7px}
 .pa-open{min-height:36px;border:1px solid var(--rule);background:white;border-radius:9px;padding:6px 11px;
   font-size:13px;color:var(--green);font-weight:550;white-space:nowrap}
 .pa-open[data-enabled],.pa-open:not(:disabled):hover{background:var(--light);border-color:#b0d7c6}
@@ -99,7 +99,6 @@
 .pa-settings blockquote{padding:8px 12px;border-left:2px solid #b3d7c7;background:#f5f8f6;
   max-height:20dvh;overflow:auto;white-space:pre-wrap;color:var(--text)}
 .pa-grant,.pa-follow-preview{background:#f0f8f4;color:var(--text);padding:13px 15px;border-radius:11px}
-.pa-target input{margin:0;width:17px;height:17px}
 .pa-grant b,.pa-follow-preview b{color:var(--green)}
 .pa-follow-preview{font-size:13px;line-height:1.65;gap:5px}
 .pa-follow-preview strong{font-size:14px;color:var(--ink)}

@@ -139,7 +139,16 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
     if(old){stop(old.run);b.work=b.work?.filter(w=>w.id!==id)}
   }
   function enqueue(b:B,t:Ticket,box:Mail,grant:NonNullable<Owner['delegate']>){
-    if(!investigate||(b.work?.length??0)+(b.delegate?1:0)>=limit||b.work?.some(w=>w.id===t.id))return false
+    if(!investigate||b.work?.some(w=>w.id===t.id))return false
+    if((b.work?.length??0)+(b.delegate?1:0)>=limit){
+      // The relay still holds the answer and the grant retains its claim.
+      // Recycle only the oldest confirmed standing delivery, never a draft,
+      // manual job, one-shot delegation or a receipt still awaiting delivery.
+      const oldest=b.work?.filter(w=>w.standing&&w.automatic&&w.status==='sent')
+        .sort((a,b)=>a.updated-b.updated)[0]
+      if(!oldest)return false
+      drop(b,oldest.id)
+    }
     b.work=[...b.work??[],{...task(t,box,b,grant.revision,grant.source,grant),standing:true}]
     return true
   }
@@ -183,16 +192,35 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
     return dirty
   }
   // A read must never queue work, claim a delegation or persist a change.
+  function visibleWork(b:B,box:Mail,rev:number){
+    const now=Date.now()
+    return (b.work??[]).filter(w=>{
+      const t=box.tickets.find(ticket=>ticket.id===w.id)
+      return t&&valid(t,box,b)&&!expired(w,rev,now)&&matches(t,w,b,box)&&
+        (!w.standing||io.permitsWork(b,w,t,box))
+    })
+  }
+  function contactWork(b:B,box:Mail,rev:number){
+    return visibleWork(b,box,rev).map(w=>{
+      // Mirror recovery of interrupted investigations without mutating them.
+      if(w.status==='running'&&w.run!==active?.run)return {...w,status:'failed' as const}
+      if(w.status==='confirming'){
+        const copy={...w}
+        releaseResult(copy)
+        return copy
+      }
+      return w
+    })
+  }
   // The relay has no reply timestamp. Only use a known local update or the
   // original request time; never replace either with the polling time.
   function tasks(b:B,box:Mail,rev:number):PeerTask[]{
     const items:PeerTask[]=[]
-    const now=Date.now()
+    const available=visibleWork(b,box,rev)
     for(const t of box.tickets){
       if(!valid(t,box,b)||!t.question.trim()||(t.status==='answered')!==!!t.answer?.trim())continue
       const sent=t.from===b.name
-      const work=b.work?.find(w=>w.id===t.id&&!expired(w,rev,now)&&matches(t,w,b,box)&&
-        (!w.standing||io.permitsWork(b,w,t,box)))
+      const work=available.find(w=>w.id===t.id)
       const step=work?.status==='running'&&work.run!==active?.run?
         {state:'failed' as const,detail:'上次调查已中断，请重新发起'}:nextStep(sent,t.status==='answered',work)
       items.push({id:'peer:'+t.id,source:'peer',title:(sent?'向队友提问':'队友来信')+' · '+t.id.slice(0,6),
@@ -324,5 +352,5 @@ export function workRuntime<B extends Owner>(io:IO<B>,investigate?:Investigate){
       .finally(()=>{if(active?.run===run)active=undefined})
     active={run,controller,done}
   }
-  return {manage,enqueue,pump,snapshot,tasks,expire,reconcile,drop,stop,wait:()=>active?.done}
+  return {manage,enqueue,pump,snapshot,tasks,contactWork,expire,reconcile,drop,stop,wait:()=>active?.done}
 }

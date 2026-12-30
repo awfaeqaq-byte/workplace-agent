@@ -1,7 +1,7 @@
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import {offerWatch,watchPlan} from './watch-intent.ts'
 import {calendarLabel,calendarStamp,isCalendarSchedule} from '../shared/live-calendar.ts'
-import {companionGoal,type CompanionOrigin,type CompanionProgress} from '../shared/companion.ts'
+import {companionGoal,inboxLimit,type CompanionOrigin,type CompanionProgress} from '../shared/companion.ts'
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {AlarmClock,ArrowRight,BellOff,BookmarkCheck,CalendarClock,Check,ChevronDown,Clock3,FileText,History,Inbox,LockKeyhole,Plus,Quote,Search,Settings2,Trash2,X} from 'lucide-react'
 import {people,type Actor} from '../shared/flows.ts'
@@ -15,6 +15,12 @@ const tabs={pending:'待确认',scheduled:'已安排',started:'已建职责',sav
 const time=(s:string|number)=>{
   const d=new Date(s)
   return d.toLocaleString('zh-CN',{year:d.getFullYear()!==new Date().getFullYear()?'numeric':undefined,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+}
+const routeItem=()=>new URLSearchParams(location.hash.split('?')[1]).get('item')
+function showSettings(){
+  const panel=document.getElementById('cm-settings')
+  panel?.focus({preventScroll:true})
+  panel?.scrollIntoView({block:'start'})
 }
 function routeTab():Tab{
   const raw=new URLSearchParams(location.hash.split('?')[1]).get('tab')
@@ -60,7 +66,7 @@ export function CompanionBadge({sessionRev}:{sessionRev:number}){
     document.addEventListener('visibilitychange',refresh)
     return ()=>{ctrl.abort();clearInterval(timer);window.removeEventListener(changed,refresh);document.removeEventListener('visibilitychange',refresh)}
   },[sessionRev])
-  return data?.sessionRev===sessionRev&&data.count>0?<b className="live-badge" aria-label={data.count+' 条个人建议待确认'}>{data.count}</b>:null
+  return data?.sessionRev===sessionRev&&data.count>0?<b className="live-badge" aria-label={data.count+' 条收件箱事项待确认'}>{data.count}</b>:null
 }
 
 type Removal={op:'clear'}|{op:'withdraw'|'forget';id:string}
@@ -94,15 +100,21 @@ function ConfirmRemoval({action,view,busy,submit,close}:{action:Removal;view:Com
 
 function Settings({view,canChat,busy,submit,team}:{view:CompanionView;canChat:boolean;busy:boolean;submit:Submit;team?:boolean}){
   const s=view.settings
+  const offerCodex=view.canShareRecall&&!s.planningRecall
   const [from,setFrom]=useState(s.from),[to,setTo]=useState(s.to)
   const [erase,setErase]=useState(false)
   async function update(part:Partial<CompanionSettings>){
     const settings={...s,...part}
-    if(part.externalRecall)settings.recall=true
+    if(part.externalRecall){
+      settings.recall=true
+      settings.planningRecall=true
+    }
+    if(!s.recall&&part.recall&&!part.externalRecall)delete settings.externalRecall
     if(part.recall===false&&settings.externalRecall)settings.externalRecall=false
+    if(!settings.externalRecall)delete settings.planningRecall
     await submit({op:'configure',settings},'权限和提醒已更新。')
   }
-  function toggle(key:'collect'|'decisions'|'recall'|'externalRecall'|'quiet',label:string,detail:string){
+  function toggle(key:'collect'|'autoSave'|'decisions'|'recall'|'externalRecall'|'planningRecall'|'quiet',label:string,detail:string){
     return <label className="cm-toggle">
       <span><strong>{label}</strong><small id={'cm-info-'+key}>{detail}</small></span>
       <input aria-label={label} aria-describedby={'cm-info-'+key} type="checkbox" checked={!!s[key]} disabled={busy} onChange={e=>void update({[key]:e.target.checked})}/>
@@ -110,18 +122,34 @@ function Settings({view,canChat,busy,submit,team}:{view:CompanionView;canChat:bo
   }
   return <aside className="panel cm-settings" id="cm-settings" tabIndex={-1} aria-label="整理范围与提醒">
     <h2><Settings2 size={18}/>整理范围</h2>
+    {canChat&&!team&&!(s.collect&&s.autoSave&&s.recall)&&<div className="cm-once">
+      <p id="cm-local-setup">整理新对话，在本机记住称呼、职责和回答偏好 30 天。
+        {s.recall&&s.externalRecall?s.planningRecall?'你已允许 Codex 引用自动记住的内容。':'保留原有的 Codex 授权，仅限手动确认的记忆。':'联网引用仍关闭。'}</p>
+      {offerCodex&&<p id="cm-codex-setup">同时允许 Codex 引用后，每次可联网发送最多 8 条相关记忆。选工具时仅参考职责和偏好。</p>}
+      <div className="actions-row">
+        <button type="button" className="btn primary" aria-describedby="cm-local-setup" disabled={busy}
+          onClick={()=>void update({collect:true,autoSave:true,recall:true})}>
+          <BookmarkCheck size={15}/>开启本地记忆</button>
+        {offerCodex&&<button type="button" className="btn" aria-describedby="cm-local-setup cm-codex-setup" disabled={busy}
+          onClick={()=>void update({collect:true,autoSave:true,externalRecall:true})}>开启并允许 Codex 引用</button>}
+      </div>
+    </div>}
     {canChat?toggle('collect','从新对话发现需求','只看你新发的普通消息，跳过网页工作区的操作。'):<p className="live-fine">当前身份可手动添加线索，暂未开放管家对话。</p>}
+    {canChat&&!team&&s.collect&&toggle('autoSave','自动记住称呼与偏好','明确说出的称呼、职责和回答偏好保留 30 天。可在「已记住」中撤回。')}
     {toggle('decisions','从已接受事项发现需求','只读取开启后你确认跟进的职责目标。')}
-    {canChat&&toggle('recall','在新对话中引用记忆',s.externalRecall?'关闭后，Codex 也会停止引用记忆。':'本机普通问答可引用你已确认的相关记忆。')}
+    {canChat&&toggle('recall','在新对话中引用记忆',s.externalRecall?'关闭后，Codex 也会停止引用记忆。':'本机回答可使用最多 8 条相关记忆。')}
     {canChat&&!team&&view.canShareRecall&&toggle('externalRecall','允许 Codex 引用记忆',
-      '仅在普通问答时联网发送最多四条你已确认的相关记忆。同时开启上方开关，不授予工具权限。')}
+      s.externalRecall&&!s.planningRecall?'当前仅联网发送最多 4 条手动确认的记忆，用于普通问答。':
+        '开启后，普通问答和选择工具时可联网发送最多 8 条相关记忆，含自动记住的内容。不会增加操作权限。')}
+    {canChat&&!team&&view.canShareRecall&&s.externalRecall&&toggle('planningRecall','同时用于选择工具',
+      s.planningRecall?'关闭后仅供普通问答使用，限 4 条手动确认的记忆。':'开启后，问答和选择工具均可引用最多 8 条记忆，含自动记住的内容。')}
     <div className="cm-scope">
       <span><Clock3 size={14}/>{s.decisions?'每 5 分钟整理一次':s.collect?'新对话保存时整理':'自动整理未开启'}</span>
       {view.lastAt&&<small>上次整理 {time(view.lastAt)}</small>}
       {s.decisions&&view.nextAt&&<small>下次整理 {time(view.nextAt)}</small>}
       {s.decisions&&view.nextAt&&<button className="text-button" disabled={busy} onClick={()=>void submit({op:'review'},'已按开启的范围整理。')}>立即整理</button>}
     </div>
-    {toggle('quiet','勿扰时段','隐藏角标与主页待确认提示，收件箱内仍可查看。')}
+    {toggle('quiet','勿扰时段','隐藏普通建议和外部通知。你约好的提醒到点仍在站内显示。')}
     {s.quiet&&<div className="cm-quiet">
       <div className="cm-times"><input type="time" aria-label="勿扰开始" value={from} onChange={e=>setFrom(e.target.value)}/><span>至</span><input type="time" aria-label="勿扰结束" value={to} onChange={e=>setTo(e.target.value)}/></div>
       <small>{view.timeZone}{from===to?' · 起止时间须不同':''}</small>
@@ -129,7 +157,7 @@ function Settings({view,canChat,busy,submit,team}:{view:CompanionView;canChat:bo
     </div>}
     <details className="cm-privacy"><summary><LockKeyhole size={14}/>数据与撤回说明<ChevronDown size={14}/></summary>
       <p>{team?'同一岗位已配对的设备共享本页记录。':'本机按浏览器会话与身份分别保存。'}关闭收集只影响新内容。建议默认保留 3 天，记忆默认保留 30 天。设置提醒时，可确认将建议和依据保留至提醒后至少 24 小时。</p>
-      <p>忽略或删除会移除本页原文并保留去重标记 30 天。撤回、修改、到期或停止引用会让已引用旧记忆的对话失效。独立保存的职责和原对话记录仍由各自页面管理。</p>
+      <p>忽略或删除会移除本页原文并保留去重标记 30 天。撤回、修改、到期或变更引用范围会隐藏相关旧问答，其他问答保留。独立保存的职责和原对话记录仍由各自页面管理。</p>
       {erase?<ConfirmRemoval action={{op:'clear'}} view={view} busy={busy} submit={submit} close={()=>setErase(false)}/>:
       <button className="text-button live-danger" disabled={busy} onClick={()=>setErase(true)}><Trash2 size={14}/>清空并关闭</button>}
     </details>
@@ -201,7 +229,7 @@ function Reminder({item,view,busy,submit,close,select,forms}:Omit<CardProps,'onD
     <input type="datetime-local" aria-label="提醒时间" min={localDate(now+60_000)} max={localDate(now+maxReminderDelay)}
       disabled={busy||stale} value={value} onChange={e=>setValue(e.target.value)}/>
     {stale?<p role="alert">依据有变化，请取消后重新核对提醒时间。</p>:
-      valid?<p>建议和依据保留至 <strong>{time(end)}</strong>。只在站内提醒，不会加入记忆或开始调查。{view.settings.quiet?'勿扰时段内可在收件箱查看。':''}</p>:
+      valid?<p>建议和依据保留至 <strong>{time(end)}</strong>。只在站内提醒，不会加入记忆或开始调查。{view.settings.quiet?'勿扰时段也会在主页和对话里提示。':''}</p>:
       <p role="alert">请选择未来 30 天内的有效时间。</p>}
     <div className="actions-row">
       <button className="btn primary" disabled={busy||!valid||unchanged||stale} onClick={save}><Check size={15}/>{scheduled?'确认改期':'确认提醒'}</button>
@@ -275,9 +303,11 @@ function Card({item,busy,submit,onDraft,view,select,forms}:CardProps){
   const reminderFirst=!!item.remindAt||item.kind==='task'
   const reminder=item.status==='pending'&&<button className={reminderFirst?'btn primary':'btn'} disabled={busy} onClick={()=>{forms.set(version,{mode:'remind'});schedule(true)}}>
     <AlarmClock size={15}/>{scheduled?'改期':due?'再次提醒':'稍后提醒'}</button>
-  return <article className={'cm-item'+(due?' cm-due':'')}>
+  return <article id={'cm-item-'+item.id} tabIndex={-1} className={'cm-item'+(due?' cm-due':'')}>
     <div className="live-line">
       <div className="cm-kind"><span>{memoryKinds[item.kind]}</span>
+        {item.localOnly&&item.remindAt&&<strong>仅站内</strong>}
+        {item.automatic&&<strong>自动记住</strong>}
         {item.remindAt&&<strong><AlarmClock size={14}/>{due?'已到提醒时间':'提醒'} · {time(item.remindAt)}</strong>}
       </div>
       <small>保留至 {time(item.expiresAt)}</small>
@@ -334,6 +364,8 @@ export function Companion({actor,sessionRev,team}:Props){
   const [view,setView]=useState<CompanionView>()
   const [busy,setBusy]=useState(false),[error,fail]=useState(''),[message,notice]=useState('')
   const [tab,setTab]=useState<Tab>(routeTab)
+  const [target,setTarget]=useState(routeItem)
+  const jumpToSettings=useRef(new URLSearchParams(location.hash.split('?')[1]).get('settings')==='1')
   const [search,setSearch]=useState('')
   const [note,setNote]=useState(''),[importing,setImport]=useState(false)
   const [owner]=useState(workspaceOwner)
@@ -342,16 +374,34 @@ export function Companion({actor,sessionRev,team}:Props){
   const ctrl=useRef<AbortController|null>(null),flight=useRef(false),seq=useRef(0)
   const canChat=!!team||actor==='lin'||actor==='director'
   function select(next:Tab){
-    setTab(next);setSearch('')
+    setTab(next);setTarget(null);setSearch('')
     if(location.hash.split('?')[0]==='#/companion'){
       history.replaceState(history.state,'','#/companion'+(next==='pending'?'':'?tab='+next))
     }
   }
   useEffect(()=>{
-    function route(){setTab(routeTab());setSearch('')}
+    if(view&&jumpToSettings.current){
+      jumpToSettings.current=false
+      showSettings()
+    }
+  },[view])
+  useEffect(()=>{
+    function route(){setTab(routeTab());setTarget(routeItem());setSearch('')}
     window.addEventListener('hashchange',route)
     return ()=>window.removeEventListener('hashchange',route)
   },[])
+  useEffect(()=>{
+    if(!target||!view)return
+    const item=view.items.find(e=>e.id===target)
+    const next=item&&queue(item,Date.parse(view.asOf))
+    if(next&&next!==tab){setTab(next);return}
+    const card=item&&document.getElementById('cm-item-'+item.id)
+    if(card){
+      card.focus({preventScroll:true})
+      card.scrollIntoView({block:'center'})
+    }else notice('提醒已过期或已移除。')
+    setTarget(null)
+  },[tab,target,view])
   useEffect(()=>{
     if(!message)return
     const clear=window.setTimeout(()=>notice(''),7000)
@@ -420,7 +470,8 @@ export function Companion({actor,sessionRev,team}:Props){
       if(action.op==='clear'){forms.clear();setNote('');setSearch('')}
       accept(next)
       window.dispatchEvent(new Event(changed))
-      if(success)notice(success+(next.removedTurns===undefined?'':'已清除 '+next.removedTurns+' 轮相关对话。'))
+      if(next.overflow)notice('收件箱已满，有些线索未能收录。请腾出空间后再整理。')
+      else if(success)notice(success+(next.removedTurns===undefined?'':'已清除 '+next.removedTurns+' 轮相关对话。'))
       return next
     }catch(e){
       if(signal.aborted)return
@@ -467,7 +518,7 @@ export function Companion({actor,sessionRev,team}:Props){
     <div className="page-header"><h1>管家收件箱</h1>
       <div className="cm-header-info">
         <span className="cm-owner"><LockKeyhole size={14}/>{people[actor][0]} · {team?'同岗设备可见':'仅本人可见'}</span>
-        <button className="text-button cm-jump" aria-controls="cm-settings" onClick={()=>{const el=document.getElementById('cm-settings');el?.focus({preventScroll:true});el?.scrollIntoView({block:'start'})}}><Settings2 size={15}/>整理范围</button>
+        <button className="text-button cm-jump" aria-controls="cm-settings" onClick={showSettings}><Settings2 size={15}/>整理范围</button>
       </div>
     </div>
     <div className="cm-columns">
@@ -476,6 +527,9 @@ export function Companion({actor,sessionRev,team}:Props){
           <div className="live-line"><h2><Inbox size={19}/>{pending.length?pending.length+' 条建议等你确认':lists.scheduled.length?lists.scheduled.length+' 条提醒已安排':
             lists.started.length?lists.started.length+' 条建议已建立职责':'有什么想让管家记得？'}</h2>
             {view.quiet&&<span className="cm-owner"><BellOff size={14}/>勿扰中</span>}</div>
+          {view.items.length>=inboxLimit&&<p role="status" className="live-fine">
+            收件箱已满（{view.items.length}/{inboxLimit}）。已有记忆和提醒会保留。请先移除不需要的条目，再点「整理近期记录」补收对话线索。
+          </p>}
           <div className="cm-compose">
             <input ref={input} aria-label="补充本人需求" placeholder={view.items.length?'写下一句待办、关注或偏好':'明天上午九点提醒我核对交期'} value={note} maxLength={240} disabled={busy} onChange={e=>setNote(e.target.value)}
               onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&note.trim().length>=2)void add()}}/>

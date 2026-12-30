@@ -3,6 +3,8 @@ import {lstat,readFile,rename,unlink,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {z} from 'zod'
 import type {PeerTasks} from '../../shared/peer-work.ts'
+import {peerReplyState,type PeerContact,type WorkState} from '../../shared/peer-reply.ts'
+import type {PeerAutonomy} from '../../shared/peer-autonomy.ts'
 import {label,asMember,workActions,workFields,workRuntime,type Investigate} from './work.ts'
 import {autonomyActions,autonomyFields,autonomyRuntime,autonomySnapshot,claimManual,permitsWork,projectTasks} from './autonomy.ts'
 import {followUp,planFollowUp,stopAfterCancel,wantsFollowUp} from './follow-up.ts'
@@ -42,27 +44,24 @@ const ticket=z.strictObject({
   .refine(t=>t.status==='answered'?!!t.answer?.trim():t.answer===undefined)
 const mailbox=z.strictObject({name:label,peers:z.array(label),tickets:z.array(ticket).max(200),now:time})
 type Ticket=z.infer<typeof ticket>
-type Contact={
-  name:string
-  pending:number
-  lastAt?:number
-  last?:'sent'|'received'|'answered'|'replied'|'cancelled'
-}
 
 // The relay supplies creation time only. A response changes the direction
 // label but does not invent a newer timestamp or extend the retention window.
-function contactList({name,now,peers,tickets}:z.infer<typeof mailbox>){
-  const contacts=new Map<string,Contact>()
+function contactList({name,now,peers,tickets}:z.infer<typeof mailbox>,work:(WorkState&{id:string})[],autonomy?:PeerAutonomy){
+  const contacts=new Map<string,PeerContact>()
+  const jobs=new Map(work.map(w=>[w.id,w]))
+  const claims=new Map(autonomy?.items.map(t=>[t.id,t]))
   for(const peer of peers)if(peer!==name)contacts.set(peer,{name:peer,pending:0})
   for(const t of tickets){
     const received=t.to===name
     const contact=contacts.get(received?t.from:t.to)
     if(!contact||t.expires<=now)continue
-    if(received&&t.status==='pending')contact.pending++
+    const state=peerReplyState(t,!received,jobs.get(t.id),claims.get(t.id))
+    if(state==='manual')contact.pending++
     if(contact.lastAt!==undefined&&contact.lastAt>t.created)continue
     contact.lastAt=t.created
-    contact.last=t.status==='cancelled'?'cancelled':t.status==='answered'?
-      (received?'replied':'answered'):(received?'received':'sent')
+    contact.last=state==='answered'?(received?'replied':'answered'):
+      state==='manual'?'received':state==='outgoing'?'sent':state
   }
   return [...contacts.values()].sort((a,b)=>
     (b.lastAt??-1)-(a.lastAt??-1)||a.name.localeCompare(b.name))
@@ -293,7 +292,7 @@ export function peerClient(root:string,endpoint:string|undefined,
     }
     const receipt=cmd.op==='investigate'||cmd.op==='delegate'||cmd.op==='permit'||cmd.op==='autonomy'?checkSubmission(b,s.rev,cmd):undefined
     if(receipt==='replayed')return {...await view(b,s.rev),replayed:true}
-    if((cmd.op==='delegate'||cmd.op==='permit')&&b.grants?.some(g=>g.from===cmd.from))
+    if((cmd.op==='delegate'||cmd.op==='permit')&&b.grants?.some(g=>g.term!=='ticket'&&g.from===cmd.from))
       fail(409,'请先关闭该联系人的自主协作。')
     if(cmd.op==='autonomy'||cmd.op==='stopAutonomy'||cmd.op==='stopFollowUp'){
       await autonomy.manage(b,s.rev,cmd)
@@ -359,7 +358,9 @@ export function peerClient(root:string,endpoint:string|undefined,
       if(!result)return {enabled:true,contacts:[]}
       const {device,box,revoked}=result
       if(!box)return {enabled:true,name:device.name,offline:true,revoked,contacts:[]}
-      return {enabled:true,name:device.name,peerBinding:viewLabel(device),contacts:contactList(box)}
+      const work=runtime.contactWork(device,box,s.rev)
+      const progress=autonomySnapshot({...device,work},s.rev,box)
+      return {enabled:true,name:device.name,peerBinding:viewLabel(device),contacts:contactList(box,work,progress)}
     }),
     tasks:(s:Context)=>serial<PeerTasks>(async()=>{
       const result=await poll(s)

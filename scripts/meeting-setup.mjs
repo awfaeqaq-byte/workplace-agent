@@ -45,7 +45,7 @@ async function check(){
   const list=(await readdir('test')).filter(n=>/^(?:meeting-|mac-dual-|mac-silence|livekit|vexa-|local-web).*\.test\.ts$/.test(n)).sort()
   await run('--test','--test-concurrency=1',...list.map(n=>'test/'+n))
   await run('node_modules/vite/bin/vite.js','build','--outDir',env.NEXUS_UI_DIR,'--emptyOutDir','--logLevel','warn')
-  const suites=['meeting-room-browser','meeting-triage-browser','meeting-minutes-browser','meeting-minutes-migration','meeting-minutes-followup','meeting-followup-browser','meeting-minutes-corrections','meeting-recovery-browser','meeting-guests-browser','meeting-leave-browser','livekit-browser','livekit-lifecycle','meeting-leave-livekit']
+  const suites=['meeting-room-browser','meeting-triage-browser','meeting-minutes-browser','meeting-minutes-migration','meeting-minutes-followup','meeting-followup-browser','meeting-minutes-corrections','meeting-recovery-browser','meeting-deadline-browser','meeting-entry-browser','meeting-transcript-only-browser','meeting-guests-browser','meeting-leave-browser','livekit-browser','livekit-lifecycle','meeting-leave-livekit']
   if(mac)suites.push('meeting-audio-browser','meeting-speech-dual-browser','meeting-livekit-e2e')
   if(native)suites.push('meeting-mac-browser','mac-dual-browser')
   for(const id of suites)await run('test/'+id+'.mjs')

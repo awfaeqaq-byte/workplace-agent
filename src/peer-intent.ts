@@ -1,6 +1,9 @@
 import {hasMeetingAccess} from '../shared/meeting-links.ts'
 
-export type PeerIntent={target:string;body:string}
+export type PeerKind='ask'|'task'
+export type PeerIntent={target:string;body:string;kind:PeerKind}
+export const peerKind=(question:string):PeerKind=>question.startsWith('【委托】')?'task':'ask'
+export const peerText=(body:string,kind:PeerKind)=>kind==='task'?'【委托】'+body.trim().replace(/^【委托】/,'').trim():body.trim()
 
 // Only a direct addressee at the beginning can open a preview. A name
 // appearing later in a task or a quoted instruction is never a recipient.
@@ -21,8 +24,9 @@ export function peerIntent(value:string):PeerIntent|undefined{
   if(!explicit&&!/^[a-z]/i.test(target)&&!/^\s*[，,:：]/.test(tail))return
   const body=tail.replace(/^\s*(?:的管家)?\s*[，,:：]?\s*/,'')
   if(!body)return
-  return {target,body}
+  // An address alone is a question, just like the default in private chat.
+  const kind=/^(?:委托|交给|让)/.test(action??'')?'task':peerKind(body)
+  return {target,body,kind}
 }
 
 export const peerRecipient=(intent:PeerIntent,names:string[])=>names.find(n=>n===intent.target.toLowerCase())??''
-export const peerText=(body:string)=>'【委托】'+body.trim().replace(/^【委托】/,'').trim()

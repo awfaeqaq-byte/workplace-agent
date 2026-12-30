@@ -63,7 +63,7 @@ try{
   console.log('首轮',initial.runs[0].summary,initial.runs[0].model||'本地规则')
   await click('已读')
   await click('批准并复算')
-  await click('确认批准')
+  assert.equal(await button('确认批准').count(),0)
   const approved=await settled(j=>j.runs[0].reused)
   assert.equal(approved.approved,initial.runs[0].tool.version)
   await button('导出工具').waitFor()

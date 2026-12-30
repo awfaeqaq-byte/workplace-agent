@@ -149,7 +149,7 @@ export default function LiveKitMeeting({ref,roomId,sessionRev,name,onTrack}:Prop
   let title='正在核对本场连接…',detail='麦克风保持关闭。'
   if(listening){
     title=host?.name+(count?' · 正在听会':' · 已入会')
-    detail=count?'本页已接入 '+count+' 路音轨。请保留此页，在这里结束并生成纪要。':'正在等待发言人开麦。管家只听会，不发言。'
+    detail=count?'本页已接入 '+count+' 路音轨。请保留此页，在这里结束听会。':'正在等待发言人开麦。管家只听会，不发言。'
   }else if(agent)title='正在连接本机会议室…'
   else if(remote||voice){
     title=(remote?.name||host?.name||'管家')+' · 已在另一页入会'

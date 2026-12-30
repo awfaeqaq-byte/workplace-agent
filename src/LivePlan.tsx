@@ -7,7 +7,7 @@ import {WorkVersion} from './LiveWorkSource.tsx'
 type Props={
   feed:boolean;onFileChange:boolean;notes:string;addresses:string[];query:string;conditional:boolean
   workspace:boolean;workFile?:SavedFile
-  policy:boolean;crm:boolean;bid:boolean;research?:ResearchGrant;minutes:number;calendar?:CalendarSchedule;review:string;paused:boolean
+  policy:boolean;crm:boolean;bid:boolean;research?:ResearchGrant;suggested?:boolean;minutes:number;calendar?:CalendarSchedule;review:string;paused:boolean
 }
 const period=(n:number)=>{
   if(!Number.isInteger(n)||n<1||n>10080)return '请核对周期'
@@ -17,7 +17,7 @@ const period=(n:number)=>{
   return n%1440===0?'每 '+n/1440+' 天':n%60===0?'每 '+n/60+' 小时':'每 '+n+' 分钟'
 }
 
-export function LivePlan({feed,workspace,workFile,onFileChange,notes,addresses,query,conditional,policy,crm,bid,research,minutes,calendar,review,paused}:Props){
+export function LivePlan({feed,workspace,workFile,onFileChange,notes,addresses,query,conditional,policy,crm,bid,research,minutes,calendar,review,paused,suggested}:Props){
   const online=addresses.length>0||!!query||!!research
   const targets=[...new Set(addresses.map(raw=>{
     try {
@@ -45,6 +45,6 @@ export function LivePlan({feed,workspace,workFile,onFileChange,notes,addresses,q
       {query&&<p>{conditional?'满足条件时，':''}必应将收到你填写的公开搜索词。</p>}
       {research&&<p>自主查证{topicNames[research.topic]}，使用{providerNames[research.provider]}，每轮最多 {research.budget} 次请求。</p>}
       {advance&&<p>文件更新触发的提前复查也可能按上述范围联网。</p>}
-    </div>:<p className="lv-private"><CalendarClock size={15}/><span>未安排公开检索。{!feed&&!workspace&&notes.trim()?'资料有变时，请编辑职责或改用持续读取。':'复查需要本机服务保持运行。'}</span></p>}
+    </div>:<p className="lv-private"><CalendarClock size={15}/><span>{suggested?'普通跟进只核对本机资料。要同步查看公开变化，选下方「联网查证并开始」。':<>未安排公开检索。{!feed&&!workspace&&notes.trim()?'资料有变时，请编辑职责或改用持续读取。':'复查需要本机服务保持运行。'}</>}</span></p>}
   </section>
 }

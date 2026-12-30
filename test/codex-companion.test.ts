@@ -153,19 +153,27 @@ test('Codex 对话 · 只有本人另行授权的已保存记忆可发给普通�
       await check('general',false,'不要使用记忆，我是谁')
       await check('general',false,'一个星期有多少天')
       await check('general',false,'我是谁',{...await newSession(),...proof('/v1/chat')})
+      const checkRemaining=async()=>{
+        const current=await read()
+        assert.ok(!current.expired)
+        assert.ok(current.turns.some(t=>t.key===turn.key&&t.desk==='pricing'))
+        assert.ok(current.turns.some(t=>t.text==='一个星期有多少天'))
+        assert.ok(current.turns.every(t=>t.refs.every(r=>!r.id.startsWith('personal-'))))
+        assert.doesNotMatch(JSON.stringify(current),/星舟/)
+      }
       await change({op:'configure',settings:legacy})
-      assert.equal((await read()).expired,true)
+      await checkRemaining()
       await check('general',false)
       await change({op:'configure',settings:shared})
       await check('general',true)
       await change({op:'withdraw',id})
-      assert.equal((await read()).expired,true)
+      await checkRemaining()
       await check('general',false)
 
       // Age the cached login out, then hold the next status check until a
       // second tab commits its revocation. Do not wait for a real timeout.
       await save()
-      assert.ok((await read()).turns.every(t=>!t.refs.length),'首轮引用也应在发送前复查授权')
+      await checkRemaining()
       const before=await calls()
       await writeFile(path('hold'),'')
       const now=Date.now

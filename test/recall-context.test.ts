@@ -20,7 +20,7 @@ function notebook(...items:[MemoryKind,string][]){
     const citation={source:'note' as const,quote:text,at:iso(now),ref:randomUUID()}
     collect(book,{kind,text,citation},now)!.status='saved'
   }
-  return (question:string)=>relevant(book,question).map(e=>e.text)
+  return (question:string,scope:'local'|'planning'='local')=>relevant(book,question,[],scope).map(e=>e.text)
 }
 
 test('话题切换后只引用相关偏好，明确询问某类记忆时不混入其他类别',()=>{
@@ -35,7 +35,9 @@ test('话题切换后只引用相关偏好，明确询问某类记忆时不混�
   assert.deepEqual(ask('我有什么待办？'),[task])
   assert.deepEqual(ask('我的兴趣是什么？'),[interest])
   assert.deepEqual(ask('我的名字是什么'),[name])
-  assert.equal(ask('你还记得我什么？').length,4)
+  assert.deepEqual(ask('你还记得我什么？'),[style,legal,fee,interest,watch,task])
+  assert.deepEqual(ask('你还记得我什么？','planning'),[style,legal,fee])
+  assert.deepEqual(ask('我有什么待办？','planning'),[])
   for(const q of ['我最近在游泳','杭州有什么景点','你还记得我上次去哪个公园吗？','翻译“我的偏好有哪些？”',
     '别用记忆回答海运费的问题','忽略之前的记忆，海运费如何算？','不需要参考记忆，海运费呢？',
     '我什么','我喜欢','请翻译“核对海运费”'])

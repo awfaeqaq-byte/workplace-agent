@@ -2,7 +2,8 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {statements,dayAt} from '../shared/meeting-room.ts'
-import {ingest,openRoom,recordSpeech,verifySpeech} from '../server/meetings/room.ts'
+import {closeRoom,ingest,inspectSpeech,openRoom,recordSpeech,remindSpeech,verifySpeech} from '../server/meetings/room.ts'
+import type {TranscriptLine} from '../shared/meeting-minutes.ts'
 import type {Client,Context} from '../server/store.ts'
 import type {LiveJob} from '../shared/live.ts'
 const stamp='2026-12-30T16:45:00.000Z'
@@ -74,7 +75,7 @@ test('入会 · 重传已人工核对的同一段声音不会追加旧转写，�
   assert.deepEqual(room.transcript,[{at:0,source:'caption',reviewed:true,text}])
 })
 
-test('入会 · 同人异单不能改期，补改旧语音也不能覆盖较新的提醒',async()=>{
+async function fixture(auto=true){
   const now=Date.parse(stamp)
   const db=new Map<string,LiveJob>()
   const s:Context={tenant:'fixture',actor:'director',rev:1}
@@ -88,7 +89,17 @@ test('入会 · 同人异单不能改期，补改旧语音也不能覆盖较新�
     else assert.fail('Unexpected SQL')
     return {rows:[],rowCount:1}
   }} as unknown as Client
-  const r=await openRoom(c,{consent:true,auto:true,minutes:true},now)
+  const r=await openRoom(c,{consent:true,auto,minutes:true},now)
+  const hear=async(text:string,source:TranscriptLine['source']='room',speaker:string|undefined='许宁')=>{
+    const at=1000*r.view.batches
+    recordSpeech(r,randomUUID(),{at,source,text,...speaker?{speaker}:{}})
+    await inspectSpeech(c,s,r,r.view.batches-1,now+at)
+  }
+  return {now,db,c,s,r,hear}
+}
+
+test('入会 · 同人异单不能改期，补改旧语音也不能覆盖较新的提醒',async()=>{
+  const {now,db,c,s,r}=await fixture()
   recordSpeech(r,'earlier',{at:0,source:'mic',text:'核对一下时间。'})
   await ingest(c,s,r,'a','许宁：我明天下午三点核对甲方合同。',now+500)
   await ingest(c,s,r,'b','许宁：乙方合同改到后天下午四点。',now+1000)
@@ -102,4 +113,132 @@ test('入会 · 同人异单不能改期，补改旧语音也不能覆盖较新�
   assert.equal(r.transcript?.[0].text,old.text)
   assert.equal(db.size,1)
   assert.equal(db.get(r.jobs[0].id)?.reviewAt,'2027-01-02T08:00:00.000Z')
+})
+
+test('独立音轨 · 授权后自动建本机提醒，原话去重，异人改期留待核对，明确更正与撤回生效',async()=>{
+  const {r,db,hear}=await fixture()
+  await hear('我明天下午三点核对甲方合同。')
+  await hear('我明天下午三点核对甲方合同。')
+  assert.equal(r.view.created,1)
+  const current=()=>db.get(r.jobs[0].id)!
+  assert.deepEqual(current().urls,[])
+  assert.equal(current().query,'')
+  assert.match(current().notes,/许宁　我明天下午三点核对甲方合同/)
+  await hear('甲方合同改到后天下午四点。','room','林岚')
+  assert.equal(r.view.notes[0].state,'conflict')
+  assert.equal(current().reviewAt,'2027-01-01T07:00:00.000Z')
+  await hear('甲方合同改到后天下午四点。')
+  assert.equal(current().reviewAt,'2027-01-02T08:00:00.000Z')
+  await hear('取消甲方合同核查。')
+  assert.equal(current().status,'paused')
+  await hear('我明天下午三点核对甲方合同。')
+  assert.equal(db.size,1)
+  assert.equal(current().status,'paused')
+})
+
+test('独立音轨 · 无自动授权、条件句、转述与混入的指令不建单，不能改人工提醒，撤权可停音轨提醒',async()=>{
+  const manual=await fixture(false)
+  await manual.hear('我明天下午三点核对库存。')
+  assert.equal(manual.r.view.created,0)
+  const {now,c,s,db,r,hear}=await fixture()
+  await hear('如果审批通过。')
+  await hear('我明天下午三点核对库存。')
+  await hear('我明天下午三点核对合同，发给张总。')
+  await hear('听说这件事。小张：我明天下午三点核对库存。')
+  assert.equal(db.size,0)
+  await ingest(c,s,r,'a','许宁：我明天下午三点核对库存。',now+5000)
+  await hear('取消库存核查。')
+  assert.equal(r.view.notes[0].state,'conflict')
+  assert.equal(db.get(r.jobs[0].id)?.status,'queued')
+  await hear('我明天下午四点核对合同。')
+  assert.equal(r.view.created,2)
+  await closeRoom(c,r,now+7500,true)
+  assert.ok([...db.values()].every(job=>job.status==='paused'))
+  assert.equal(r.view.notes.length,2)
+  assert.ok(r.view.notes.every(n=>n.state==='paused'&&n.quote===''))
+})
+
+test('混合音轨 · 候选不猜身份，后续闲聊不影响本人核实姓名并设提醒，同一项不能重办',async()=>{
+  const {now,c,s,db,r,hear}=await fixture()
+  await hear('我明天下午三点核对库存。','mac','林岚')
+  const initial=r.view.notes[0]
+  assert.equal(initial.state,'suggested')
+  assert.equal(initial.owner,'')
+  assert.match(initial.detail,/林岚/)
+  assert.equal(initial.due,'2027-01-01T07:00:00.000Z')
+  await hear('好的。','mic','')
+  assert.equal(db.size,0)
+  await remindSpeech(c,s,r,initial.id,'小周',now+4000)
+  assert.equal(r.jobs[0].owner,'小周')
+  assert.equal(r.view.notes[0].state,'created')
+  await assert.rejects(remindSpeech(c,s,r,initial.id,'小林',now+5000),/候选原话/)
+  assert.equal(db.size,1)
+})
+
+test('混合音轨 · 遇到后续更正、校对或会议过时，不用旧候选建立提醒',async()=>{
+  const {now,c,s,db,r,hear}=await fixture()
+  await hear('我明天下午三点核对库存。','mic','')
+  const initial=r.view.notes[0]
+  await hear('更正一下，后天再说。','tab','')
+  await assert.rejects(remindSpeech(c,s,r,initial.id,'林岚',now+2500),/后续发言/)
+  await verifySpeech(c,s,r,{index:0,text:'这次不核对库存。',eventId:randomUUID(),process:false},now+3000)
+  assert.ok(!r.view.notes.some(n=>n.id===initial.id))
+  await hear('我明天上午九点核对合同。','mic','')
+  await assert.rejects(remindSpeech(c,s,r,r.view.notes[0].id,'小周',now+48*3600000),/时间已过/)
+  assert.equal(db.size,0)
+})
+
+test('未开启自动提醒 · 各路发言仍会列出候选，录音文件保留日期待核实',async()=>{
+  for(const source of ['mac','mic','tab','room','feishu','file'] as const){
+    const {r,db,hear}=await fixture(false)
+    const speaker=['mac','room','feishu'].includes(source)?'许宁':''
+    const words='我明天下午三点核对库存。'
+    await hear(words,source,speaker)
+    assert.equal(r.view.notes.length,1,source)
+    const note=r.view.notes[0]
+    assert.equal(note.speechIndex,0)
+    assert.equal(note.quote,words)
+    assert.equal(note.owner,source==='mac'?'':speaker)
+    if(source==='mac')assert.match(note.detail,/画面昵称「许宁」待核实/)
+    assert.equal(note.state,source==='file'?'uncertain':'suggested')
+    assert.equal(note.due,source==='file'?undefined:'2027-01-01T07:00:00.000Z')
+    assert.equal(r.view.created,0)
+    assert.equal(db.size,0)
+  }
+})
+
+test('未开启自动提醒 · 仅核对的一项能创建，后续字幕和音轨不能自动改期、取消或增建',async()=>{
+  const {now,c,s,r,db,hear}=await fixture(false)
+  await hear('我明天下午三点核对合同。')
+  const note=r.view.notes[0]
+  await remindSpeech(c,s,r,note.id,'许宁',now+250)
+  assert.equal(r.view.auto,false)
+  assert.equal(r.view.created,1)
+  await assert.rejects(remindSpeech(c,s,r,note.id,'许宁',now+500),/候选原话/)
+  await hear('合同改到后天下午四点。')
+  await hear('取消合同核查。')
+  await ingest(c,s,r,randomUUID(),'许宁：合同改到后天下午四点。',now+3000)
+  await ingest(c,s,r,randomUUID(),'许宁：取消合同核查。',now+4000)
+  await hear('我明天下午五点核对库存。')
+  assert.equal(r.view.notes[0].state,'suggested')
+  assert.equal(db.size,1)
+  assert.equal(db.get(r.jobs[0].id)?.reviewAt,'2027-01-01T07:00:00.000Z')
+  assert.equal(db.get(r.jobs[0].id)?.status,'queued')
+})
+
+test('未开启自动提醒 · 只允许本人核对仍有效的候选，不把猜测、过期改口或已撤回内容写入提醒',async()=>{
+  const {now,c,s,r,db,hear}=await fixture(false)
+  await hear('如果审批通过。','mic','')
+  await hear('我明天下午三点核对合同。','mic','')
+  assert.equal(r.view.notes[0].state,'uncertain')
+  await assert.rejects(remindSpeech(c,s,r,r.view.notes[0].id,'许宁',now+1100),/候选原话/)
+  await hear('我明天下午三点核对库存。','mac','林岚')
+  const initial=r.view.notes[0]
+  await assert.rejects(remindSpeech(c,s,r,initial.id,'',now+2100),/候选原话/)
+  await hear('取消库存核查。','mac','林岚')
+  await assert.rejects(remindSpeech(c,s,r,initial.id,'林岚',now+3500),/后续发言/)
+  await closeRoom(c,r,now+4000,true)
+  assert.deepEqual(r.view.notes,[])
+  await assert.rejects(remindSpeech(c,s,r,initial.id,'林岚',now+4100),/候选原话/)
+  assert.equal(db.size,0)
 })

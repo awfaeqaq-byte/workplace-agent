@@ -1,12 +1,12 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowUpRight,ChevronDown,ChevronUp,ContactRound,Ellipsis,Plus,RefreshCw,Search,UserRoundCog,X} from 'lucide-react'
 import {PeerAvatar} from './PeerAvatar.tsx'
+import type {PeerContact as Contact} from '../shared/peer-reply.ts'
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import './peer-contacts.css'
 
 export type PeerTarget={self:string;name:string;peerBinding?:string}
-const statusText={sent:'等对方答复',received:'收到提问',answered:'对方已答复',replied:'已答复',cancelled:'已撤回'}
-type Contact={name:string;lastAt?:number;pending:number;last?:keyof typeof statusText}
+const statusText={sent:'等对方答复',received:'收到提问',automatic:'我的管家处理中',answered:'对方已答复',replied:'已答复',cancelled:'已撤回'}
 type Directory={enabled:boolean;name?:string;peerBinding?:string;revoked?:boolean;offline?:boolean;contacts:Contact[]}
 export type PeerDirectory=Pick<Directory,'name'|'peerBinding'|'contacts'>
 type Status='loading'|'pair'|'role'|'empty'|'offline'|'expired'|'ready'|'disabled'

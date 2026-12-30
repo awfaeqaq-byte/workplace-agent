@@ -11,6 +11,7 @@ import {inherited} from '../server/chat/engine-process.ts'
 import type {Message} from '../server/chat/engine-wire.ts'
 import type {ThreadData} from '../server/chat/history.ts'
 import type {ChatEvent,Turn} from '../shared/chat.ts'
+import {draftContext} from '../shared/chat-edit.ts'
 
 const session={actor:'lin' as const,tenant:'example',rev:1}
 // Only the current conversation may be touched. A desk or memory lookup fails.
@@ -88,13 +89,15 @@ test('完整对话使用模拟流，选择失败可文字答复，修改文稿�
     assert.doesNotMatch(JSON.stringify(requests[1]),/早先未编辑的文稿/)
     assert.equal(result.turns.at(-1)?.kind,'document')
     assert.equal(result.turns[0].output,doc.output)
-    // The UI keeps edits attached while the editor is dirty. An unrelated
-    // new question must not resurrect an old edit outside the history window.
-    requests.length=0
-    outputs.push('{"desk":"general","action":"answer"}','四。')
-    await respond(conversation(state),session,state,{source:'auto',text:'二加二是多少？',edited:{key:doc.key,content}},
-      ()=>{},signal)
-    assert.doesNotMatch(JSON.stringify(requests),/手动修改的正文|尾注请保留|早先未编辑的文稿/)
+    // Older pages attach unsaved edits to every chat. Do not forward them,
+    // even if the document is the immediately preceding turn.
+    for(const sample of [state,{...thread,turns:[doc]}]){
+      requests.length=0
+      outputs.push('{"desk":"general","action":"answer"}','四。')
+      await respond(conversation(sample),session,sample,{source:'auto',text:'二加二是多少？',edited:{key:doc.key,content}},
+        ()=>{},signal)
+      assert.doesNotMatch(JSON.stringify(requests),/手动修改的正文|尾注请保留|早先未编辑的文稿/)
+    }
   })
   await t.test('仅网页选择器格式失配时保留文字答复，越权目标或浏览执行失败继续报错',async()=>{
     const input={source:'auto' as const,text:'水循环怎么解释？'}
@@ -125,4 +128,14 @@ test('完整对话使用模拟流，选择失败可文字答复，修改文稿�
       await assert.rejects(ask(async()=>{throw error}),e=>e===error)
     }
   })
+})
+
+test('手改文稿只随直接改稿或明确的文稿指代提交，换题和自带原文不附带草稿',()=>{
+  for(const q of ['二加二是多少？','换一个视频','用口语解释一下太阳为什么发光','用一句话总结这页',
+    '帮我写一封简短的报名邮件','换个例子解释三角函数','请翻译这句话：再短一点','润色以下材料：请修改标题',
+    '不要改写','再写一封新邮件','帮我搜索“如何修改材料”','如何修改软件配置？'])
+    assert.equal(draftContext(q),undefined,q)
+  for(const q of ['再短一点，保留尾注','再短一点？','语气要亲切些','再口语一点，改成一条微信，保留我写的问题。','Make it shorter.'])
+    assert.equal(draftContext(q),'revision',q)
+  assert.equal(draftContext('看看这份文稿有问题吗？'),'explicit')
 })

@@ -9,7 +9,7 @@ type Channel=Required<Pick<NoticeChannel,'status'>>&{
 }
 type Subscription={identity:Context;version:string;channels:Partial<Record<NotificationChannel,Channel>>}
 const owner=(s:Context)=>JSON.stringify([s.tenant,s.actor,s.rev])
-const unread=(messages:Messages)=>messages.items.filter(item=>!item.read).map(item=>item.id)
+const unread=(messages:Messages)=>messages.items.filter(item=>!item.read&&!messages.localOnly?.has(item.id)).map(item=>item.id)
 const names=['mac','wecom'] as const
 
 // Delivery permissions belong to the running paired workspace. Secrets are

@@ -11,15 +11,16 @@ import {DesktopBrowser} from './DesktopBrowser.tsx'
 import {DesktopShell,type DesktopApp} from './DesktopShell.tsx'
 import {browseChoice,browserReceipt,gestureProgress,resumeDesktop,type BrowserGesture,type VisionCapabilities} from './desktop-navigation.ts'
 import {selectedGesture,type DesktopOffer} from './desktop-tool.ts'
+import {isWatchSuggestion} from '../shared/desktop-choice.ts'
 import {PairLocal} from './PairLocal.tsx'
 import './local-desktop.css'
 
 export type DesktopRequest={id:string;action:Exclude<DesktopIntent,'status'|'hide'>;goal:string;gesture?:BrowserGesture;fromHistory?:boolean}
 type DesktopProps={
   owner:string;revision:number;request:DesktopRequest;shown:boolean;close:()=>void
-  compose:(text:string)=>void;report:(id:string,reply:string,task?:DesktopTask,draft?:DesktopDraft)=>void
+  compose:(text:string)=>void;report:(id:string,reply:string,task?:DesktopTask,draft?:DesktopDraft,suggestedUrl?:string)=>void
   onFeed:(active:boolean)=>void;onView:(view:string,feed:boolean)=>void
-  onAllowImages?:(requestId:string)=>void
+  onAllowImages?:(requestId:string,scope:'conversation'|'workspace')=>void
 }
 type Preview={title:string;body:string;url?:string;digest?:string;copied?:boolean}
 const sample="python3 - <<'PY'\nfrom pathlib import Path\nfrom datetime import datetime\np = Path(datetime.now().strftime('运行记录-%Y%m%d-%H%M%S.txt'))\nwith p.open('x') as f:\n    f.write('Nexus · 云电脑运行成功')\nprint(p.name, p.read_text())\nPY"
@@ -28,10 +29,17 @@ function status(job:DesktopJob){
   if(job.reason==='exited')return job.code===0?'已完成':'执行失败'
   return {stopped:'已停止',running:'运行中',failed:'启动失败',timeout:'运行超时',output_limit:'输出超限'}[job.reason]
 }
+function calculationReply(job:DesktopJob){
+  if(job.reason==='running')return '正在只读沙箱中计算。'
+  if(job.reason!=='exited'||job.code!==0)return '只读计算'+status(job)+'，请查看终端详情。'
+  const text=job.output.trim()
+  if(!text)return '只读计算已完成，没有文本输出。'
+  return '本机计算结果\n'+text.slice(0,2000)+(text.length>2000?'…\n完整输出见终端。':'')
+}
 async function request<T>(revision:number,body:{op:string;id?:string;interactive?:boolean;token?:string;view?:string;allow?:boolean},signal:AbortSignal):Promise<T>{
   const response=await workspaceFetch('/v1/chat/desktop',{method:'POST',body:JSON.stringify(body),
     headers:{'content-type':'application/json','x-session-revision':String(revision)},
-    signal:AbortSignal.any([signal,AbortSignal.timeout(body.interactive?490000:body.op==='plan'||body.op==='assist'||body.op==='choose'?135000:45000)])})
+    signal:AbortSignal.any([signal,AbortSignal.timeout(body.interactive?910000:body.op==='plan'||body.op==='assist'||body.op==='choose'?135000:45000)])})
   if(response.status===204)return undefined as T
   const data=await response.json()
   if(!response.ok)throw Object.assign(new Error(data.message||'本机服务未响应，请刷新。'),{status:response.status})
@@ -170,7 +178,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
   const handled=useRef('')
   const proposal=useRef<{id:string;action:'run'|'open'}|undefined>(undefined)
   const manual=useRef<Partial<Record<'open'|'run',string>>>({})
-  const tracking=useRef<{id:string;job:string}|undefined>(undefined)
+  const tracking=useRef<{id:string;job:string;readOnly?:boolean}|undefined>(undefined)
   const [state,setState]=useState<DesktopState>()
   const [task,setTask]=useState<DesktopTask>()
   const [hold,setHold]=useState<DesktopHandoff&{id:string;step:DesktopTask['step']}>()
@@ -282,7 +290,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
       if(decision){
         const result=await request<{ok:boolean}>(revision,{op:'imageConsent',...fields,allow:decision!=='text'},AbortSignal.timeout(8000))
         if(!result?.ok)throw Error()
-        if(root.current&&decision==='conversation')onAllowImages?.(handoff.id)
+        if(root.current&&(decision==='conversation'||decision==='workspace'))onAllowImages?.(handoff.id,decision)
       }else await request<void>(revision,{op:'resume',...fields},AbortSignal.timeout(8000))
       setHold(old=>old?.token===handoff.token?undefined:old)
     }catch{setIssue(decision?'未能确认看图选择，请核对画面和任务进度。':'原页面仍需登录或验证，或画面已变化。请核对后再继续。')}
@@ -353,6 +361,8 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     // Once a receipt exists this approval has been spent, even if it was
     // recovered after a lost response. Only clear the matching editor.
     function accepted(jobId?:string){
+      if(data.op==='run'&&data.readOnly===true&&fromChat&&jobId===fromChat.id)
+        tracking.current={id:fromChat.id,job:jobId,readOnly:true}
       if(!editor)return
       if(approved&&proposal.current===approved){
         proposal.current=undefined
@@ -382,7 +392,24 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
       if('action' in response){
         const id=String(data.id)
         if(response.action==='answer'){
+          if(response.query===true){
+            select('files')
+            setPreview({title:'工作文件 · 本地只读查询',body:response.summary})
+          }
           report(id,response.summary)
+          return
+        }
+        if(response.action==='run'&&response.readOnly===true){
+          if(!state?.terminalTaskSupported||!state.available){
+            report(id,'本机只读沙箱不可用，未运行计算。')
+            return
+          }
+          setPreview(undefined)
+          setMode('run')
+          report(id,'正在只读沙箱中计算。')
+          // Use this chat turn's ID, never the writable editor's proposal or draft.
+          current.current=null
+          await send({op:'run',command:response.value,readOnly:true,ticket:state.ticket},false,invocation)
           return
         }
         proposal.current={id,action:response.action}
@@ -413,7 +440,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
           const receipt=response.task?.id===fromChat.id?response.task:undefined
           const draft=fromChat.gesture.op==='agent'&&receipt?.state==='done'&&
             (response.draft==='watch'||response.draft==='studio')?response.draft:undefined
-          report(fromChat.id,message,receipt,draft)
+          report(fromChat.id,message,receipt,draft,draft==='watch'&&isWatchSuggestion(response.suggestedUrl)?response.suggestedUrl:undefined)
           if(activeGesture.current===fromChat.id){
             setNavigation(message.split('\n')[0])
             onFeed(!!response.connected&&!!response.feed&&response.feed.state!=='wrongPage')
@@ -424,7 +451,8 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
         const active=tracking.current
         if(active&&response.job?.id===active.job&&(!poll||response.job.reason!=='running')){
           const progress=status(response.job)
-          report(active.id,progress==='运行中'?'命令正在运行。':'终端任务'+progress+'。可以在终端查看输出，或打开文件查看结果。',
+          report(active.id,active.readOnly?calculationReply(response.job):
+            progress==='运行中'?'命令正在运行。':'终端任务'+progress+'。可以在终端查看输出，或打开文件查看结果。',
             response.task?.id===active.id?response.task:undefined)
           if(response.job.reason!=='running')tracking.current=undefined
         }
@@ -440,7 +468,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     }catch(e){
       if(!controller.signal.aborted){
         const message=e instanceof Error&&!(e instanceof TypeError)&&!(e instanceof DOMException)?e.message:'连接中断，请刷新核对执行结果。'
-        if(data.op==='plan')report(String(data.id),'暂时无法生成方案，请检查云电脑连接后重试。')
+        if(data.op==='plan')report(String(data.id),message)
         if(fromChat?.gesture){
           report(fromChat.id,operationId?'正在核对原任务进度，不会重复操作。':'没有确认浏览结果。'+message)
           if(activeGesture.current===fromChat.id){setNavigation('');onFeed(false)}
@@ -578,8 +606,8 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
     <LoaderCircle size={16} className="spin"/>正在分析当前网页，操作画面可接管
     <button type="button" onClick={stopAssistance}>停止协助</button>
   </div>:busy==='plan'?<div role="status" className="ld-pending">
-    <LoaderCircle size={16}/>正在准备方案…
-    <button onClick={()=>{current.current?.abort();report(proposing.current,'已取消生成，未执行任何操作。')}}>取消生成</button>
+    <LoaderCircle size={16}/>正在处理云电脑请求…
+    <button onClick={()=>{current.current?.abort();report(proposing.current,'已取消请求，未运行脚本。')}}>取消请求</button>
   </div>:null
   const remaining=handoff?Math.max(0,Math.ceil((handoff.expiresAt-now)/1000)):0
   return <section aria-label="云电脑" className="ld-root" ref={root} hidden={!shown}>
@@ -603,7 +631,7 @@ export function LocalDesktop({owner,revision,request:invocation,shown,close,comp
               placeholder="例如，ls -lh" maxLength={12000} value={command} disabled={disabled}
               onChange={e=>{delete manual.current.run;setCommand(e.target.value);if(proposal.current?.action==='run')discardProposal()}}/>
             <div className="ld-row">
-              <small>脚本可修改或删除专属目录中的文件。<br/>禁止联网，最长 120 秒，输出上限 64 KiB。</small>
+              <small>在对话里可直接查询文件、做只读计算。普通脚本可修改或删除专属文件。<br/>禁止联网，最长 120 秒，输出上限 64 KiB。</small>
               <button className="ld-cta" disabled={disabled||!command.trim()||!state?.available} onClick={run}><Play size={14}/>确认并运行</button>
             </div>
           </>}

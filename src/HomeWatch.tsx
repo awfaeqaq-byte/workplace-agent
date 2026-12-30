@@ -1,11 +1,13 @@
 import {onTaskChange} from './runtime-changes.ts'
 import {RecoveryNotice} from './RecoveryNotice.tsx'
 import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
-import {Clock3,FileSpreadsheet,LoaderCircle,Pause,Play,RefreshCw} from 'lucide-react'
+import {Clock3,LoaderCircle,Pause,Play,RefreshCw} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import type {LiveCommand,LiveInput,LiveJob,LiveRun} from '../shared/live.ts'
 import {calendarLabel,isCalendarSchedule} from '../shared/live-calendar.ts'
-import {hasMeetingAccess} from '../shared/meeting-links.ts'
+import {JobForm} from './Live.tsx'
+import {ResearchPanel} from './ResearchPanel.tsx'
+import {isWatchSuggestion} from '../shared/desktop-choice.ts'
 import {meetingOutcome} from '../shared/meeting-minutes.ts'
 import {watchDraft,watchPlan} from './watch-intent.ts'
 import {workspaceOwner} from './workspace-intent.ts'
@@ -15,7 +17,7 @@ import {badgeChanged} from './live-badges.ts'
 import './home-watch.css'
 
 type Props={
-  actor:Actor;sessionRev:number;goal:string;minutes?:number;jobId?:string
+  actor:Actor;sessionRev:number;goal:string;minutes?:number;jobId?:string;suggestedUrl?:string
   meeting?:{notes:string;reviewAt?:string}
   onClose:()=>void;onUpdate:()=>void;onAsk:(text:string)=>void
 }
@@ -29,79 +31,21 @@ function webUrl(raw:string){
   return ['http:','https:'].includes(url.protocol)&&!url.username&&!url.password
 }
 
-type EditorProps=Pick<Props,'goal'|'minutes'|'meeting'|'onClose'>&{busy:boolean;start:(input:LiveInput)=>void}
-function WatchEditor({goal:original,minutes,meeting,busy,start,onClose}:EditorProps){
-  const [goal,setGoal]=useState(original)
-  const suggestion=useMemo(()=>meeting?undefined:watchDraft(goal),[goal,meeting])
-  const plan=useMemo(()=>suggestion??watchPlan(goal),[suggestion,goal])
-  const [notes,setNotes]=useState(meeting?.notes??'')
-  const [addresses,setSites]=useState<string>()
-  const sites=addresses??suggestion?.urls.join('\n')??''
-  const [query,setQuery]=useState('')
-  // While drafting, follow the typed goal only until the user edits the
-  // corresponding control. Never add an address after they cleared the list.
-  const [chosen,setPeriod]=useState<string|undefined>(()=>minutes?String(minutes):undefined)
-  const period=chosen??(plan.calendar?'calendar':String(plan.minutes||''))
-  const [custom,setCustom]=useState('')
-  const calendar=period==='calendar'?plan.calendar:undefined
-  const everyMinutes=calendar?1440:Number(period==='custom'?custom:period)
-  const urls=[...new Set(sites.split('\n').map(s=>s.trim()).filter(Boolean))]
-  const sample=notes===productionSample.notes
-  const web=!!(urls.length||query.trim())
-  const issue=meeting?'':
-    goal.trim().length===1||goal.trim().length>300?'请用 2 至 300 字描述跟进目标。':
-    hasMeetingAccess([goal,sites,query,notes].join('\n'))?'请移除口令或入会信息，会议请在听会时授权。':
-    !Number.isInteger(everyMinutes)||everyMinutes<1||everyMinutes>10080?plan.cadenceNote||'请设置 1 至 10,080 分钟的复查间隔。':
-    urls.length>4?'最多可指定 4 个公开网址。':
-    urls.some(url=>url.length>2000||!webUrl(url))?'请逐行填写公开的 HTTP 或 HTTPS 网址，移除登录信息。':''
-  const possible=goal.trim().length>=2&&!!(notes.trim()||web)&&!issue
+// A follow-up from a meeting retains its original wording and consent.
+// It cannot silently acquire web or workspace access from the general editor.
+type MeetingProps=Pick<Props,'goal'|'onClose'>&{
+  meeting:NonNullable<Props['meeting']>;busy:boolean;start:(input:LiveInput)=>void
+}
+function MeetingWatch({goal,meeting,busy,start,onClose}:MeetingProps){
+  const possible=goal.trim().length>=2&&!!meeting.notes.trim()
   return <form className="hw-form" onSubmit={event=>{
     event.preventDefault()
-    if(busy||!possible)return
-    // The meeting approval depends on the exact reviewed wording. The user
-    // cannot add a web search or change the scheduled reminder in this step.
-    if(meeting)start({goal:original,notes:meeting.notes,reviewAt:meeting.reviewAt,urls:[],query:'',everyMinutes:60})
-    else start({goal:goal.trim(),notes:notes.trim(),urls,query:query.trim(),everyMinutes,calendar})
+    if(!busy&&possible)start({goal,notes:meeting.notes,reviewAt:meeting.reviewAt,urls:[],query:'',everyMinutes:60})
   }}>
     <fieldset disabled={busy}>
-      {meeting?<><strong>{original}</strong>
-        <details><summary>核对会议原话</summary><blockquote>{meeting.notes.split('\n').slice(1).join('\n')}</blockquote></details>
-        <small>只在本岗每小时核对一次，不联网或通知他人。{meeting.reviewAt?'核查提醒 '+stamp(meeting.reviewAt):''}</small>
-      </>:<>
-        <div className="hw-row">
-          <label>跟进目标<textarea rows={2} maxLength={300} value={goal} placeholder="要跟进什么？何时提醒你？"
-            onChange={e=>{setGoal(e.target.value);if(chosen==='calendar')setPeriod(undefined)}}/></label>
-          <div>
-            <label>复查频率<select value={period} onChange={e=>setPeriod(e.target.value)}>
-              <option disabled value="">请核对时间</option>
-              {plan.calendar&&<option value="calendar">{calendarLabel(plan.calendar)}</option>}
-              {[...new Set([60,1440,10080,minutes??plan.minutes])].filter(n=>n>0).map(n=>
-                <option key={n} value={String(n)}>{interval(n)}</option>)}
-              <option value="custom">自定义间隔</option>
-            </select></label>
-            {period==='custom'&&<label>间隔分钟数<input type="number" min={1} max={10080} step={1}
-              required value={custom} onChange={e=>setCustom(e.target.value)}/></label>}
-          </div>
-        </div>
-        <div className="hw-row">
-          <label>本机资料<textarea rows={3} value={notes} maxLength={30000} spellCheck={false}
-            onChange={e=>setNotes(e.target.value)} placeholder="粘贴文字或表格，复查时沿用这份内容"/></label>
-          <div>
-            <label>公开网址<textarea rows={1} value={sites} spellCheck={false} onChange={e=>setSites(e.target.value)}
-              placeholder="每行一个，最多 4 个"/></label>
-            <label>公开搜索词<input type="text" maxLength={100} value={query} onChange={e=>setQuery(e.target.value)}
-              placeholder="选填，仅限公开信息"/></label>
-          </div>
-        </div>
-        {!notes&&<button type="button" className="text-button" onClick={()=>setNotes(productionSample.notes)}>
-          <FileSpreadsheet size={15}/>使用机械臂样例</button>}
-        {sample&&<div className="actions-row"><small>已选 A01 的 6 天模拟数据，含停机、残值和报价。</small>
-          <button className="text-button" type="button" onClick={()=>setNotes('')}>移除样例</button></div>}
-        {issue?<p className="hw-warning" role="alert">{issue}</p>:<small>{!goal.trim()?'先说明跟进目标，再核对频率和资料。':possible?
-          '先检查一次，再按所选频率复查。'+(web?'网站可见地址，搜索服务可见搜索词。':
-            '仅核对粘贴的内容，不会自动读取设备或抓取新报价。'):
-          '请提供至少一项资料。需要定期获取新信息时，填写公开网址或搜索词。'}</small>}
-      </>}
+      <strong>{goal}</strong>
+      <details><summary>核对会议原话</summary><blockquote>{meeting.notes.split('\n').slice(1).join('\n')}</blockquote></details>
+      <small>只在本岗每小时核对一次，不联网或通知他人。{meeting.reviewAt?'核查提醒 '+stamp(meeting.reviewAt):''}</small>
       <div className="actions-row">
         <button className="btn primary" type="submit" disabled={!possible}>
           {busy&&<LoaderCircle size={15} className="spin"/>}{busy?'正在核对登记…':'确认开始跟进'}</button>
@@ -124,6 +68,7 @@ function WatchReport({run,current}:{run:LiveRun;current:boolean}){
   return <div className="hw-report">
     <small>{current?'本次结论':'上次完成的调查'} · {stamp(run.at)}</small>
     <p>{run.summary}</p>
+    {run.research&&<ResearchPanel data={run.research}/>}
     {!!signals?.length&&<table aria-label="调查指标变化">
       <thead><tr><th>指标</th><th>历史参照</th><th>本次</th></tr></thead>
       <tbody>{signals.map((s,i)=><tr key={i}>
@@ -197,6 +142,7 @@ function WatchResult({job,busy,act,onAsk}:{job:LiveJob;busy:boolean;act:(op:Acti
         <RefreshCw size={14}/>立即复查</button>}
       <button type="button" className="btn" disabled={busy||job.status==='queued'} onClick={()=>act(paused?'resume':'pause')}>
         {paused?<Play size={14}/>:<Pause size={14}/>}{paused?'恢复跟进':'暂停跟进'}</button>
+      <a className="text-button" href={href}>查看调查历史与设置</a>
       {run&&<button type="button" className="text-button" onClick={()=>onAsk(run.discovery?.equipmentReview?
         '评估更换设备是否划算时，还需要核实哪些成本和报价条件？':'帮我列一份核实调查结论的通用检查清单。')}>起草核对清单</button>}
     </div>
@@ -206,7 +152,7 @@ function WatchResult({job,busy,act,onAsk}:{job:LiveJob;busy:boolean;act:(op:Acti
 export function HomeWatch(props:Props){
   if(props.actor==='guest'||props.actor==='status')return <p>当前身份无法查看跟进任务。</p>
   // Scope drafts, receipts and in-flight work to the exact conversation entry.
-  return <WatchThread key={JSON.stringify([props.actor,props.sessionRev,props.jobId,props.goal,props.minutes])} {...props}/>
+  return <WatchThread key={JSON.stringify([props.actor,props.sessionRev,props.jobId,props.goal,props.minutes,props.suggestedUrl])} {...props}/>
 }
 
 function WatchThread({sessionRev,jobId,onUpdate,...props}:Props){
@@ -258,6 +204,7 @@ function WatchThread({sessionRev,jobId,onUpdate,...props}:Props){
         badgeChanged()
         update.current()
       }
+      return !!fresh
     }catch(e){
       if(!current())return
       if(id)setJob(undefined)
@@ -281,6 +228,14 @@ function WatchThread({sessionRev,jobId,onUpdate,...props}:Props){
     return ()=>{unsubscribe();clearInterval(timer);document.removeEventListener('visibilitychange',refresh)}
   },[id,working,sync])
   useLayoutEffect(()=>()=>{ticket.current?.abort();ticket.current=null},[])
+  const draft=useMemo(()=>{
+    if(jobId||props.meeting)return
+    const parsed=watchDraft(props.goal)
+    const hint=props.suggestedUrl
+    const urls=isWatchSuggestion(hint)&&!/https?:\/\//i.test(props.goal)?[hint]:parsed?.urls??[]
+    const plan=props.minutes?{minutes:props.minutes}:parsed??watchPlan(props.goal)
+    return {...plan,goal:props.goal,urls}
+  },[jobId,props.meeting,props.goal,props.minutes,props.suggestedUrl])
   function create(input:LiveInput){
     const body=JSON.stringify(input)
     if(registration.current?.body!==body)registration.current={body,key:crypto.randomUUID()}
@@ -288,9 +243,11 @@ function WatchThread({sessionRev,jobId,onUpdate,...props}:Props){
   }
   return <section className="hw-thread" aria-label="持续跟进">
     {conflict&&job&&<p className="hw-warning" role="alert">跟进状态已经变化。请核对最新记录后再操作。</p>}
-    {error&&<div className="hw-warning" role="alert">{error}
+    {error&&(id||props.meeting)&&<div className="hw-warning" role="alert">{error}
       {id&&<button type="button" className="text-button" disabled={busy} onClick={()=>void sync()}>重新核对</button>}</div>}
-    {!id?<WatchEditor {...props} start={create} busy={busy}/>:
+    {!id?props.meeting?<MeetingWatch {...props} meeting={props.meeting} start={create} busy={busy}/>:
+      <JobForm embedded sessionRev={sessionRev} draft={draft} followPeriod={!props.minutes}
+        submit={async cmd=>!!await sync(cmd)} busy={busy} error={error} clearError={()=>warn('')} cancel={props.onClose}/>:
       job?<WatchResult job={job} busy={busy} act={op=>void sync({op,id:job.id,rev:job.rev})} onAsk={props.onAsk}/>:
       !error&&<p role="status">正在读取跟进进度…</p>}
   </section>

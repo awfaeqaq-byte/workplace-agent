@@ -3,17 +3,22 @@ import type {TranscriptLine} from './meeting-minutes.ts'
 import type {FeishuState} from './feishu-meeting.ts'
 
 export type RoomLink={id:string;rev:number;alias:string;recheck:boolean}
-export type RoomInvite={consent:true;auto:boolean;link?:RoomLink;share?:true;minutes?:true}
+// Legacy minutes grants include live transcription. A transcript-only room
+// exposes its temporary lines during the meeting but never delivers a copy at close.
+type TranscriptGrant={minutes?:true;transcript?:true}
+export const hasTranscript=(grant:TranscriptGrant)=>!!(grant.minutes||grant.transcript)
+export type RoomInvite=TranscriptGrant&{consent:true;auto:boolean;link?:RoomLink;share?:true}
 export type RoomNote={
   id:string;at:string;owner:string;subject:string;quote:string
   state:'suggested'|'created'|'changed'|'paused'|'uncertain'|'conflict'|'linked'|'recheck'|'blocked'
   detail:string;due?:string;jobId?:string
+  speechIndex?:number
 }
-export type RoomView={
+export type RoomView=TranscriptGrant&{
   feishu?:FeishuState
   checkFeishuRoster?:true
   id:string;rev:number;started:string;expires:string;state:'listening'|'ended'|'revoked'
-  auto:boolean;link?:RoomLink;checked?:boolean;share?:true;minutes?:true
+  auto:boolean;link?:RoomLink;checked?:boolean;share?:true
   batches:number;characters:number;created:number;notes:RoomNote[];edits?:number
 }
 export type RoomResponse={room?:RoomView;ticket?:string;transcript?:TranscriptLine[]}
@@ -21,6 +26,7 @@ export type RoomCommand=
   | {op:'invite';grant:RoomInvite}
   | {op:'caption';id:string;rev:number;eventId:string;text:string}
   | {op:'verify';id:string;rev:number;eventId:string;text:string;index:number;confirmed:true;process:boolean}
+  | {op:'remind';id:string;rev:number;note:string;owner:string}
   | {op:'end';id:string;rev:number;deliveryId?:string}
   | {op:'revoke'|'issue'|'disconnect';id:string;rev:number}
 
