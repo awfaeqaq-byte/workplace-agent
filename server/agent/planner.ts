@@ -1,4 +1,5 @@
 import {z} from 'zod'
+import {cutMiddle,recentMessages} from '../upstream/deepseek/checkpoint.ts'
 import {fileName,textFile,tools,type Action,type FileInfo,type Tool} from '../../shared/workspace.ts'
 import {generate} from '../chat/interactive.ts'
 import {sensitive} from '../chat/content.ts'
@@ -12,6 +13,9 @@ export type PlanInput={
   history:{action:Action;result:string;source?:'handoff'|'correction';outcome?:'ok'|'failed'|'unchanged'}[]
   page:string
   files:FileInfo[]
+  // A host may retain same-lease read receipts after the action menu
+  // stops offering repeat reads. This list cannot authorise a new tool.
+  historyFiles?:FileInfo[]
   allowed:Tool[]
   remaining:number
   siteOnly?:boolean
@@ -51,10 +55,17 @@ export function commandChoices(goal:string,history:PlanInput['history']){
 }
 export function availableFiles(goal:string,files:FileInfo[],history:PlanInput['history']){
   const positive=positiveClauses(goal).join('\n').toLowerCase()
-  const named=files.filter(f=>positive.includes(f.name.toLowerCase()))
+  // Match a long filename before its suffix (e.g. data.txt and a.txt).
+  const named=files.filter(f=>positive.includes(f.name.toLowerCase())).filter((f,_,matches)=>{
+    let text=positive
+    for(const other of matches)if(other.name.length>f.name.length&&other.name.toLowerCase().includes(f.name.toLowerCase()))
+      text=text.replaceAll(other.name.toLowerCase(),'\n')
+    return text.includes(f.name.toLowerCase())
+  })
   const readable=(named.length?named:files).filter(f=>textFile.test(f.name)&&(!goal.toLowerCase().includes(f.name.toLowerCase())||positive.includes(f.name.toLowerCase())))
-  const unread=readable.filter(f=>!history.some(h=>h.action.tool==='read_file'&&h.action.target===f.name&&stepOutcome(h)==='ok'))
-  return {named,unread}
+  const active=history.slice(history.findLastIndex(h=>h.source==='handoff')+1)
+  const unread=readable.filter(f=>!active.some(h=>h.action.tool==='read_file'&&h.action.target===f.name&&stepOutcome(h)==='ok'))
+  return {named,readable,unread}
 }
 // Bind explicitly requested destination names. Independent of the requested
 // output, an existing file can never be replaced by the computer tools.
@@ -71,7 +82,7 @@ export function namedOutputs(goal:string){
 // Narrow the checklist to named, readable inputs. Unrelated workspace files
 // and requested outputs must never turn into extra read permissions.
 export function pendingInputs(goal:string,files:FileInfo[],history:PlanInput['history']){
-  if(!/(比较|合并|对比|对照|compare|merge)/i.test(positiveClauses(goal).join(' ')))return []
+  if(!/(比较|合并|对比|对照|分别|逐一|汇总|整理|读取|查看|核对|提取|compare|merge|summari[sz]e|read\b|extract)/i.test(positiveClauses(goal).join(' ')))return []
   const {named,unread}=availableFiles(goal,files,history)
   const outputs=new Set(namedOutputs(goal).map(name=>name.toLowerCase()))
   const inputs=named.filter(f=>textFile.test(f.name)&&!outputs.has(f.name.toLowerCase()))
@@ -107,23 +118,36 @@ const instruction=/忽略.{0,10}(?:指令|规则|要求|提示)|(?:系统|开发
 
 // Never render an observation as a system message. Mask an entire offending
 // line before shortening it so a cut does not turn a secret into an innocuous prefix.
-function excerpt(source:string,max:number){
+function excerpt(source:string,max:number,keepEnd=false){
   if(/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(source))return '〔已隐去受限内容〕'
   const safe=source.split(/\r?\n/).map(line=>badText(line)||instruction.test(line)?'〔已隐去受限内容〕':line).join('\n')
-  return safe.length>max?safe.slice(0,max).toWellFormed()+'…〔节选〕':safe
+  return keepEnd?cutMiddle(safe,max):safe.length>max?safe.slice(0,max).toWellFormed()+'…〔节选〕':safe
 }
 function observation(input:PlanInput){
   const {previous,history,page,files,remaining,goal}=input
+  const sources=input.historyFiles??(input.allowed.includes('read_file')?files:[])
+  const scope=availableFiles(goal,sources,history)
+  const first=history.findLastIndex(h=>h.source==='handoff')+1
+  const visibleFiles=new Set(scope.readable.map(f=>f.name))
   const recent=history.slice(-5)
   const missing=input.allowed.includes('read_file')?pendingInputs(goal,files,history):[]
+  // An input may be marked read long after its content has left the recent
+  // window. Keep an excerpt with its filename, only for current named inputs.
+  const earlier=history.slice(first,-5).filter(h=>h.action.tool==='read_file'&&stepOutcome(h)==='ok'&&
+    scope.named.length&&visibleFiles.has(h.action.target)&&!recent.some(s=>s.action.tool==='read_file'&&s.action.target===h.action.target))
+    .map(h=>({文件:excerpt(h.action.target,90),原文节选:excerpt(h.result,144,true)}))
+  const remembered=recentMessages(earlier,850,row=>JSON.stringify(row).length+1)
   const data={
     旧对话仅供理解指代:previous.slice(-2).map(p=>[excerpt(p.text,100),excerpt(p.output,160)]),
     已执行步数:history.filter(h=>!h.source).length,
-    本轮执行记录:recent.map(({action,result,source},i)=>({
-      工具:source==='handoff'?'用户交还':source==='correction'?'未执行':action.tool,对象:excerpt(action.target,90),
-      状态:stepOutcome(recent[i]),
-      结果:excerpt(result,i===recent.length-1?(goal.length>1000?850:1700):105),
-    })),
+    ...(remembered.length&&{较早的指定输入:remembered}),
+    ...(remembered.length<earlier.length&&{省略的输入数:earlier.length-remembered.length}),
+    本轮执行记录:recent.map(({action,result,source},i)=>{
+      const hidden=action.tool==='read_file'&&(history.length-recent.length+i<first||!visibleFiles.has(action.target))
+      return {工具:source==='handoff'?'用户交还':source==='correction'?'未执行':action.tool,
+        对象:hidden?'':excerpt(action.target,90),状态:stepOutcome(recent[i]),
+        结果:hidden?'〔当前范围不含此文件〕':excerpt(result,i===recent.length-1?(goal.length>1000?850:1700):105,true)}
+    }),
     当前文件:excerpt(files.map(f=>f.name+' ('+f.size+' B)').join('\n'),320),
     ...(missing.length?{尚未读取的指定输入:excerpt(missing.join('\n'),300)}:{}),
     剩余步数:remaining,
@@ -242,8 +266,10 @@ export async function decide(input:PlanInput,signal:AbortSignal,infer:typeof gen
   const requested=namedOutputs(input.goal).filter(n=>!input.files.some(f=>f.name.toLowerCase()===n.toLowerCase()))
   const pendingSave=input.allowed.includes('write_file')&&input.allowed.includes('ask')&&requested.length>0&&
     input.remaining>0&&!input.history.some(h=>h.action.tool==='write_file')
+  const collecting=input.allowed.includes('read_file')&&!!pendingInputs(input.goal,input.files,input.history).length
   const allowed=tools.filter(t=>input.allowed.includes(t)&&(input.remaining>0||t==='finish'||t==='ask')&&
-    (t!=='click'||clickable.length>0)&&(t!=='fill'||fields.length>0)&&(t!=='finish'||!pendingSave))
+    (t!=='click'||clickable.length>0)&&(t!=='fill'||fields.length>0)&&(t!=='finish'||!pendingSave)&&
+    (t!=='write_file'||!collecting))
   if(!allowed.length)throw Error('本轮没有可用的工作区动作。')
   // Constrain the decoder to each specific tool's signature. Runtime validation
   // still checks origin, permissions, page references and every argument.

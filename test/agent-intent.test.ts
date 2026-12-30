@@ -21,7 +21,7 @@ type Variant={properties:{tool:{const:Tool};target:{enum?:string[]}}}
 
 async function play(goal:string,script:Action[],handoff=false,sourceText:string|Error='A'){
   let lease=new AbortController()
-  const calls:Action[]=[],pages:string[]=[]
+  const calls:Action[]=[],pages:string[]=[],observations:string[]=[]
   const written=new Map<string,Buffer>(),readBack:string[]=[]
   const fixture={
     version:1,documents:[...docs],visible:{url:home},
@@ -72,6 +72,7 @@ async function play(goal:string,script:Action[],handoff=false,sourceText:string|
       }
       const next=script.shift()??pause
       return decide(input,signal,async(_messages,options)=>{
+        observations.push(_messages[1].content)
         // Do not force a rejected tool or a token outside the decoder's grammar.
         const variants=(options.jsonSchema as {anyOf:Variant[]}).anyOf
         const variant=variants.find(v=>v.properties.tool.const===next.tool)
@@ -79,7 +80,7 @@ async function play(goal:string,script:Action[],handoff=false,sourceText:string|
         return JSON.stringify(variant&&(!choices||choices.includes(next.target))?next:pause)
       })
     })
-  return {calls,pages,text:result.text,written,readBack,history:result.history,question:result.question}
+  return {calls,pages,observations,text:result.text,written,readBack,history:result.history,question:result.question}
 }
 
 test('失败报告和页面日志的正文不会改变读取回执的状态',async()=>{
@@ -162,6 +163,17 @@ test('两份文件都要读取时，第一份读完仍可读取第二份',async(
   const next=action('read_file','b.txt')
   assert.deepEqual(await decide({goal,history,allowed,page:'',files:docs,previous:[],remaining:11},
     new AbortController().signal,async()=>JSON.stringify(next)),next)
+})
+test('收齐文件后读取工具退出菜单，写入和最终作答仍能看到同一轮的两份原文',async()=>{
+  const result=await play('请读取 a.txt 和 b.txt，比较不同点，保存到 diff.txt',[
+    action('read_file','a.txt'),action('read_file','b.txt'),action('write_file','diff.txt','两份文件不同。'),
+    finish('已写入 diff.txt。')],false,'首项'+'填充'.repeat(900)+'末项')
+  assert.deepEqual(result.readBack,['diff.txt'])
+  assert.equal(result.observations.length,4)
+  for(const prompt of result.observations.slice(2)){
+    assert.match(prompt,/首项.*末项/)
+    assert.match(prompt,/"结果":"B"/)
+  }
 })
 test('云电脑在派发点击前交还控制权，旧提议不能充当点击回执',async()=>{
   let calls=0

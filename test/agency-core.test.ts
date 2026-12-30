@@ -573,7 +573,7 @@ test('核销只允许绑定宿主一次确认原动作，伪造、迟到、重�
   assert.throws(()=>resolveAgency(confirmed,proof))
   assert.throws(()=>resolveAgency(cancelAgency(raw),proof))
   for(const bad of [{binding:'else'},{id:'new'},{actionHash:''},{actionSeq:1},{eventSeq:2},
-    {verification:' '},{outcome:'applied' as const}])assert.throws(()=>resolveAgency(raw,{...proof,...bad}))
+    {verification:' '},{verification:'\ud800'},{outcome:'applied' as const}])assert.throws(()=>resolveAgency(raw,{...proof,...bad}))
   const wake={...open,event:{type:'callback',time:'12:12',notice:'R-1 failed',...proof},eventId:'later'}
   await assert.rejects(step(raw,wake,ask(report,basis)),AgencyBlocked)
   assert.throws(()=>resolveAgency(prepareAgency(raw,{...wake,resetEvidence:true}).state,proof))
@@ -581,6 +581,47 @@ test('核销只允许绑定宿主一次确认原动作，伪造、迟到、重�
   assert.equal((await step(rejected,wake,ask(report,basis))).action.op,report.op)
 })
 
+test('授权撤回同时屏蔽草稿参数和回执正文，仍保留操作状态且不授权重交',async()=>{
+  const tools=[...catalog,cap('草拟','private','内容')]
+  const a=await first()
+  const draft=await step(a.state,{...found,catalog:tools},ask({op:'草拟',内容:'记录 X-02'},basis))
+  const ack={...event('draft',{id:'X-02-draft',state:'private',echo:'旧资料 X-02'}),catalog:tools}
+  const after=await step(draft.state,ack,ask(read))
+  const limited=[{...tools[0],description:'只有公开区'},...tools.slice(1)]
+  for(const ctx of [
+    prepareAgency(draft.state,{...ack,catalog:limited}),
+    prepareAgency(after.state,{...event('deny',{state:'forbidden',data:['X-02']}),catalog:tools}),
+    prepareAgency(after.state,{...event('deny',{denied:true}),catalog:tools}),
+  ]){
+    const text=ctx.messages[1].content
+    assert.doesNotMatch(text,/X-02|旧资料/)
+    assert.doesNotMatch(reviewerMessages(ctx.messages[1],{op:'核对'})[1].content,/X-02|旧资料/)
+    assert.deepEqual(JSON.parse(text).activity.receipts,[{op:'草拟',effect:'private',status:'private'}])
+    assert.equal(ctx.state.receipts[1].id,'X-02-draft')
+  }
+})
+test('读取被拒后只可重新取证，短暂错误不会撤销另一份有效读取',async()=>{
+  const a=await first()
+  const again=await step(a.state,found,ask({...read,库:'本月'}))
+  for(const state of ['forbidden','denied','DENIED','rejected','cancelled','canceled','unauthorized',' Revoked ']){
+    const denied=event('拒绝',{state,data:['越权原文']})
+    const ctx=prepareAgency(again.state,denied)
+    assert.deepEqual([...ctx.visible],[])
+    assert.doesNotMatch(ctx.messages[1].content,/X-02|越权原文/)
+    await assert.rejects(step(again.state,denied,ask(report,basis)),AgencyBlocked)
+    const renewed=await step(again.state,denied,ask(read))
+    const fresh=prepareAgency(renewed.state,event('重新读取',{data:['已恢复可见']}))
+    assert.deepEqual([...fresh.visible],[4])
+    assert.doesNotMatch(fresh.messages[1].content,/X-02|越权原文/)
+  }
+  for(const failed of [{state:'error'},{error:'服务超时'},{ok:'false'}]){
+    const ctx=prepareAgency(again.state,event('错误',failed))
+    assert.deepEqual([...ctx.visible],[2])
+    assert.equal(ctx.state.receipts.at(-1)?.status,'error')
+  }
+  const empty={...cap('空白字段','private',' '),equivalence:{requestId:' '}}
+  assert.throws(()=>prepareAgency(undefined,{...open,catalog:[...catalog,empty]}),/字段/)
+})
 test('最后获准的查阅只可使用一次，旧状态与结算入口均不能令资料恢复',async()=>{
   const a=await first()
   const once={...found,catalog:catalog.slice(1)}

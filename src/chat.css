@@ -107,6 +107,16 @@
 .nx-examples button:hover:not(:disabled){background:#eef4f1}
 .nx-examples button:hover:not(:disabled)>svg{color:var(--nx-primary);transform:translate(1px,-1px)}
 .nx-foot{justify-content:center;flex-shrink:0;gap:6px;font-size:12px;color:var(--nx-muted);text-align:center;padding:12px var(--gutter) 17px;line-height:1.55;text-wrap:balance}
+.nx-chat-style{display:flex;align-items:center;gap:6px;margin:2px 0 8px;font-size:13px;color:var(--nx-muted);cursor:pointer}
+.nx-chat-style input{accent-color:var(--accent)}
+.nx-file-row,.nx-file-row button,.nx-file-note,.nx-file-add{display:flex;align-items:center;gap:6px}
+.nx-file-row{flex-wrap:wrap;margin:0 0 9px;max-height:112px;overflow:auto}
+.nx-file-row small,.nx-file-note{font-size:12px;color:var(--nx-muted)}
+.nx-file-row button{font-size:13px;max-width:min(260px,100%);min-width:0;padding:6px 9px;border-radius:8px;background:var(--nx-wash,#f1f6f4);color:var(--nx-primary)}
+.nx-file-row button span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nx-file-add{justify-content:center;width:32px;height:32px;flex-shrink:0;color:var(--nx-muted);border-radius:50%}
+.nx-file-add:hover{background:#edf4f1;color:var(--nx-primary)}
+.nx-file-note{overflow-wrap:anywhere;margin-bottom:4px}
 .nx-computer .nx-foot>span{max-width:630px}
 .nx-cloud-foot button{font-weight:600;color:var(--nx-on);padding:3px 4px;margin:-3px 0 -3px 2px;text-underline-offset:3px}
 .nx-cloud-foot button:hover{text-decoration:underline}

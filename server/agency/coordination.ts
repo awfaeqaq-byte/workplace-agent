@@ -5,7 +5,7 @@ import {buildAgentPeerSessionKey,resolveThreadSessionKeys} from '../upstream/ope
 import {encode,hash} from './json.ts'
 
 type Owner={tenant:string;actor:string;rev:number;device?:string}
-type Target={id:string;job:string;profile:string}
+type Target={id:string;job:string;profile:string;presentationPin?:string}
 // The identity is supplied by a verified desktop or team session. Never merge
 // history just because two employees have the same role or a matching name.
 export function authorityBinding(owner:Owner,view:Target,version:string,epoch:number){
@@ -16,7 +16,7 @@ export function authorityBinding(owner:Owner,view:Target,version:string,epoch:nu
     channel:owner.device?'team':'local',peerId:hash(owner.device??owner.tenant),
   })
   const {sessionKey}=resolveThreadSessionKeys(base,hash([view.job,view.id]))
-  return hash([sessionKey,view.profile,version,epoch])
+  return hash([sessionKey,view.profile,version,epoch,...(view.presentationPin?[view.presentationPin]:[])])
 }
 
 function instant(text:string){

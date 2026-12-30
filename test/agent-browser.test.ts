@@ -119,6 +119,48 @@ test('隔离浏览器 · 选择、填写与按键各自独立，确认按键取�
   assert.equal(page.url(),initial)
 })
 
+test('隔离浏览器 · 表单已发送但新文档仍在途中，不把旧页面交给下一步，也不重复提交',async t=>{
+  const {desk,act,page}=await setup(t)
+  let sends=0
+  await page.route('**/orders?*',async route=>{
+    sends++
+    await wait(650)
+    await route.fulfill({contentType:'text/html;charset=utf-8',body:'<h1>已经收到</h1>'})
+  })
+  await act('fill',id(await desk.observe(),'货品'),'样品')
+  await desk.describe('Enter')
+  await act('press','Enter')
+  assert.match(page.url(),/\/orders\?query=/)
+  assert.match(await desk.observe(),/已经收到/)
+  assert.equal(sends,1)
+})
+
+test('隔离浏览器 · 按键已发送时只中断等待，跳转未落定时不再次按键或采纳旧原文',{timeout:12000},async t=>{
+  const {desk,act,page}=await setup(t)
+  const sent=Promise.withResolvers<void>(),release=Promise.withResolvers<void>()
+  let count=0
+  await page.route('**/orders?*',async route=>{
+    count++
+    sent.resolve()
+    await release.promise
+    await route.fulfill({contentType:'text/html;charset=utf-8',body:'<h1>已接收表单</h1>'})
+  })
+  await act('fill',id(await desk.observe(),'货品'),'合成资料')
+  const stop=new AbortController()
+  const attempt=act('press','Enter','',stop.signal)
+  try{
+    await sent.promise
+    await wait(180)
+    stop.abort()
+    await assert.rejects(attempt,{name:'AbortError'})
+    await assert.rejects(desk.observe(),/重新读取/)
+    await assert.rejects(act('press','Enter'),/重新读取/)
+  }finally{release.resolve()}
+  await page.waitForURL(/\/orders\?query=/)
+  assert.match(await desk.observe(),/已接收表单/)
+  assert.equal(count,1)
+})
+
 test('隔离浏览器 · 标签切换、控件补读、弹窗取消、人工坐标键盘与导航',async t=>{
   const {desk,act,page,log}=await setup(t)
   const before=await desk.observe()

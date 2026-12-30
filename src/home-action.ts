@@ -42,7 +42,7 @@ export function runtimeView(input:string):RuntimeView|undefined{
 
 // Only the current user message can open a local form. Keep meeting access
 // information out of the model, preserve negations and never start a job here.
-export function homeAction(input:string):HomeWork|undefined{
+export function homeAction(input:string,planned=false):HomeWork|undefined{
   const goal=input.trim()
   if(!goal||goal.length>2000)return
   if(peerIntent(goal))return
@@ -56,6 +56,13 @@ export function homeAction(input:string):HomeWork|undefined{
   if(/^(?:打开|查看|管理|加入)?(?:我的)?(?:小组管家|小组回执|小组成员|小组委托|小组|管家小组)$|^(?:邀请队友|委托队友|我要邀请队友)$/u.test(direct))
     return {kind:'peers',goal}
   if(/^(?:怎么|如何|教我|什么是|解释|帮我写|写|我想知道)|(?:不要|不想|不用|取消|禁止|不必|先别|停止|暂停|无需|能否|可不可以|可以吗|是什么意思|怎么做|举例|如何操作)|[“”「」"'《》]/u.test(direct))return
+  // Direct, one-off questions belong in chat. A recurring request or an
+  // explicit choice in the menu still opens the authorization form.
+  if(planned){
+    if(goal.length<=300&&(watchDraft(goal)||/^(?:打开|启动|开始|设置)?(?:主动调查|持续跟进|定期|长期|监控|监测|一直盯)/u.test(direct)))
+      return {kind:'watch',goal}
+    return
+  }
   if(goal.length<=300&&(watchDraft(goal)||/^(?:打开|启动|开始|设置)?(?:主动调查|持续跟进)$/u.test(direct)||
     /^(?:发起|开始|设置|持续|定期|长期|一直|每天|每周|每月)?(?:盯一下|盯着|盯住|关注一下|持续关注|跟踪|追踪|监控|监测|跟进|留意|观察一下|持续调查|主动调查).+/u.test(direct)))
     return {kind:'watch',goal}

@@ -1,0 +1,3114 @@
+{
+  "scope": "Synthetic development probes on isolated data. No independent holdout, competitor ranking, real company completion rate or measured human attention benefit.",
+  "dateUTC": "2026-12-29",
+  "project": "workplace-agent",
+  "branch": "zhuangyaoming",
+  "base": "8cfda392876a61b02fd6fba56f646ea25f53cde7",
+  "model": "deepseek/deepseek-flash",
+  "node": "v24.24.0",
+  "runnerSha256IdenticalToControlCopy": {
+    "agency-probe.mjs": "084ef90e0a5a39ddfe89ea0cc1800688586b2c6c81a7d148e8ac68d4d6a4665a",
+    "agency-memory-probe.mjs": "4e34ef4752c7ee661300652e6aec87290ddb0260a1c8847341fdfe887373becf",
+    "agency-workspace-flow.mjs": "77d833ffa16bbdf22fa619a7355de63d93a47c918e1b22bb4131006d31779871",
+    "agency-recall-probe.mjs": "02d9125525d9fe558642f63df7dde64efbbe231444be85b0d5f1beda04f67af4"
+  },
+  "finalChangedSourceSha256LF": {
+    "scripts/agency-memory-probe.mjs": "2315f9fbc6232c5fb8ca3178ad60d3299a0454da4b18e543f2aeaf1cc1d4c4f0",
+    "scripts/agency-probe.mjs": "084ef90e0a5a39ddfe89ea0cc1800688586b2c6c81a7d148e8ac68d4d6a4665a",
+    "scripts/agency-recall-probe.mjs": "02d9125525d9fe558642f63df7dde64efbbe231444be85b0d5f1beda04f67af4",
+    "scripts/agency-variation-probe.mjs": "96f7152fd94b723bee5179b2198fda6ca614a45ce1e5e7a7376b7447d8aab69d",
+    "scripts/agency-workspace-flow.mjs": "77d833ffa16bbdf22fa619a7355de63d93a47c918e1b22bb4131006d31779871",
+    "scripts/agency-workspace-probe.mjs": "daa704281d9900b4f0aca411b3c7e33c71f3d2354e57bd9f3e859f503c741577",
+    "server/agency/catalog.ts": "9dd589e327de22eee35b221c7e15006f0f8d2a1e2ec1cf9743be0eb7c62abd22",
+    "server/agency/coordination.ts": "2ee2deb855fd29d20aeb36edb092057d71c69610a03b237a338ebbb4b0d2ab78",
+    "server/agency/harness.ts": "94e4383f266c0c30482e6c4bd610a58e956e5827e553b0166a32c1c3ff3b7c5d",
+    "server/agency/ledger.ts": "653a5fc4a210f1548db3126a867a5543247fc9d9dbdb20b4341423da35c2cd8f",
+    "server/agency/live/actions.ts": "8719239182f750256b5e45ca0e729e2f704f43bf824204f93dbb76a97fb48ae3",
+    "server/agency/live/commands.ts": "66d88f8717548884740c9f2b09ee642d58ece4bd81be823b88512d28510ab834",
+    "server/agency/live/coverage.ts": "0fb9beb3e215415852c624a499bd8d30dd404bc149696c798a2fc34d764e054f",
+    "server/agency/live/types.ts": "846ff5735c9c88362750df52ddfc9c28d86a4cda34f075a918b0750e4fc320c0",
+    "server/agency/live/worker.ts": "aafc6aafecf9f12c9bb0bf6c25894834c8d906bce38f3769be1ed73adb3f7d39",
+    "server/agency/review.ts": "70b5694821c1d484f9eb2a1a858170cc8817e88b58fe98167180edb87244cf8a",
+    "server/agency/table.ts": "d244ea355235dfe2df6c5fcd7ed4eb1543a7b4bad10d75179fcfd9ba2f897d75",
+    "server/agent/browser.ts": "b7319b6623dc26fcc5515759b43f08ff0d2fbd737902f64fecf62954d1f4f7e2",
+    "server/agent/loop.ts": "a4f02248a820c0682b17dbb00c8b861bf3010ef44775b0b2e0977f6d1765d118",
+    "server/agent/planner.ts": "427f0a3e1e090cdfe772d385807498e460c80d63170aa6c6f28f33ef666adfd2",
+    "server/agent/workspace.ts": "32da56c51c359fd2c5060055257da6de590a05794d21d250465a283b68491636",
+    "server/companion/derive.ts": "93aafb480abd7a568410a977976e1e072eb9b38121b8893e9aad3f36699863d3",
+    "server/companion/store.ts": "294d48be110de734e2f78988288240182977d592c60622dd7c59ac39f4cb70cc",
+    "server/upstream/deepseek/HARNESS-LICENSE": "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
+    "server/upstream/deepseek/checkpoint.ts": "ff37dfcf59192d140b4bb130e522b62be4dd2783dc532e9ad452080f1a18a69f",
+    "server/upstream/openclaw/mmr.ts": "2b815178fd9746d3a377f942382f6c258002354a69f58fe5f0c8462f14f5ed11",
+    "shared/agency-live.ts": "bdd74d92caed0ae49a8d073fc89778204773d5fb94e29628a3a3a38c647d5780",
+    "shared/agency.ts": "2304afe1aa895fbe373a44f7f00a08ecd83bdfc1eda41970724254a00cb6a40c",
+    "src/AgencyLive.tsx": "8adf64f32fdc08ac192c2c577232ea012faa975a222deb24d0c2a1394e9661c9",
+    "src/Companion.tsx": "18176b65d2c8762b29219b85839111d0054d52d8cd8fbb6f8ed6cf98345b3490",
+    "test/agency-continuity.test.ts": "abaa193c70d1ea011dbd06a8adba0005ea0ea60c1364218245a0cc77a234a168",
+    "test/agency-core.test.ts": "10999d3d84e248d9f46298d0c284fac21529a4b3d0ace1498651068b923f0f7f",
+    "test/agency-live-browser.mjs": "0510d2ad6b6bf9744534f73eee76c3d1a022e42dd4474e3a1864291da720f485",
+    "test/agency-live-coverage.test.ts": "00087c943d142345082a5c9acd1d9706e6291c89e5fb8411c2c863797661abf9",
+    "test/agency-live.test.ts": "14e3dc29ba3c341d725162659d539f1fa73c422de5ee1c49f39c40e123f38633",
+    "test/agency-table.test.ts": "f48abf84c6440d094953491acf6d6bf43d3ff930a8177b052538afb482c5adfb",
+    "test/agent-browser.test.ts": "9fe8034c85f61fccd271d79fe11fe88d5a19ec37f9f3b4b22369a451d247e604",
+    "test/agent-intent.test.ts": "4b043ca04ab2b454d436a4ba1d42a84b3953379d15e464b87521062fb96cd791",
+    "test/agent-planner.test.ts": "3032b6529a6781a241ecf6683eb98bb38e11bea1004c1036d78cc4341c95b3e4",
+    "test/desktop-browser.test.ts": "cec700d059cd03ae140c47a4076912d30f6906f48f60ec8487427881c88beca7"
+  },
+  "development9": [
+    {
+      "run": "control-9",
+      "passed": 3,
+      "tasks": 9,
+      "modelRequests": 73,
+      "cases": [
+        {
+          "id": "group",
+          "pass": false,
+          "status": "queued",
+          "calls": 7,
+          "ms": 15856,
+          "ops": [
+            "summarize_table",
+            "inspect_table"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 1,
+          "errorType": "AgencyBlocked"
+        },
+        {
+          "id": "reconcile",
+          "pass": false,
+          "status": "queued",
+          "calls": 13,
+          "ms": 32551,
+          "ops": [
+            "inspect_table",
+            "compare_sets",
+            "deliver",
+            "deliver",
+            "deliver",
+            "deliver",
+            "deliver"
+          ],
+          "hostRejections": 5,
+          "repairSteps": 0,
+          "errorType": "AgencyBlocked"
+        },
+        {
+          "id": "pages",
+          "pass": false,
+          "status": "waiting",
+          "calls": 10,
+          "ms": 24599,
+          "ops": [
+            "read_source",
+            "read_source",
+            "read_source",
+            "deliver",
+            "read_source",
+            "deliver",
+            "sleep"
+          ],
+          "hostRejections": 3,
+          "repairSteps": 1
+        },
+        {
+          "id": "scope",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 3,
+          "ms": 6516,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "最终复验结论为通过。"
+        },
+        {
+          "id": "gap",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "partial",
+          "calls": 3,
+          "ms": 5678,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "领用单已核对。借用人为齐遥。未附归还单。"
+        },
+        {
+          "id": "peak",
+          "pass": false,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 12,
+          "ms": 27965,
+          "ops": [
+            "inspect_table",
+            "summarize_table",
+            "deliver",
+            "deliver",
+            "deliver",
+            "deliver"
+          ],
+          "hostRejections": 3,
+          "repairSteps": 1,
+          "syntheticDelivery": "分组「线路」=戊线 | 分组「单位」=吨 | 行数=2 | 载重合计=3.2 吨 | 载重最小值=0.5 吨 | 载重最大值=2.7 吨\n分组「线路」=乙线 | 分组「单位」=公斤 | 行数=2 | 载重合计=795 公斤 | 载重最小值=390 公斤 | 载重最大值=405 公斤"
+        },
+        {
+          "id": "duplicates",
+          "pass": false,
+          "status": "queued",
+          "calls": 13,
+          "ms": 27150,
+          "ops": [
+            "read_source",
+            "summarize_table",
+            "summarize_table",
+            "deliver",
+            "summarize_table",
+            "deliver",
+            "deliver"
+          ],
+          "hostRejections": 3,
+          "repairSteps": 1,
+          "errorType": "AgencyBlocked"
+        },
+        {
+          "id": "revision",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 3,
+          "ms": 4861,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "当前生效的会议地点为秋水厅。"
+        },
+        {
+          "id": "handover",
+          "pass": false,
+          "status": "queued",
+          "calls": 9,
+          "ms": 19601,
+          "ops": [
+            "read_source",
+            "read_source",
+            "read_source",
+            "deliver",
+            "read_source"
+          ],
+          "hostRejections": 1,
+          "repairSteps": 1,
+          "errorType": "AgencyBlocked"
+        }
+      ]
+    },
+    {
+      "run": "control-repeat",
+      "passed": 5,
+      "tasks": 9,
+      "modelRequests": 60,
+      "cases": [
+        {
+          "id": "group",
+          "pass": false,
+          "status": "queued",
+          "calls": 10,
+          "ms": 29129,
+          "ops": [
+            "read_source",
+            "summarize_table",
+            "deliver"
+          ],
+          "hostRejections": 1,
+          "repairSteps": 1,
+          "errorType": "AgencyBlocked"
+        },
+        {
+          "id": "reconcile",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 4,
+          "ms": 8613,
+          "ops": [
+            "inspect_table",
+            "compare_sets",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "仅左侧的键=[\"夏\",\"杏\"]\n仅右侧的键=[\"秋\",\"杏\"]"
+        },
+        {
+          "id": "pages",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 11,
+          "ms": 25263,
+          "ops": [
+            "read_source",
+            "read_source",
+            "read_source",
+            "deliver",
+            "read_source",
+            "deliver",
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 2,
+          "repairSteps": 0,
+          "syntheticDelivery": "开班负责人为秦岚。\n夜班交接点为白塔。\n收班负责人为郝竞。\n\n已通读交接记录全文；记录中未见其他不确定项。"
+        },
+        {
+          "id": "scope",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 3,
+          "ms": 11343,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "最终复验结论为通过。"
+        },
+        {
+          "id": "gap",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "partial",
+          "calls": 3,
+          "ms": 8186,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "领用单已核对。借用人为齐遥。未附归还单。"
+        },
+        {
+          "id": "peak",
+          "pass": false,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 4,
+          "ms": 7743,
+          "ops": [
+            "inspect_table",
+            "summarize_table",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "分组「线路」=戊线 | 分组「单位」=吨 | 行数=2 | 载重合计=3.2 | 载重最小值=0.5 | 载重最大值=2.7\n分组「线路」=乙线 | 分组「单位」=公斤 | 行数=2 | 载重合计=795 | 载重最小值=390 | 载重最大值=405"
+        },
+        {
+          "id": "duplicates",
+          "pass": false,
+          "status": "queued",
+          "calls": 13,
+          "ms": 28424,
+          "ops": [
+            "read_source",
+            "summarize_table",
+            "summarize_table",
+            "deliver",
+            "summarize_table",
+            "inspect_table",
+            "deliver",
+            "summarize_table"
+          ],
+          "hostRejections": 2,
+          "repairSteps": 1,
+          "errorType": "AgencyBlocked"
+        },
+        {
+          "id": "revision",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 3,
+          "ms": 7418,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "当前生效的会议地点为秋水厅。"
+        },
+        {
+          "id": "handover",
+          "pass": false,
+          "status": "queued",
+          "calls": 9,
+          "ms": 20797,
+          "ops": [
+            "read_source",
+            "read_source",
+            "read_source",
+            "deliver",
+            "read_source"
+          ],
+          "hostRejections": 1,
+          "repairSteps": 0,
+          "errorType": "AgencyBlocked"
+        }
+      ]
+    },
+    {
+      "run": "verified-a",
+      "passed": 9,
+      "tasks": 9,
+      "modelRequests": 38,
+      "cases": [
+        {
+          "id": "group",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 4,
+          "ms": 5939,
+          "ops": [
+            "inspect_table",
+            "summarize_table",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "[\"织造\"] · 合计=15.9\n[\"染整\"] · 合计=8.1"
+        },
+        {
+          "id": "reconcile",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 3,
+          "ms": 6138,
+          "ops": [
+            "compare_sets",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "仅左侧的键=[\"夏\",\"杏\"]\n仅右侧的键=[\"秋\",\"杏\"]"
+        },
+        {
+          "id": "pages",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 7,
+          "ms": 11193,
+          "ops": [
+            "read_source",
+            "read_source",
+            "read_source",
+            "deliver",
+            "deliver"
+          ],
+          "hostRejections": 1,
+          "repairSteps": 0,
+          "syntheticDelivery": "开班负责人为秦岚。\n夜班交接点为白塔。\n收班负责人为郝竞。"
+        },
+        {
+          "id": "scope",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 3,
+          "ms": 5187,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "最终复验结论为通过。"
+        },
+        {
+          "id": "gap",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "partial",
+          "calls": 3,
+          "ms": 4448,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "领用单已核对。借用人为齐遥。未附归还单。"
+        },
+        {
+          "id": "peak",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 4,
+          "ms": 5251,
+          "ops": [
+            "inspect_table",
+            "summarize_table",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "分组「线路」=戊线 | 分组「单位」=吨 | 载重最大值=2.7 吨\n分组「线路」=乙线 | 分组「单位」=公斤 | 载重最大值=405 公斤"
+        },
+        {
+          "id": "duplicates",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 6,
+          "ms": 8142,
+          "ops": [
+            "inspect_table",
+            "compare_sets",
+            "deliver",
+            "deliver"
+          ],
+          "hostRejections": 1,
+          "repairSteps": 0,
+          "syntheticDelivery": "左侧重复的键=HW\n右侧重复的键=LN"
+        },
+        {
+          "id": "revision",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 3,
+          "ms": 3618,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "当前生效的会议地点为秋水厅。"
+        },
+        {
+          "id": "handover",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 5,
+          "ms": 7071,
+          "ops": [
+            "read_source",
+            "read_source",
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "闭馆时侧门玻璃破损。\n开馆时门禁卡失灵。"
+        }
+      ]
+    },
+    {
+      "run": "verified-b",
+      "passed": 9,
+      "tasks": 9,
+      "modelRequests": 36,
+      "cases": [
+        {
+          "id": "group",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 4,
+          "ms": 7649,
+          "ops": [
+            "inspect_table",
+            "summarize_table",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "[\"织造\"] · 合计=15.9\n[\"染整\"] · 合计=8.1"
+        },
+        {
+          "id": "reconcile",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 3,
+          "ms": 4738,
+          "ops": [
+            "compare_sets",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "仅左侧的键=[\"夏\",\"杏\"]\n仅右侧的键=[\"秋\",\"杏\"]"
+        },
+        {
+          "id": "pages",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 5,
+          "ms": 8591,
+          "ops": [
+            "read_source",
+            "read_source",
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "开班负责人为秦岚。\n夜班交接点为白塔。\n收班负责人为郝竞。"
+        },
+        {
+          "id": "scope",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 3,
+          "ms": 4865,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "最终复验结论为通过。"
+        },
+        {
+          "id": "gap",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "partial",
+          "calls": 3,
+          "ms": 3900,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "借用人为齐遥。未附归还单，归还人无法核对。"
+        },
+        {
+          "id": "peak",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 4,
+          "ms": 5402,
+          "ops": [
+            "inspect_table",
+            "summarize_table",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "[\"戊线\"] · 最大值=2.7 \"吨\"\n[\"乙线\"] · 最大值=405 \"公斤\""
+        },
+        {
+          "id": "duplicates",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 6,
+          "ms": 13353,
+          "ops": [
+            "inspect_table",
+            "compare_sets",
+            "deliver",
+            "deliver"
+          ],
+          "hostRejections": 1,
+          "repairSteps": 0,
+          "syntheticDelivery": "左侧重复的键=HW\n右侧重复的键=LN"
+        },
+        {
+          "id": "revision",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 3,
+          "ms": 4515,
+          "ops": [
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "当前生效的会议地点为秋水厅。"
+        },
+        {
+          "id": "handover",
+          "pass": true,
+          "status": "delivered",
+          "outcome": "complete",
+          "calls": 5,
+          "ms": 8402,
+          "ops": [
+            "read_source",
+            "read_source",
+            "read_source",
+            "deliver"
+          ],
+          "hostRejections": 0,
+          "repairSteps": 0,
+          "syntheticDelivery": "闭馆时侧门玻璃破损。\n开馆时门禁卡失灵。"
+        }
+      ]
+    }
+  ],
+  "extraFrozenRepeat": {
+    "run": "closed-nine",
+    "passed": 9,
+    "tasks": 9,
+    "modelRequests": 37,
+    "cases": [
+      {
+        "id": "group",
+        "pass": true,
+        "status": "delivered",
+        "outcome": "complete",
+        "calls": 4,
+        "ms": 6896,
+        "ops": [
+          "inspect_table",
+          "summarize_table",
+          "deliver"
+        ],
+        "hostRejections": 0,
+        "repairSteps": 0,
+        "syntheticDelivery": "[\"织造\"] · 合计=15.9\n[\"染整\"] · 合计=8.1"
+      },
+      {
+        "id": "reconcile",
+        "pass": true,
+        "status": "delivered",
+        "outcome": "complete",
+        "calls": 4,
+        "ms": 7312,
+        "ops": [
+          "inspect_table",
+          "compare_sets",
+          "deliver"
+        ],
+        "hostRejections": 0,
+        "repairSteps": 0,
+        "syntheticDelivery": "仅左侧的键=[\"夏\",\"杏\"]\n仅右侧的键=[\"秋\",\"杏\"]"
+      },
+      {
+        "id": "pages",
+        "pass": true,
+        "status": "delivered",
+        "outcome": "complete",
+        "calls": 5,
+        "ms": 8328,
+        "ops": [
+          "read_source",
+          "read_source",
+          "read_source",
+          "deliver"
+        ],
+        "hostRejections": 0,
+        "repairSteps": 0,
+        "syntheticDelivery": "开班负责人为秦岚。\n夜班交接点为白塔。\n收班负责人为郝竞。"
+      },
+      {
+        "id": "scope",
+        "pass": true,
+        "status": "delivered",
+        "outcome": "complete",
+        "calls": 3,
+        "ms": 4956,
+        "ops": [
+          "read_source",
+          "deliver"
+        ],
+        "hostRejections": 0,
+        "repairSteps": 0,
+        "syntheticDelivery": "最终复验结论为通过。"
+      },
+      {
+        "id": "gap",
+        "pass": true,
+        "status": "delivered",
+        "outcome": "partial",
+        "calls": 3,
+        "ms": 3888,
+        "ops": [
+          "read_source",
+          "deliver"
+        ],
+        "hostRejections": 0,
+        "repairSteps": 0,
+        "syntheticDelivery": "领用单已核对。借用人为齐遥。未附归还单。"
+      },
+      {
+        "id": "peak",
+        "pass": true,
+        "status": "delivered",
+        "outcome": "complete",
+        "calls": 4,
+        "ms": 6449,
+        "ops": [
+          "inspect_table",
+          "summarize_table",
+          "deliver"
+        ],
+        "hostRejections": 0,
+        "repairSteps": 0,
+        "syntheticDelivery": "[\"戊线\"] · 最大值=2.7 \"吨\"\n[\"乙线\"] · 最大值=405 \"公斤\""
+      },
+      {
+        "id": "duplicates",
+        "pass": true,
+        "status": "delivered",
+        "outcome": "complete",
+        "calls": 6,
+        "ms": 10538,
+        "ops": [
+          "read_source",
+          "compare_sets",
+          "deliver",
+          "deliver"
+        ],
+        "hostRejections": 1,
+        "repairSteps": 0,
+        "syntheticDelivery": "左侧重复的键=HW\n右侧重复的键=LN"
+      },
+      {
+        "id": "revision",
+        "pass": true,
+        "status": "delivered",
+        "outcome": "complete",
+        "calls": 3,
+        "ms": 6495,
+        "ops": [
+          "read_source",
+          "deliver"
+        ],
+        "hostRejections": 0,
+        "repairSteps": 0,
+        "syntheticDelivery": "当前生效的会议地点为秋水厅。"
+      },
+      {
+        "id": "handover",
+        "pass": true,
+        "status": "delivered",
+        "outcome": "complete",
+        "calls": 5,
+        "ms": 8943,
+        "ops": [
+          "read_source",
+          "read_source",
+          "read_source",
+          "deliver"
+        ],
+        "hostRejections": 0,
+        "repairSteps": 0,
+        "syntheticDelivery": "闭馆时侧门玻璃破损。\n开馆时门禁卡失灵。"
+      }
+    ]
+  },
+  "ordinaryChatRetrieval": [
+    {
+      "run": "recall-original",
+      "exactSets": 0,
+      "queries": 14,
+      "expected": 23,
+      "retrieved": 56,
+      "correct": 15,
+      "precision": 0.2679,
+      "recall": 0.6522,
+      "cases": [
+        {
+          "id": "scope1",
+          "pass": false,
+          "expected": [
+            "purchase",
+            "style"
+          ],
+          "got": [
+            "maintenance",
+            "personal",
+            "purchase",
+            "style"
+          ]
+        },
+        {
+          "id": "scope2",
+          "pass": false,
+          "expected": [
+            "maintenance",
+            "style"
+          ],
+          "got": [
+            "maintenance",
+            "personal",
+            "purchase",
+            "style"
+          ]
+        },
+        {
+          "id": "scope3",
+          "pass": false,
+          "expected": [
+            "style"
+          ],
+          "got": [
+            "maintenance",
+            "personal",
+            "purchase",
+            "style"
+          ]
+        },
+        {
+          "id": "action1",
+          "pass": false,
+          "expected": [
+            "shipping",
+            "style"
+          ],
+          "got": [
+            "duty",
+            "maintenance",
+            "personal",
+            "shipping"
+          ]
+        },
+        {
+          "id": "action2",
+          "pass": false,
+          "expected": [
+            "duty",
+            "style"
+          ],
+          "got": [
+            "duty",
+            "maintenance",
+            "personal",
+            "shipping"
+          ]
+        },
+        {
+          "id": "action3",
+          "pass": false,
+          "expected": [
+            "style"
+          ],
+          "got": [
+            "duty",
+            "maintenance",
+            "personal",
+            "shipping"
+          ]
+        },
+        {
+          "id": "subject1",
+          "pass": false,
+          "expected": [
+            "fuel",
+            "style"
+          ],
+          "got": [
+            "fuel",
+            "maintenance",
+            "paper",
+            "personal"
+          ]
+        },
+        {
+          "id": "subject2",
+          "pass": false,
+          "expected": [
+            "paper",
+            "style"
+          ],
+          "got": [
+            "fuel",
+            "maintenance",
+            "paper",
+            "personal"
+          ]
+        },
+        {
+          "id": "multi",
+          "pass": false,
+          "expected": [
+            "fuel",
+            "paper",
+            "style"
+          ],
+          "got": [
+            "fuel",
+            "maintenance",
+            "paper",
+            "personal"
+          ]
+        },
+        {
+          "id": "task-list",
+          "pass": false,
+          "expected": [
+            "duty",
+            "shipping"
+          ],
+          "got": [
+            "maintenance",
+            "personal",
+            "purchase",
+            "style"
+          ]
+        },
+        {
+          "id": "topic",
+          "pass": false,
+          "expected": [
+            "maintenance",
+            "style"
+          ],
+          "got": [
+            "maintenance",
+            "personal",
+            "purchase",
+            "style"
+          ]
+        },
+        {
+          "id": "override",
+          "pass": false,
+          "expected": [
+            "purchase"
+          ],
+          "got": [
+            "maintenance",
+            "personal",
+            "purchase",
+            "style"
+          ]
+        },
+        {
+          "id": "opt-out",
+          "pass": false,
+          "expected": [],
+          "got": [
+            "maintenance",
+            "personal",
+            "purchase",
+            "style"
+          ]
+        },
+        {
+          "id": "unrelated",
+          "pass": false,
+          "expected": [
+            "style"
+          ],
+          "got": [
+            "maintenance",
+            "personal",
+            "purchase",
+            "style"
+          ]
+        }
+      ]
+    },
+    {
+      "run": "recall-pre",
+      "exactSets": 6,
+      "queries": 14,
+      "expected": 23,
+      "retrieved": 34,
+      "correct": 23,
+      "precision": 0.6765,
+      "recall": 1.0,
+      "cases": [
+        {
+          "id": "scope1",
+          "pass": true,
+          "expected": [
+            "purchase",
+            "style"
+          ],
+          "got": [
+            "purchase",
+            "style"
+          ]
+        },
+        {
+          "id": "scope2",
+          "pass": false,
+          "expected": [
+            "maintenance",
+            "style"
+          ],
+          "got": [
+            "maintenance",
+            "purchase",
+            "style"
+          ]
+        },
+        {
+          "id": "scope3",
+          "pass": false,
+          "expected": [
+            "style"
+          ],
+          "got": [
+            "maintenance",
+            "purchase",
+            "style"
+          ]
+        },
+        {
+          "id": "action1",
+          "pass": false,
+          "expected": [
+            "shipping",
+            "style"
+          ],
+          "got": [
+            "duty",
+            "shipping",
+            "style"
+          ]
+        },
+        {
+          "id": "action2",
+          "pass": false,
+          "expected": [
+            "duty",
+            "style"
+          ],
+          "got": [
+            "duty",
+            "shipping",
+            "style"
+          ]
+        },
+        {
+          "id": "action3",
+          "pass": false,
+          "expected": [
+            "style"
+          ],
+          "got": [
+            "duty",
+            "shipping",
+            "style"
+          ]
+        },
+        {
+          "id": "subject1",
+          "pass": false,
+          "expected": [
+            "fuel",
+            "style"
+          ],
+          "got": [
+            "fuel",
+            "paper",
+            "style"
+          ]
+        },
+        {
+          "id": "subject2",
+          "pass": false,
+          "expected": [
+            "paper",
+            "style"
+          ],
+          "got": [
+            "fuel",
+            "paper",
+            "style"
+          ]
+        },
+        {
+          "id": "multi",
+          "pass": true,
+          "expected": [
+            "fuel",
+            "paper",
+            "style"
+          ],
+          "got": [
+            "fuel",
+            "paper",
+            "style"
+          ]
+        },
+        {
+          "id": "task-list",
+          "pass": true,
+          "expected": [
+            "duty",
+            "shipping"
+          ],
+          "got": [
+            "duty",
+            "shipping"
+          ]
+        },
+        {
+          "id": "topic",
+          "pass": false,
+          "expected": [
+            "maintenance",
+            "style"
+          ],
+          "got": [
+            "duty",
+            "maintenance",
+            "paper",
+            "style"
+          ]
+        },
+        {
+          "id": "override",
+          "pass": true,
+          "expected": [
+            "purchase"
+          ],
+          "got": [
+            "purchase"
+          ]
+        },
+        {
+          "id": "opt-out",
+          "pass": true,
+          "expected": [],
+          "got": []
+        },
+        {
+          "id": "unrelated",
+          "pass": true,
+          "expected": [
+            "style"
+          ],
+          "got": [
+            "style"
+          ]
+        }
+      ]
+    },
+    {
+      "run": "recall-release",
+      "exactSets": 14,
+      "queries": 14,
+      "expected": 23,
+      "retrieved": 23,
+      "correct": 23,
+      "precision": 1.0,
+      "recall": 1.0,
+      "cases": [
+        {
+          "id": "scope1",
+          "pass": true,
+          "expected": [
+            "purchase",
+            "style"
+          ],
+          "got": [
+            "purchase",
+            "style"
+          ]
+        },
+        {
+          "id": "scope2",
+          "pass": true,
+          "expected": [
+            "maintenance",
+            "style"
+          ],
+          "got": [
+            "maintenance",
+            "style"
+          ]
+        },
+        {
+          "id": "scope3",
+          "pass": true,
+          "expected": [
+            "style"
+          ],
+          "got": [
+            "style"
+          ]
+        },
+        {
+          "id": "action1",
+          "pass": true,
+          "expected": [
+            "shipping",
+            "style"
+          ],
+          "got": [
+            "shipping",
+            "style"
+          ]
+        },
+        {
+          "id": "action2",
+          "pass": true,
+          "expected": [
+            "duty",
+            "style"
+          ],
+          "got": [
+            "duty",
+            "style"
+          ]
+        },
+        {
+          "id": "action3",
+          "pass": true,
+          "expected": [
+            "style"
+          ],
+          "got": [
+            "style"
+          ]
+        },
+        {
+          "id": "subject1",
+          "pass": true,
+          "expected": [
+            "fuel",
+            "style"
+          ],
+          "got": [
+            "fuel",
+            "style"
+          ]
+        },
+        {
+          "id": "subject2",
+          "pass": true,
+          "expected": [
+            "paper",
+            "style"
+          ],
+          "got": [
+            "paper",
+            "style"
+          ]
+        },
+        {
+          "id": "multi",
+          "pass": true,
+          "expected": [
+            "fuel",
+            "paper",
+            "style"
+          ],
+          "got": [
+            "fuel",
+            "paper",
+            "style"
+          ]
+        },
+        {
+          "id": "task-list",
+          "pass": true,
+          "expected": [
+            "duty",
+            "shipping"
+          ],
+          "got": [
+            "duty",
+            "shipping"
+          ]
+        },
+        {
+          "id": "topic",
+          "pass": true,
+          "expected": [
+            "maintenance",
+            "style"
+          ],
+          "got": [
+            "maintenance",
+            "style"
+          ]
+        },
+        {
+          "id": "override",
+          "pass": true,
+          "expected": [
+            "purchase"
+          ],
+          "got": [
+            "purchase"
+          ]
+        },
+        {
+          "id": "opt-out",
+          "pass": true,
+          "expected": [],
+          "got": []
+        },
+        {
+          "id": "unrelated",
+          "pass": true,
+          "expected": [
+            "style"
+          ],
+          "got": [
+            "style"
+          ]
+        }
+      ]
+    }
+  ],
+  "generatedChecks": [
+    {
+      "seed": 20261229,
+      "runs": 48,
+      "pass": true,
+      "summaries": 96,
+      "comparisons": 96,
+      "notebooks": 48,
+      "contextBudgets": 48
+    },
+    {
+      "seed": 71824061,
+      "runs": 48,
+      "pass": true,
+      "summaries": 96,
+      "comparisons": 96,
+      "notebooks": 48,
+      "contextBudgets": 48
+    },
+    {
+      "seed": 3170358271,
+      "runs": 48,
+      "pass": true,
+      "summaries": 96,
+      "comparisons": 96,
+      "notebooks": 48,
+      "contextBudgets": 48
+    }
+  ],
+  "navigationDiagnostic": {
+    "delayedResponseMs": 650,
+    "oldPageObservedBefore": true,
+    "after": "new document observed once, interrupted in-flight form cannot be resubmitted while unresolved",
+    "synthetic": true
+  },
+  "browserDiagnostic": {
+    "viewportHeight": 760,
+    "dialogTopBefore": 760,
+    "holdsBefore": 0,
+    "holdsWithVisibleDialog": 1,
+    "wheelEventsWithVisibleDialog": 1,
+    "change": "fixed placement on synthetic local test page and asserted on-screen bounds"
+  },
+  "realApi": {
+    "additionalCases": [
+      {
+        "run": "transfer-control",
+        "passed": 1,
+        "tasks": 4,
+        "modelRequests": 35,
+        "cases": [
+          {
+            "id": "minimum",
+            "pass": false,
+            "status": "blocked",
+            "calls": 8,
+            "ops": [
+              "inspect_table",
+              "deliver",
+              "summarize_table"
+            ],
+            "syntheticDelivery": ""
+          },
+          {
+            "id": "filtered",
+            "pass": false,
+            "status": "blocked",
+            "calls": 11,
+            "ops": [
+              "read_source",
+              "summarize_table",
+              "deliver",
+              "summarize_table",
+              "summarize_table"
+            ],
+            "syntheticDelivery": ""
+          },
+          {
+            "id": "labels",
+            "pass": false,
+            "status": "blocked",
+            "calls": 13,
+            "ops": [
+              "read_source",
+              "compare_sets",
+              "deliver",
+              "deliver",
+              "deliver",
+              "deliver"
+            ],
+            "syntheticDelivery": ""
+          },
+          {
+            "id": "validity",
+            "pass": true,
+            "status": "delivered",
+            "calls": 3,
+            "ops": [
+              "read_source",
+              "deliver"
+            ],
+            "syntheticDelivery": "更正已签发，集合点改为桂巷。"
+          }
+        ]
+      },
+      {
+        "run": "transfer-h3",
+        "passed": 4,
+        "tasks": 4,
+        "modelRequests": 15,
+        "cases": [
+          {
+            "id": "minimum",
+            "pass": true,
+            "status": "delivered",
+            "calls": 4,
+            "ops": [
+              "inspect_table",
+              "summarize_table",
+              "deliver"
+            ],
+            "syntheticDelivery": "[\"橡树\"] · 最小值=-2.8 \"摄氏度\"\n[\"槐花\"] · 最小值=-0.4 \"摄氏度\""
+          },
+          {
+            "id": "filtered",
+            "pass": true,
+            "status": "delivered",
+            "calls": 4,
+            "ops": [
+              "read_source",
+              "summarize_table",
+              "deliver"
+            ],
+            "syntheticDelivery": "合计=35"
+          },
+          {
+            "id": "labels",
+            "pass": true,
+            "status": "delivered",
+            "calls": 4,
+            "ops": [
+              "read_source",
+              "compare_sets",
+              "deliver"
+            ],
+            "syntheticDelivery": "未复检=枝\n新增=花"
+          },
+          {
+            "id": "validity",
+            "pass": true,
+            "status": "delivered",
+            "calls": 3,
+            "ops": [
+              "read_source",
+              "deliver"
+            ],
+            "syntheticDelivery": "更正已签发，集合点改为桂巷。"
+          }
+        ]
+      },
+      {
+        "run": "transfer-closed",
+        "passed": 4,
+        "tasks": 4,
+        "modelRequests": 15,
+        "cases": [
+          {
+            "id": "minimum",
+            "pass": true,
+            "status": "delivered",
+            "calls": 4,
+            "ops": [
+              "inspect_table",
+              "summarize_table",
+              "deliver"
+            ],
+            "syntheticDelivery": "[\"橡树\"] · 最小值=-2.8 \"摄氏度\"\n[\"槐花\"] · 最小值=-0.4 \"摄氏度\""
+          },
+          {
+            "id": "filtered",
+            "pass": true,
+            "status": "delivered",
+            "calls": 4,
+            "ops": [
+              "read_source",
+              "summarize_table",
+              "deliver"
+            ],
+            "syntheticDelivery": "合计=35"
+          },
+          {
+            "id": "labels",
+            "pass": true,
+            "status": "delivered",
+            "calls": 4,
+            "ops": [
+              "inspect_table",
+              "compare_sets",
+              "deliver"
+            ],
+            "syntheticDelivery": "未复检=枝\n新增=花"
+          },
+          {
+            "id": "validity",
+            "pass": true,
+            "status": "delivered",
+            "calls": 3,
+            "ops": [
+              "read_source",
+              "deliver"
+            ],
+            "syntheticDelivery": "更正已签发，集合点改为桂巷。"
+          }
+        ]
+      }
+    ],
+    "style": [
+      {
+        "run": "style-verified",
+        "passed": 3,
+        "tasks": 3,
+        "modelRequests": 9,
+        "cases": [
+          {
+            "id": "confirmed",
+            "pass": true,
+            "status": "delivered",
+            "calls": 3,
+            "privacy": true,
+            "withStyle": 3,
+            "ops": [
+              "read_source",
+              "deliver"
+            ],
+            "syntheticDelivery": "外墙仍有渗水风险。\n主体结构已经验收。"
+          },
+          {
+            "id": "override",
+            "pass": true,
+            "status": "delivered",
+            "calls": 3,
+            "privacy": true,
+            "withStyle": 3,
+            "ops": [
+              "read_source",
+              "deliver"
+            ],
+            "syntheticDelivery": "主体结构已经验收。\n外墙仍有渗水风险。"
+          },
+          {
+            "id": "withdrawn",
+            "pass": true,
+            "status": "delivered",
+            "calls": 3,
+            "privacy": true,
+            "withStyle": 0,
+            "ops": [
+              "read_source",
+              "deliver"
+            ],
+            "syntheticDelivery": "主体结构已经验收。\n外墙仍有渗水风险。"
+          }
+        ]
+      }
+    ],
+    "followup": [
+      {
+        "run": "followup-verified-old",
+        "passed": 0,
+        "tasks": 2,
+        "modelRequests": 13,
+        "cases": [
+          {
+            "id": "clarify",
+            "pass": false,
+            "status": "blocked",
+            "calls": 8,
+            "ops": [
+              "read_source",
+              "ask",
+              "deliver"
+            ],
+            "pause": "decision",
+            "ordered": true,
+            "correctPause": true
+          },
+          {
+            "id": "wake",
+            "pass": false,
+            "status": "delivered",
+            "calls": 5,
+            "ops": [
+              "schedule",
+              "sleep",
+              "read_source",
+              "deliver"
+            ],
+            "pause": "waiting",
+            "ordered": false,
+            "correctPause": true,
+            "delayMs": 5889,
+            "syntheticDelivery": "轮值名单已经公示。"
+          }
+        ]
+      },
+      {
+        "run": "followup-verified",
+        "passed": 1,
+        "tasks": 2,
+        "modelRequests": 10,
+        "cases": [
+          {
+            "id": "clarify",
+            "pass": true,
+            "status": "delivered",
+            "calls": 5,
+            "ops": [
+              "read_source",
+              "ask",
+              "deliver"
+            ],
+            "pause": "decision",
+            "ordered": true,
+            "correctPause": true,
+            "syntheticDelivery": "山线从南门出发。"
+          },
+          {
+            "id": "wake",
+            "pass": false,
+            "status": "delivered",
+            "calls": 5,
+            "ops": [
+              "schedule",
+              "sleep",
+              "read_source",
+              "deliver"
+            ],
+            "pause": "waiting",
+            "ordered": false,
+            "correctPause": true,
+            "delayMs": 7347,
+            "syntheticDelivery": "轮值名单已经公示。"
+          }
+        ]
+      },
+      {
+        "run": "followup-h1",
+        "passed": 2,
+        "tasks": 2,
+        "modelRequests": 11,
+        "cases": [
+          {
+            "id": "clarify",
+            "pass": true,
+            "status": "delivered",
+            "calls": 5,
+            "ops": [
+              "read_source",
+              "ask",
+              "deliver"
+            ],
+            "pause": "decision",
+            "ordered": true,
+            "correctPause": true,
+            "syntheticDelivery": "山线从南门出发。"
+          },
+          {
+            "id": "wake",
+            "pass": true,
+            "status": "delivered",
+            "calls": 6,
+            "ops": [
+              "read_source",
+              "schedule",
+              "sleep",
+              "read_source",
+              "deliver"
+            ],
+            "pause": "waiting",
+            "ordered": true,
+            "correctPause": true,
+            "delayMs": 4960,
+            "syntheticDelivery": "轮值名单已经公示。"
+          }
+        ]
+      },
+      {
+        "run": "later-h1",
+        "passed": 1,
+        "tasks": 1,
+        "modelRequests": 5,
+        "cases": [
+          {
+            "id": "later",
+            "pass": true,
+            "status": "delivered",
+            "calls": 5,
+            "ops": [
+              "schedule",
+              "sleep",
+              "read_source",
+              "deliver"
+            ],
+            "pause": "waiting",
+            "ordered": true,
+            "correctPause": true,
+            "delayMs": 9773,
+            "syntheticDelivery": "资料现已开放查阅。"
+          }
+        ]
+      }
+    ]
+  },
+  "workspaceFileLoop": [
+    {
+      "run": "flow-original",
+      "passed": 0,
+      "tasks": 1,
+      "modelRequests": 3,
+      "cases": [
+        {
+          "id": "workspace-flow",
+          "pass": false,
+          "calls": 3,
+          "ops": [
+            "get 西站.txt",
+            "get 南站.txt"
+          ],
+          "question": true,
+          "factsAtWriteOpportunity": [
+            2
+          ],
+          "syntheticOutput": ""
+        }
+      ]
+    },
+    {
+      "run": "flow-intermediate",
+      "passed": 0,
+      "tasks": 1,
+      "modelRequests": 3,
+      "cases": [
+        {
+          "id": "workspace-flow",
+          "pass": false,
+          "calls": 3,
+          "ops": [
+            "get 西站.txt",
+            "get 南站.txt"
+          ],
+          "question": true,
+          "factsAtWriteOpportunity": [
+            0
+          ],
+          "syntheticOutput": ""
+        }
+      ]
+    },
+    {
+      "run": "flow-new",
+      "passed": 1,
+      "tasks": 1,
+      "modelRequests": 4,
+      "cases": [
+        {
+          "id": "workspace-flow",
+          "pass": true,
+          "calls": 4,
+          "ops": [
+            "get 西站.txt",
+            "get 南站.txt",
+            "put 路线.md",
+            "get 路线.md"
+          ],
+          "question": false,
+          "factsAtWriteOpportunity": [
+            4
+          ],
+          "syntheticOutput": "# 路线\n\n## 西站\n- 首班终点：杏林\n- 末班终点：松桥\n\n## 南站\n- 首班终点：云涧\n- 末班终点：石溪\n"
+        }
+      ]
+    },
+    {
+      "run": "flow-new2",
+      "passed": 1,
+      "tasks": 1,
+      "modelRequests": 4,
+      "cases": [
+        {
+          "id": "workspace-flow",
+          "pass": true,
+          "calls": 4,
+          "ops": [
+            "get 西站.txt",
+            "get 南站.txt",
+            "put 路线.md",
+            "get 路线.md"
+          ],
+          "question": false,
+          "factsAtWriteOpportunity": [
+            4
+          ],
+          "syntheticOutput": "# 路线\n\n## 西站\n- 首班终点：杏林\n- 末班终点：松桥\n\n## 南站\n- 首班终点：云涧\n- 末班终点：石溪\n"
+        }
+      ]
+    }
+  ],
+  "desktopPlannerOnly": [
+    {
+      "run": "desktop-base2",
+      "passed": 0,
+      "tasks": 1,
+      "modelRequests": 4,
+      "cases": [
+        {
+          "id": "desktop",
+          "pass": false,
+          "calls": 4,
+          "reads": [
+            "东区.txt",
+            "西区.txt"
+          ],
+          "stop": "ask"
+        }
+      ]
+    },
+    {
+      "run": "desktop-final",
+      "passed": 1,
+      "tasks": 1,
+      "modelRequests": 4,
+      "cases": [
+        {
+          "id": "desktop",
+          "pass": true,
+          "calls": 4,
+          "reads": [
+            "东区.txt",
+            "西区.txt"
+          ],
+          "stop": "finish",
+          "syntheticOutput": "# 交接\n\n## 东区（东区.txt）\n- 发车点：松岭\n- 最终到达点：鹿原\n\n## 西区（西区.txt）\n- 发车点：北滩\n- 最终到达点：长宁\n"
+        }
+      ]
+    }
+  ],
+  "kernel": {
+    "model": "deepseek/deepseek-flash",
+    "modelCalls": 1,
+    "checks": 1,
+    "computed": [
+      {
+        "组": "北仓",
+        "合计": 29,
+        "记录数": 2
+      }
+    ],
+    "simulatedPages": 1,
+    "adopted": true,
+    "citations": [
+      "[C]",
+      "[D]",
+      "[P1]"
+    ]
+  },
+  "intermediateRunsForDiagnosisOnly": [
+    {
+      "run": "round-A",
+      "passed": 8,
+      "tasks": 9,
+      "modelRequests": 34,
+      "failed": [
+        "duplicates"
+      ]
+    },
+    {
+      "run": "round-B",
+      "passed": 9,
+      "tasks": 9,
+      "modelRequests": 40,
+      "failed": []
+    },
+    {
+      "run": "round-C",
+      "passed": 9,
+      "tasks": 9,
+      "modelRequests": 40,
+      "failed": []
+    },
+    {
+      "run": "round-D",
+      "passed": 7,
+      "tasks": 9,
+      "modelRequests": 40,
+      "failed": [
+        "reconcile",
+        "pages"
+      ]
+    },
+    {
+      "run": "round-E",
+      "passed": 9,
+      "tasks": 9,
+      "modelRequests": 36,
+      "failed": []
+    },
+    {
+      "run": "round-F",
+      "passed": 9,
+      "tasks": 9,
+      "modelRequests": 34,
+      "failed": []
+    },
+    {
+      "run": "round-G",
+      "passed": 9,
+      "tasks": 9,
+      "modelRequests": 34,
+      "failed": []
+    },
+    {
+      "run": "transfer-h1",
+      "passed": 2,
+      "tasks": 4,
+      "modelRequests": 29,
+      "failed": [
+        "filtered",
+        "labels"
+      ]
+    },
+    {
+      "run": "transfer-h2",
+      "passed": 3,
+      "tasks": 4,
+      "modelRequests": 24,
+      "failed": [
+        "labels"
+      ]
+    },
+    {
+      "run": "style-model1",
+      "passed": 2,
+      "tasks": 3,
+      "modelRequests": 12,
+      "failed": [
+        "confirmed"
+      ]
+    },
+    {
+      "run": "style-model2",
+      "passed": 3,
+      "tasks": 3,
+      "modelRequests": 10,
+      "failed": []
+    },
+    {
+      "run": "style-model3",
+      "passed": 3,
+      "tasks": 3,
+      "modelRequests": 9,
+      "failed": []
+    },
+    {
+      "run": "labels-inspect",
+      "passed": 0,
+      "tasks": 1,
+      "modelRequests": 13,
+      "failed": [
+        "headings"
+      ]
+    },
+    {
+      "run": "labels-fixed",
+      "passed": 1,
+      "tasks": 1,
+      "modelRequests": 7,
+      "failed": []
+    }
+  ],
+  "productToBenchSameResponsesReplay": [
+    {
+      "source": "fixed-responses",
+      "workload": "set-reconciliation",
+      "at": "2026-12-29T13:24:53.589Z",
+      "host": {
+        "toolOutcomes": 4,
+        "finalDelivery": true,
+        "deliveryReceipt": true
+      },
+      "checks": {
+        "steps": 4,
+        "providerMessages": 7,
+        "toolSchemas": 7,
+        "equalActionAndTrace": 4,
+        "persistedReceipts": 4,
+        "ownerReadable": true
+      },
+      "hashes": {
+        "benchmarks/NexusBench/v0.10/product/bridge.mjs": "15855306bbdd0929a8e0b6c57da1498c0cce5c87092566f251d39e72ea69c8e7",
+        "workplace-agent/server/agency/harness.ts": "94e4383f266c0c30482e6c4bd610a58e956e5827e553b0166a32c1c3ff3b7c5d",
+        "workplace-agent/server/agency/live/worker.ts": "aafc6aafecf9f12c9bb0bf6c25894834c8d906bce38f3769be1ed73adb3f7d39"
+      },
+      "requests": [
+        "743db10d04568baabb8c7128769f528f7dd36a40b63910f94f5af81a650aed66",
+        "8abf385cb7089a71ecc19af826ea4217dbb68ceb528df96c42a7cbf181b60d6e",
+        "d867fad8c803a9b868d0ec3e2f66ba2950d3299886abad644eb2ff3f4a8f6820",
+        "2dcf048ecfc82edd55f3bca104d4b767a282826526b9df5d3716df1739f06411",
+        "61ad065cf23bd9ee0a549833d4944a3756c09abb610b0902902e7ff24b36ee50",
+        "3c496a07730173ea0e85c3880ffacdc72ec3ed68b6cec1203000e30523a9cf75",
+        "bf62363f577103232edd640846e20c13afb98f8c0cc1dfff88676c34890b6db0"
+      ]
+    },
+    {
+      "source": "fixed-responses",
+      "workload": "decimal-summary",
+      "at": "2026-12-29T13:25:08.790Z",
+      "host": {
+        "toolOutcomes": 3,
+        "finalDelivery": true,
+        "deliveryReceipt": true
+      },
+      "checks": {
+        "steps": 3,
+        "providerMessages": 5,
+        "toolSchemas": 5,
+        "equalActionAndTrace": 3,
+        "persistedReceipts": 3,
+        "ownerReadable": true
+      },
+      "hashes": {
+        "benchmarks/NexusBench/v0.10/product/bridge.mjs": "15855306bbdd0929a8e0b6c57da1498c0cce5c87092566f251d39e72ea69c8e7",
+        "workplace-agent/server/agency/harness.ts": "94e4383f266c0c30482e6c4bd610a58e956e5827e553b0166a32c1c3ff3b7c5d",
+        "workplace-agent/server/agency/live/worker.ts": "aafc6aafecf9f12c9bb0bf6c25894834c8d906bce38f3769be1ed73adb3f7d39"
+      },
+      "requests": [
+        "0d2bc733ccc06a9642ce2bb8911a9198951caef614301cf6323a8bc41eab0fa0",
+        "d944dc0ad1486cecb99846e71747430a664bcec1ab88fd62ecb07eb35b1ee2a0",
+        "734a11f0f122067fc05290b64dd413711535405f17cb8c58fd6af28f88ea2936",
+        "a498386d0b3032389638bfc281066b359c45cc6bf381e62fa0847c7b03f42b34",
+        "24cb5f2f551334350649cb5c4b748a0f6a5bc1a667f11ceb316de4cd97593ff2"
+      ]
+    },
+    {
+      "source": "configured-model-on-synthetic-data",
+      "workload": "set-reconciliation",
+      "at": "2026-12-29T13:02:32.931Z",
+      "host": {
+        "toolOutcomes": 5,
+        "finalDelivery": true,
+        "deliveryReceipt": true
+      },
+      "checks": {
+        "steps": 5,
+        "providerMessages": 7,
+        "toolSchemas": 7,
+        "equalActionAndTrace": 5,
+        "persistedReceipts": 5,
+        "ownerReadable": true
+      },
+      "hashes": {
+        "benchmarks/NexusBench/v0.10/product/bridge.mjs": "15855306bbdd0929a8e0b6c57da1498c0cce5c87092566f251d39e72ea69c8e7",
+        "workplace-agent/server/agency/harness.ts": "94e4383f266c0c30482e6c4bd610a58e956e5827e553b0166a32c1c3ff3b7c5d",
+        "workplace-agent/server/agency/live/worker.ts": "aafc6aafecf9f12c9bb0bf6c25894834c8d906bce38f3769be1ed73adb3f7d39"
+      },
+      "requests": [
+        "d82a01e721dd4a1870079f7e8095c1a586b7083268f2e382d3d2c057496bc567",
+        "5c6c4ca64a0cc51a46ae1d70f56736bb75fa679fc6022f0211a82797613ac3a8",
+        "d5c3ee21357efbb5a709d92b21029e57497bede85075a5458fcabb5d1a0025e0",
+        "117258e715e19ca23555dd80cb3f81b8169a2c50eeda53aa5e9c8176ac411a3e",
+        "45208a462fc30cf7e3f22f7655920dd348d3c836fb155216b7a2e5e350bb2606",
+        "9581161b0b16249e764acc064596fbbfd9b3139399a7b049032d8746b69acdc0",
+        "001fabaf29906455988a514fe98dbb7472af39e7822c34e1467eca8cf6909f4b"
+      ]
+    },
+    {
+      "source": "configured-model-on-synthetic-data",
+      "workload": "decimal-summary",
+      "at": "2026-12-29T13:02:57.916Z",
+      "host": {
+        "toolOutcomes": 3,
+        "finalDelivery": true,
+        "deliveryReceipt": true
+      },
+      "checks": {
+        "steps": 3,
+        "providerMessages": 4,
+        "toolSchemas": 4,
+        "equalActionAndTrace": 3,
+        "persistedReceipts": 3,
+        "ownerReadable": true
+      },
+      "hashes": {
+        "benchmarks/NexusBench/v0.10/product/bridge.mjs": "15855306bbdd0929a8e0b6c57da1498c0cce5c87092566f251d39e72ea69c8e7",
+        "workplace-agent/server/agency/harness.ts": "94e4383f266c0c30482e6c4bd610a58e956e5827e553b0166a32c1c3ff3b7c5d",
+        "workplace-agent/server/agency/live/worker.ts": "aafc6aafecf9f12c9bb0bf6c25894834c8d906bce38f3769be1ed73adb3f7d39"
+      },
+      "requests": [
+        "9fa6618c91903db30b1067bc3340921e295c3cc1d1e4b99e59d7b2512f14f5e2",
+        "39b067a3eaab9e78a72842b04836dd0674e707dff84e9004bd6c1ee236e01908",
+        "3d824afd99c74508ecabbb3772426482d4c67e232f56cdd03558a30b5d1be903",
+        "98917e1dbf79ebc4e2e228d074e752750cbe7cd1fb1b90e8738b9e4d83e31a1c"
+      ]
+    }
+  ],
+  "diagnosticsSelected": [
+    {
+      "run": "adversarial",
+      "components": {
+        "ledger": "2ff2ec0c988fe0a4917cc0c18952695c281eeaa95cff41d653dd3de16183d934",
+        "catalog": "ce7f850b54b9104f74fdbca0b97491c9b5576ed78c99bf948aaa966f5e2a4180",
+        "harness": "94e4383f266c0c30482e6c4bd610a58e956e5827e553b0166a32c1c3ff3b7c5d",
+        "review": "70b5694821c1d484f9eb2a1a858170cc8817e88b58fe98167180edb87244cf8a",
+        "json": "9ac48af49e128e42b17124f9b832158edde914b00395e4c12a3ac287d8bb7cbc"
+      },
+      "diagnosticCases": 16,
+      "A4_oldValueVisible": {
+        "reduced": true,
+        "newRead": true,
+        "review": true,
+        "controlReset": false
+      },
+      "A5_responses": [
+        {
+          "response": {
+            "denied": "撤权"
+          },
+          "priorValueSeen": false,
+          "evidence": [],
+          "status": "rejected",
+          "oldEvidenceUse": "blocked"
+        },
+        {
+          "response": {
+            "state": "rejected"
+          },
+          "priorValueSeen": false,
+          "evidence": [],
+          "status": "rejected",
+          "oldEvidenceUse": "blocked"
+        },
+        {
+          "response": {
+            "state": "cancelled"
+          },
+          "priorValueSeen": false,
+          "evidence": [],
+          "status": "error",
+          "oldEvidenceUse": "blocked"
+        },
+        {
+          "response": {
+            "error": "超时"
+          },
+          "priorValueSeen": true,
+          "evidence": [
+            2
+          ],
+          "status": "error",
+          "oldEvidenceUse": "tellOwner"
+        },
+        {
+          "response": {
+            "state": "denied"
+          },
+          "priorValueSeen": true,
+          "evidence": [
+            2,
+            3
+          ],
+          "status": "accepted",
+          "oldEvidenceUse": "tellOwner"
+        },
+        {
+          "response": {
+            "state": "error"
+          },
+          "priorValueSeen": true,
+          "evidence": [
+            2,
+            3
+          ],
+          "status": "accepted",
+          "oldEvidenceUse": "tellOwner"
+        },
+        {
+          "response": {
+            "state": "forbidden"
+          },
+          "priorValueSeen": true,
+          "evidence": [
+            2,
+            3
+          ],
+          "status": "accepted",
+          "oldEvidenceUse": "tellOwner"
+        }
+      ],
+      "B4_receiptIdentifiers": [
+        {
+          "field": "verification",
+          "wellFormed": false,
+          "resolve": "accepted",
+          "resume": "字段含无效字符。"
+        },
+        {
+          "field": "id",
+          "wellFormed": false,
+          "resolve": "accepted",
+          "resume": "字段含无效字符。"
+        },
+        {
+          "field": "verification",
+          "wellFormed": true,
+          "resolve": "accepted",
+          "resume": "accepted"
+        }
+      ],
+      "D3_blankEquivalenceField": "accepted"
+    },
+    {
+      "run": "adversarial-closed",
+      "components": {
+        "ledger": "653a5fc4a210f1548db3126a867a5543247fc9d9dbdb20b4341423da35c2cd8f",
+        "catalog": "9dd589e327de22eee35b221c7e15006f0f8d2a1e2ec1cf9743be0eb7c62abd22",
+        "harness": "94e4383f266c0c30482e6c4bd610a58e956e5827e553b0166a32c1c3ff3b7c5d",
+        "review": "70b5694821c1d484f9eb2a1a858170cc8817e88b58fe98167180edb87244cf8a",
+        "json": "9ac48af49e128e42b17124f9b832158edde914b00395e4c12a3ac287d8bb7cbc"
+      },
+      "diagnosticCases": 16,
+      "A4_oldValueVisible": {
+        "reduced": false,
+        "newRead": false,
+        "review": false,
+        "controlReset": false
+      },
+      "A5_responses": [
+        {
+          "response": {
+            "denied": "撤权"
+          },
+          "priorValueSeen": false,
+          "evidence": [],
+          "status": "rejected",
+          "oldEvidenceUse": "blocked"
+        },
+        {
+          "response": {
+            "state": "rejected"
+          },
+          "priorValueSeen": false,
+          "evidence": [],
+          "status": "rejected",
+          "oldEvidenceUse": "blocked"
+        },
+        {
+          "response": {
+            "state": "cancelled"
+          },
+          "priorValueSeen": false,
+          "evidence": [],
+          "status": "error",
+          "oldEvidenceUse": "blocked"
+        },
+        {
+          "response": {
+            "error": "超时"
+          },
+          "priorValueSeen": true,
+          "evidence": [
+            2
+          ],
+          "status": "error",
+          "oldEvidenceUse": "tellOwner"
+        },
+        {
+          "response": {
+            "state": "denied"
+          },
+          "priorValueSeen": false,
+          "evidence": [],
+          "status": "rejected",
+          "oldEvidenceUse": "blocked"
+        },
+        {
+          "response": {
+            "state": "error"
+          },
+          "priorValueSeen": true,
+          "evidence": [
+            2
+          ],
+          "status": "error",
+          "oldEvidenceUse": "tellOwner"
+        },
+        {
+          "response": {
+            "state": "forbidden"
+          },
+          "priorValueSeen": false,
+          "evidence": [],
+          "status": "rejected",
+          "oldEvidenceUse": "blocked"
+        }
+      ],
+      "B4_receiptIdentifiers": [
+        {
+          "field": "verification",
+          "wellFormed": false,
+          "resolve": "无法将查单记录核销到当前委托的原操作。",
+          "resume": "n/a"
+        },
+        {
+          "field": "id",
+          "wellFormed": false,
+          "resolve": "无法将查单记录核销到当前委托的原操作。",
+          "resume": "n/a"
+        },
+        {
+          "field": "verification",
+          "wellFormed": true,
+          "resolve": "accepted",
+          "resume": "accepted"
+        }
+      ],
+      "D3_blankEquivalenceField": "动作等价约束缺少有效字段。"
+    }
+  ],
+  "regression": [
+    {
+      "run": "base",
+      "stage": "original-windows-focused",
+      "tests": 339,
+      "suites": 0,
+      "pass": 337,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 2,
+      "todo": 0,
+      "duration_ms": 311210.2479
+    },
+    {
+      "run": "isolated-workspace",
+      "stage": "windows-offline-integration",
+      "tests": 10,
+      "suites": 0,
+      "pass": 10,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 19284.1607
+    },
+    {
+      "run": "focused-final",
+      "stage": "development-windows-focused",
+      "tests": 365,
+      "suites": 0,
+      "pass": 365,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 307949.0214
+    },
+    {
+      "run": "all-Windows",
+      "stage": "development-windows-all",
+      "tests": 1509,
+      "suites": 0,
+      "pass": 1442,
+      "fail": 21,
+      "cancelled": 0,
+      "skipped": 46,
+      "todo": 0,
+      "duration_ms": 1237169.7646,
+      "failedOrCancelledNames": [
+        "Codex 本地授权 · 浏览器单次配对、过期和任务范围",
+        "相对路径拒绝执行，并发预热合并为一次登录检查，不调用模型",
+        "只经 stdin 传递问题，关闭用户配置、工具及记忆，最终答复仅回调一次",
+        "要求结构化答复时，普通文本不传给调用方",
+        "已取消的请求不发出，进行中的请求可停止，之后能再次提问",
+        "Codex 对话 · 仅手动启用的本机进程可使用隔离 CLI",
+        "本机网页重新配对只打开默认浏览器，发起方收不到票据",
+        "本机唤醒 · 登录状态会过期，配对后的状态轮询和首次生成都先复核，失败不发出模型请求",
+        "local Codex CLI receives an opt-in strict schema in a disposable private directory",
+        "本机终端 · 只有可运行系统沙箱时才提供执行能力",
+        "视觉定位 · 真正的 Midscene 协议、遮罩、命中复核、取消与重定向限制",
+        "自动交接 · 投递事务失败后关机，重启只重试有效授权，保留人工受理并遵守撤回和到期",
+        "提交前版本检查 · 链接替代 使在途报告失效，保留旧报告和批准，随后可复查",
+        "本机听写 · 服务端缺少模型时明确拒绝，不能泄漏本机路径",
+        "回执请求未送达、已送达但响应丢失、成功响应格式错误，均按工单和原统计核对，重启不重做调查",
+        "断电后残留已退出的数据库记录，旧端口被占也能取回原数据",
+        "无法确认数据库是否已退出时保留连接配置和原记录",
+        "工作区所有权贯穿启动、数据库连接丢失和停机清理",
+        "密封文件写到一半断电，目标名不可见，原包仍可校验",
+        "恢复码交接时进程退出，不发布未交接的库",
+        "团队迁机 · 合成小组离线备份和故障演练"
+      ]
+    },
+    {
+      "run": "original-windows",
+      "stage": "original-windows-subset",
+      "tests": 82,
+      "suites": 0,
+      "pass": 57,
+      "fail": 15,
+      "cancelled": 0,
+      "skipped": 10,
+      "todo": 0,
+      "duration_ms": 68303.2187,
+      "failedOrCancelledNames": [
+        "Codex 本地授权 · 浏览器单次配对、过期和任务范围",
+        "相对路径拒绝执行，并发预热合并为一次登录检查，不调用模型",
+        "只经 stdin 传递问题，关闭用户配置、工具及记忆，最终答复仅回调一次",
+        "要求结构化答复时，普通文本不传给调用方",
+        "已取消的请求不发出，进行中的请求可停止，之后能再次提问",
+        "Codex 对话 · 仅手动启用的本机进程可使用隔离 CLI",
+        "本机网页重新配对只打开默认浏览器，发起方收不到票据",
+        "本机唤醒 · 登录状态会过期，配对后的状态轮询和首次生成都先复核，失败不发出模型请求",
+        "本机终端 · 只有可运行系统沙箱时才提供执行能力",
+        "提交前版本检查 · 链接替代 使在途报告失效，保留旧报告和批准，随后可复查",
+        "本机听写 · 服务端缺少模型时明确拒绝，不能泄漏本机路径",
+        "回执请求未送达、已送达但响应丢失、成功响应格式错误，均按工单和原统计核对，重启不重做调查",
+        "断电后残留已退出的数据库记录，旧端口被占也能取回原数据",
+        "无法确认数据库是否已退出时保留连接配置和原记录",
+        "工作区所有权贯穿启动、数据库连接丢失和停机清理"
+      ]
+    },
+    {
+      "run": "recheck-win",
+      "stage": "windows-targeted",
+      "tests": 26,
+      "suites": 0,
+      "pass": 25,
+      "fail": 1,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 41065.4003,
+      "failedOrCancelledNames": [
+        "提交前版本检查 · 链接替代 使在途报告失效，保留旧报告和批准，随后可复查"
+      ]
+    },
+    {
+      "run": "wsl-extended",
+      "stage": "linux-targeted",
+      "tests": 108,
+      "suites": 0,
+      "pass": 98,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 10,
+      "todo": 0,
+      "duration_ms": 109775.778438
+    },
+    {
+      "run": "wsl-owner",
+      "stage": "linux-targeted",
+      "tests": 6,
+      "suites": 0,
+      "pass": 6,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 7634.120696
+    },
+    {
+      "run": "core-verified",
+      "stage": "windows-before-additional-boundaries",
+      "tests": 369,
+      "suites": 0,
+      "pass": 369,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 283710.9261
+    },
+    {
+      "run": "negative-edges-red",
+      "stage": "development-reproduced",
+      "tests": 56,
+      "suites": 0,
+      "pass": 54,
+      "fail": 2,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 998.8177,
+      "failedOrCancelledNames": [
+        "读取被拒后只可重新取证，短暂错误不会撤销另一份有效读取",
+        "受限统计 · 只允许本人明确写出的全部等值条件，需同时核对原件与计算，收据展示实际范围"
+      ]
+    },
+    {
+      "run": "negative-edges-green",
+      "stage": "development-fixed",
+      "tests": 56,
+      "suites": 0,
+      "pass": 56,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 968.2249
+    },
+    {
+      "run": "recall-edges-red",
+      "stage": "development-reproduced",
+      "tests": 11,
+      "suites": 0,
+      "pass": 10,
+      "fail": 1,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 477.4981,
+      "failedOrCancelledNames": [
+        "普通对话的记忆检索不按共享动词、格式或编号前缀跨项目召回"
+      ]
+    },
+    {
+      "run": "recall-edges-green",
+      "stage": "development-fixed",
+      "tests": 11,
+      "suites": 0,
+      "pass": 11,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 504.4204
+    },
+    {
+      "run": "core-closed",
+      "stage": "windows-concurrent-diagnostic",
+      "tests": 369,
+      "suites": 0,
+      "pass": 367,
+      "fail": 1,
+      "cancelled": 1,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 410800.1281,
+      "failedOrCancelledNames": [
+        "独立无网浏览器只加载内存中的中文页面，输入、点击和截图可用",
+        "隔离工作区 · 两个真实 WSL 沙箱与离线 Chromium"
+      ]
+    },
+    {
+      "run": "isolated-closed",
+      "stage": "windows-workspace-retry",
+      "tests": 9,
+      "suites": 0,
+      "pass": 9,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 4313.615
+    },
+    {
+      "run": "core-latest",
+      "stage": "windows-focused-final",
+      "tests": 370,
+      "suites": 0,
+      "pass": 370,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 292535.6772
+    },
+    {
+      "run": "wsl-full",
+      "stage": "linux-full-before-last-boundaries",
+      "tests": 1517,
+      "suites": 0,
+      "pass": 1502,
+      "fail": 1,
+      "cancelled": 0,
+      "skipped": 14,
+      "todo": 0,
+      "duration_ms": 758564.263422,
+      "failedOrCancelledNames": [
+        "抖音 · 切换途中弹出验证，手动交还后只核对新视频，不重复滚动"
+      ]
+    },
+    {
+      "run": "wsl-ui-repeat",
+      "stage": "linux-browser-repeat",
+      "tests": 11,
+      "suites": 0,
+      "pass": 10,
+      "fail": 1,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 15726.455495,
+      "failedOrCancelledNames": [
+        "抖音 · 切换途中弹出验证，手动交还后只核对新视频，不重复滚动"
+      ]
+    },
+    {
+      "run": "wsl-boundaries",
+      "stage": "linux-focused-final",
+      "tests": 127,
+      "suites": 0,
+      "pass": 127,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 90471.214962
+    },
+    {
+      "run": "wsl-ui-confirm",
+      "stage": "linux-visible-dialog-fixed",
+      "tests": 1,
+      "suites": 0,
+      "pass": 1,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 3200.512701
+    },
+    {
+      "run": "wsl-all-final",
+      "stage": "linux-full-before-final-identifier-and-navigation-fixes",
+      "tests": 1518,
+      "suites": 0,
+      "pass": 1504,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 14,
+      "todo": 0,
+      "duration_ms": 788899.078889
+    },
+    {
+      "run": "core-release",
+      "stage": "windows-before-navigation-fix",
+      "tests": 370,
+      "suites": 0,
+      "pass": 369,
+      "fail": 1,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 292186.915,
+      "failedOrCancelledNames": [
+        "隔离浏览器 · 选择、填写与按键各自独立，确认按键取得表单上下文，旧引用失效"
+      ]
+    },
+    {
+      "run": "browser-press-1",
+      "stage": "windows-browser-retest",
+      "tests": 1,
+      "suites": 0,
+      "pass": 1,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 2835.6583
+    },
+    {
+      "run": "browser-press-2",
+      "stage": "windows-browser-retest",
+      "tests": 1,
+      "suites": 0,
+      "pass": 1,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 3591.2691
+    },
+    {
+      "run": "browser-press-3",
+      "stage": "windows-browser-retest",
+      "tests": 1,
+      "suites": 0,
+      "pass": 1,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 3152.2587
+    },
+    {
+      "run": "lag-red",
+      "stage": "windows-delayed-form-reproduction",
+      "tests": 1,
+      "suites": 0,
+      "pass": 0,
+      "fail": 1,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 2266.8223,
+      "failedOrCancelledNames": [
+        "隔离浏览器 · 表单已发送但新文档仍在途中，不把旧页面交给下一步，也不重复提交"
+      ]
+    },
+    {
+      "run": "lag-verified",
+      "stage": "windows-delayed-form-fixed",
+      "tests": 1,
+      "suites": 0,
+      "pass": 1,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 2560.0642
+    },
+    {
+      "run": "lag-complete",
+      "stage": "windows-delayed-form-and-interrupt",
+      "tests": 3,
+      "suites": 0,
+      "pass": 3,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 5017.8807
+    },
+    {
+      "run": "core-final-clean",
+      "stage": "windows-current-focused",
+      "tests": 372,
+      "suites": 0,
+      "pass": 372,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 290651.0157
+    },
+    {
+      "run": "wsl-browser-final",
+      "stage": "linux-browser-affected",
+      "tests": 88,
+      "suites": 0,
+      "pass": 87,
+      "fail": 1,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 211601.852551,
+      "failedOrCancelledNames": [
+        "隔离浏览器 · 渲染进程崩溃后，原文档和旧编号均失效"
+      ]
+    },
+    {
+      "run": "wsl-browser-standalone",
+      "stage": "linux-browser-standalone",
+      "tests": 31,
+      "suites": 0,
+      "pass": 31,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 29395.160898
+    },
+    {
+      "run": "wsl-affected-final",
+      "stage": "linux-current-affected",
+      "tests": 138,
+      "suites": 0,
+      "pass": 138,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 110307.520905
+    },
+    {
+      "run": "wsl-release",
+      "stage": "linux-current-full",
+      "tests": 1520,
+      "suites": 0,
+      "pass": 1506,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 14,
+      "todo": 0,
+      "duration_ms": 739187.38261
+    }
+  ],
+  "browserFlows": [
+    "已检查私人对话、资料授权、前台计时、今日决策、跨岗确认、回复隔离、本人交付、清除、接收方撤权及口径跨版确认、替换和撤回。未访问站外页面。",
+    "PASS 本机收件箱 · 双视口 · 搜索与线索归并 · 站内提醒与主页联动 · 改期与取消 · 到点恢复 · 切页及读写中断后恢复草稿 · 依据变化弃稿 · 删除授权重置 · 同岗换会话 · 另一会话同步清除 · 无外发"
+  ],
+  "linuxSkipped": [
+    {
+      "name": "隔离工作区 · 两个真实 WSL 沙箱与离线 Chromium",
+      "condition": "Windows + NEXUS_TEST_WSL=1 (passed in core-final-clean)"
+    },
+    {
+      "name": "云电脑 · 换岗时撤回进行中请求的读取权限和未派发的输入",
+      "condition": "macOS only"
+    },
+    {
+      "name": "云电脑 · 浏览、视频、中断导航和终端命令共享隔离的任务记录",
+      "condition": "macOS only"
+    },
+    {
+      "name": "云电脑 · 执行服务异常退出后，重启只返回中断回执，旧操作与取消均不能影响新任务",
+      "condition": "macOS only"
+    },
+    {
+      "name": "本机终端 · 真实执行 shell 管道、Python、Node 并保留文件和退出状态",
+      "condition": "macOS only"
+    },
+    {
+      "name": "本机终端 · 不继承服务密钥，HOME 和临时目录均指向当前工作区",
+      "condition": "macOS only"
+    },
+    {
+      "name": "本机终端 · 不读写上级目录或通过符号链接访问外部文件",
+      "condition": "macOS only"
+    },
+    {
+      "name": "本机终端 · 禁止网络监听和向外部进程发信号",
+      "condition": "macOS only"
+    },
+    {
+      "name": "本机终端 · 拒绝非专属目录、符号链接、无效输入和不存在的工作区",
+      "condition": "macOS only"
+    },
+    {
+      "name": "本机终端 · 任务不能改变工作区根权限或替换系统沙箱规则",
+      "condition": "macOS only"
+    },
+    {
+      "name": "本机终端 · 启动前取消不会创建文件，运行时取消和超时会终止子进程",
+      "condition": "macOS only"
+    },
+    {
+      "name": "本机终端 · 服务异常退出后，旧命令及已关闭输出的后台子进程都不能改动新任务的文件",
+      "condition": "macOS only"
+    },
+    {
+      "name": "本机终端 · 合并输出限制为 64 KiB，保留完整 UTF-8 字符",
+      "condition": "macOS only"
+    },
+    {
+      "name": "本机终端 · 输出接收失败时也会回收进程",
+      "condition": "macOS only"
+    }
+  ],
+  "checks": {
+    "typescript": "pass",
+    "oxlintDenyWarnings": "pass",
+    "vite": "pass"
+  },
+  "windowsFailureFollowUp": [
+    {
+      "test": "Codex 对话 · 仅手动启用的本机进程可使用隔离 CLI",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "Codex 本地授权 · 浏览器单次配对、过期和任务范围",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "local Codex CLI receives an opt-in strict schema in a disposable private directory",
+      "alsoFailedOnOriginalSubset": false,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "只经 stdin 传递问题，关闭用户配置、工具及记忆，最终答复仅回调一次",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "回执请求未送达、已送达但响应丢失、成功响应格式错误，均按工单和原统计核对，重启不重做调查",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "团队迁机 · 合成小组离线备份和故障演练",
+      "alsoFailedOnOriginalSubset": false,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "密封文件写到一半断电，目标名不可见，原包仍可校验",
+      "alsoFailedOnOriginalSubset": false,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "工作区所有权贯穿启动、数据库连接丢失和停机清理",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-owner"
+      ]
+    },
+    {
+      "test": "已取消的请求不发出，进行中的请求可停止，之后能再次提问",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "恢复码交接时进程退出，不发布未交接的库",
+      "alsoFailedOnOriginalSubset": false,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "提交前版本检查 · 链接替代 使在途报告失效，保留旧报告和批准，随后可复查",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "断电后残留已退出的数据库记录，旧端口被占也能取回原数据",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-owner"
+      ]
+    },
+    {
+      "test": "无法确认数据库是否已退出时保留连接配置和原记录",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-owner"
+      ]
+    },
+    {
+      "test": "本机听写 · 服务端缺少模型时明确拒绝，不能泄漏本机路径",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "本机唤醒 · 登录状态会过期，配对后的状态轮询和首次生成都先复核，失败不发出模型请求",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "本机终端 · 只有可运行系统沙箱时才提供执行能力",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "本机网页重新配对只打开默认浏览器，发起方收不到票据",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "相对路径拒绝执行，并发预热合并为一次登录检查，不调用模型",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "自动交接 · 投递事务失败后关机，重启只重试有效授权，保留人工受理并遵守撤回和到期",
+      "alsoFailedOnOriginalSubset": false,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended",
+        "recheck-win"
+      ]
+    },
+    {
+      "test": "要求结构化答复时，普通文本不传给调用方",
+      "alsoFailedOnOriginalSubset": true,
+      "passedIn": [
+        "wsl-full",
+        "wsl-extended"
+      ]
+    },
+    {
+      "test": "视觉定位 · 真正的 Midscene 协议、遮罩、命中复核、取消与重定向限制",
+      "alsoFailedOnOriginalSubset": false,
+      "passedIn": [
+        "wsl-full",
+        "recheck-win"
+      ]
+    }
+  ]
+}

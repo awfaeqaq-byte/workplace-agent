@@ -2,6 +2,9 @@
 
 ## 个人助理主线
 
+- [DeepSeek Harness 的近期消息裁剪](https://github.com/deepseek-ai/deepseek-harness/blob/feb0b027014cd3d3c504d49cf7a127e13a7af076/packages/compaction/compaction-basic/src/recent-messages.ts)和[待办提醒](https://github.com/deepseek-ai/deepseek-harness/blob/feb0b027014cd3d3c504d49cf7a127e13a7af076/packages/todo/tool-todo/src/reminder.ts)中的首尾节选、倒序取整条消息和保留首项规则，改编为 [checkpoint.ts](../server/upstream/deepseek/checkpoint.ts)。保留该仓库的 [MIT 许可](../server/upstream/deepseek/HARNESS-LICENSE)。本项目以动作与回执为一对，按 UTF-16 长度计费，裁剪前先检查权限。没有接入模型摘要、外部文件归档或上游执行器。
+- [OpenClaw 的最大边际相关性排序](https://github.com/openclaw/openclaw/blob/98f64c19afafd0109981e9721f9fc7ebae22d095/extensions/memory-core/src/memory/mmr.ts)移植到 [mmr.ts](../server/upstream/openclaw/mmr.ts)。保留 [MIT 许可](../server/upstream/openclaw/LICENSE)。复用相关度归一化、逐次选择和相似度惩罚，改用中文相邻双字和 Jaccard 相似度。上限为四条。记忆的来源、确认、同类偏好更新和到期由[本地收件箱](../server/companion/derive.ts)管理，未接入向量库或第三方记忆服务。
+
 - [DeepSeek Super Agent 原型](https://github.com/deepseek-ai/dsh-superagent-prototype/tree/8c32a9dc5d72c033816c6a8110b37f40cf94fba4/src/core) 的阶段优先级、待人处理事项的建立和撤回规则改编为 [coordination.ts](../server/upstream/deepseek/coordination.ts)，保留 [MIT 许可](../server/upstream/deepseek/LICENSE)。工作台用自己的 PostgreSQL 事务、动作工具和本人回执。没有引入上游的代码执行环境。
 - [OpenClaw 会话路由](https://github.com/openclaw/openclaw/blob/98f64c19afafd0109981e9721f9fc7ebae22d095/src/routing/session-key.ts) 的账号、通道、对端与线程分区改编为 [session.ts](../server/upstream/openclaw/session.ts)，保留 [MIT 许可](../server/upstream/openclaw/LICENSE)。[委托绑定](../server/agency/coordination.ts) 再纳入登录、资料与模型配置版本。访问权限由工作台验证，会话键只负责分区。
 - [新入口](super-agent.md) 中的计划与证据协议、审阅、结构化台账计算、持久化适配和前端由本项目实现。下文保留较早的复用历史。

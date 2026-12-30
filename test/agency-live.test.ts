@@ -523,6 +523,67 @@ test('个人助理 · 从真实职责注册到核查回执',async t=>{
         await wait(150)
         assert.equal((await latest(cmd.id)).status,'delivered')
       })
+      await t.test('本人偏好 · 逐次授权、重启、私域隔离、在途撤回和旧授权失效',async()=>{
+        const inbox=(body?:object)=>api(body,200,'companion')
+        let book=await inbox()
+        const add=async(text:string)=>{
+          book=await inbox({op:'add',text,rev:book.rev})
+          const id=book.addedId
+          book=await inbox({op:'save',text,id,rev:book.rev,expiresAt:new Date(Date.now()+3600_000).toISOString()})
+          return id
+        }
+        const primary=await add('我喜欢回答先给结论再解释')
+        await add('我偏好周报标注私人代号梅花')
+        assert.equal((await api()).presentation,undefined)
+        book=await inbox({op:'configure',settings:{...book.settings,recall:true},rev:book.rev})
+        const preview=(await api()).presentation
+        assert.deepEqual(preview.labels,['先给结论'])
+        assert.doesNotMatch(JSON.stringify(preview),/再解释|梅花/)
+        assert.equal((await api(undefined,200,'agency',other)).presentation,undefined)
+        await app.close()
+        app=await start()
+        assert.deepEqual((await api()).presentation,preview)
+        const cmd=request(await duty())
+        const opt={...cmd,presentationPin:preview.pin}
+        await api({...opt,presentationPin:'0'.repeat(64)},409)
+        await api({...opt,goal:'不用记忆，核对凭证。'},422)
+        await api({...opt,recipient:(await api()).recipients[0]},422)
+        const mark=requests.length
+        queue.push(read,deliver('A-315 已签收。','A-315'))
+        await api(cmd)
+        await waitFor(cmd.id,'delivered')
+        assert.doesNotMatch(requests.slice(mark).join(''),/先给结论|梅花/)
+        const next={...request(await duty()),presentationPin:preview.pin}
+        const from=requests.length
+        queue.push(read,deliver('A-315 已签收。','A-315'))
+        await api(next)
+        const delivered=await waitFor(next.id,'delivered')
+        const traffic=requests.slice(from)
+        assert.equal(traffic.length,3)
+        assert.match(traffic[0],/先给结论/)
+        assert.match(traffic[1],/先给结论/)
+        assert.match(traffic[2],/先给结论/)
+        assert.doesNotMatch(traffic.join(''),/再解释|梅花/)
+        assert.doesNotMatch(JSON.stringify(delivered.delivered),/先给结论|再解释|梅花/)
+        const live={...request(await duty()),presentationPin:preview.pin}
+        const barrier=Promise.withResolvers<void>()
+        const called=Promise.withResolvers<void>()
+        queue.push(read,async()=>{called.resolve();await barrier.promise;return deliver('旧交付 A-315 已签收。','A-315')},
+          read,deliver('A-315 已签收。','A-315'))
+        await api(live)
+        await Promise.race([called.promise,wait(8000,undefined,{ref:false}).then(()=>assert.fail('未进入偏好规划'))])
+        const off=requests.length
+        try{
+          book=await inbox({op:'withdraw',rev:book.rev,id:primary})
+          assert.equal((await api()).presentation,undefined)
+        }finally{barrier.resolve()}
+        const rechecked=await waitFor(live.id,'delivered')
+        assert.equal(rechecked.callCount,5)
+        assert.equal(rechecked.delivered?.body,'A-315 已签收。')
+        assert.doesNotMatch(requests.slice(off).join(''),/先给结论|旧交付|再解释|梅花/)
+        assert.equal(rechecked.presentationPin,undefined)
+        await api({...request(await duty()),presentationPin:preview.pin},409)
+      })
       await t.test('模型服务在请求期间变更，丢弃返回值并停机',async()=>{
         const cmd=request(await duty())
         queue.push(async()=>{options.model.profile='changed';return read})

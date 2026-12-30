@@ -1,5 +1,5 @@
 import {setTimeout as wait} from 'node:timers/promises'
-import type {BrowserContext,Download,ElementHandle,JSHandle,Page} from 'playwright'
+import type {BrowserContext,Download,ElementHandle,JSHandle,Page,Request} from 'playwright'
 import type {WebAction,HumanInput,Viewport} from '../../shared/workspace.ts'
 import {clipAtWord,isSafeSuggestedSelector,sameCapturedTab} from '../upstream/orca/browser.ts'
 import {domQuietProbe,probeClickableItems} from '../upstream/orca/browser-probe.mjs'
@@ -374,6 +374,7 @@ export class DeskBrowser{
   // subsequent turn. Unlike a tab index, this handle dies on every reload,
   // including reloads of a background tab at exactly the same URL.
   private documents=new WeakMap<Page,symbol>()
+  private loading=new WeakMap<Page,{request:Request;done:Promise<void>;finish:()=>void}>()
   private crashed=new WeakSet<Page>()
   get documentKey(){return this.page&&this.documents.get(this.page)}
   get tabDocuments(){return this.context.pages().map(tab=>this.documents.get(tab))}
@@ -456,12 +457,32 @@ export class DeskBrowser{
     this.invalidate()
     this.page=page
     this.documents.set(page,Symbol())
+    // The old DOM can be completely quiet while a keyboard submission is
+    // waiting for response headers. Follow the document request itself.
+    // Background traffic, frames and unrelated tabs must not hold this gate.
+    const settled=(request?:Request)=>{
+      const pending=this.loading.get(page)
+      if(!pending||request&&request!==pending.request)return
+      this.loading.delete(page)
+      pending.finish()
+    }
+    page.on('request',request=>{
+      if(!request.isNavigationRequest()||request.resourceType()!=='document')return
+      try{if(request.frame()!==page.mainFrame())return}catch{return}
+      const {promise,resolve}=Promise.withResolvers<void>()
+      settled()
+      this.loading.set(page,{request,done:promise,finish:resolve})
+    })
+    page.on('requestfailed',settled)
+    page.on('requestfinished',settled)
     page.on('framenavigated',frame=>{
       if(frame!==page.mainFrame())return
+      settled()
       this.documents.set(page,Symbol())
       if(page===this.page)this.invalidate()
     })
     page.on('crash',()=>{
+      settled()
       // Chromium can keep a crashed tab at its previous URL. A reload may
       // recover that tab, but cannot restore its old evidence or controls.
       this.documents.delete(page)
@@ -476,6 +497,7 @@ export class DeskBrowser{
       this.report('已阻止文件选择，不能上传本机文件。')
     })
     page.on('close',()=>{
+      settled()
       if(page===this.page){
         this.invalidate()
         this.page=this.context.pages().filter(p=>p!==page&&!p.isClosed()).at(-1)
@@ -486,6 +508,18 @@ export class DeskBrowser{
     const active=this.page
     if(!active||active.isClosed())throw Error('当前标签页已关闭。')
     return active
+  }
+  private async waitForDocument(page:Page,signal:AbortSignal){
+    const limit=Date.now()+3500
+    while(this.page===page){
+      const pending=this.loading.get(page)
+      if(!pending)return
+      try{await readWithin(pending.done,Math.max(1,limit-Date.now()),signal)}
+      catch{
+        signal.throwIfAborted()
+        throw Error('页面未能及时完成跳转，操作可能已经送达。请核对当前页面，不要重复提交。')
+      }
+    }
   }
   // Only visible snapshot handles are eligible. Never let the model supply
   // selectors or inspect arbitrary form values on another origin.
@@ -681,6 +715,7 @@ export class DeskBrowser{
     // generation to catch same-URL reloads and human switches between tabs.
     for(let attempt=0;attempt<2;attempt++){
       const p=this.current(),before=this.stamp()
+      if(this.loading.has(p))return expired()
       const targets:Target[]=[]
       let changes:JSHandle<()=>boolean>|undefined
       let accepted=false
@@ -724,7 +759,7 @@ export class DeskBrowser{
           if(JSON.stringify(children)!==JSON.stringify(childControls(collect(latest as AX[],vp.width,vp.height))))continue
         }
         const stable=await readWithin(changes.evaluate(finish=>finish()),1200)
-        if(!stable||!sameCapturedTab(before,this.stamp()))continue
+        if(!stable||this.loading.has(p)||!sameCapturedTab(before,this.stamp()))continue
         this.excerpt=excerpt.length>=20?label(excerpt,1900):''
         // Use an exact prefix. clipAtWord adds an ellipsis at its own limit,
         // which would no longer be a verbatim substring on longer pages.
@@ -810,7 +845,7 @@ export class DeskBrowser{
       }
       const before=this.stamp()
       const p=this.current()
-      if(this.crashed.has(p)&&a.tool!=='open')return expired()
+      if((this.crashed.has(p)||this.loading.has(p))&&a.tool!=='open')return expired()
       let result=''
       if(a.tool==='read')return '已读取当前标签页。'
       if(a.tool==='open'){
@@ -907,9 +942,12 @@ export class DeskBrowser{
       await wait(80,undefined,{signal})
       for(let i=0;i<2;i++){
         const selected=this.current()
+        await this.waitForDocument(selected,signal)
+        if(selected!==this.page)continue
         const quiet=selected.evaluate(domQuietProbe,{quietMs:145,capMs:750}).catch(()=>false)
         await readWithin(quiet,850,signal).catch(()=>false)
         signal.throwIfAborted()
+        await this.waitForDocument(selected,signal)
         if(selected===this.page)break
       }
       if(this.received!==n){

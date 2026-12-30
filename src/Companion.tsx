@@ -109,7 +109,7 @@ function Settings({view,canChat,busy,submit,team}:{view:CompanionView;canChat:bo
     <h2><Settings2 size={18}/>整理范围</h2>
     {canChat?toggle('collect','从新对话发现需求','只看你新发的普通消息，跳过电脑模式。'):<p className="live-fine">当前身份可手动添加线索，暂未开放管家对话。</p>}
     {toggle('decisions','从已接受事项发现需求','只读取开启后你确认跟进的职责目标。')}
-    {canChat&&toggle('recall','在新对话中引用记忆','只把已记住的内容用于本机普通问答。')}
+    {canChat&&toggle('recall','在新对话中引用记忆','本机模型可参考已记住的内容。Nexus · DSH 对话和个人助理委托只在你逐次同意后使用列出的表达偏好。')}
     <div className="cm-scope">
       <span><Clock3 size={14}/>{s.decisions?'每 5 分钟整理一次':s.collect?'新对话保存时整理':'自动整理未开启'}</span>
       {view.lastAt&&<small>上次整理 {time(view.lastAt)}</small>}
@@ -136,7 +136,7 @@ const reason=(item:MemoryItem)=>{
   if(item.status==='observing')return '只提及过一次，先观察。再次提及时会合并到待确认。'
   if(item.kind==='interest'&&item.citations.length>1)return '多次提及同一主题，是否需要持续关注？'
   if(item.kind==='interest')return '你明确提到感兴趣的方向。'
-  if(item.kind==='preference')return '确认后，可在本机普通回答中参考这一偏好。'
+  if(item.kind==='preference')return '可用于本机普通问答。开启记忆引用后，个人助理委托中也可单独选择通用表达偏好。'
   if(item.kind==='task')return '你提到一件要做的事，是否需要后续核查？'
   return '你提出持续跟进的意向，可以先核对数据来源和复查周期。'
 }

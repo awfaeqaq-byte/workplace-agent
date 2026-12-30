@@ -242,13 +242,19 @@ export async function drive(desk:Workspace|ScopedBrowserDesk,goal:string,previou
         desk.note('本机能力限制',text)
         return {text,refs,history,question:true}
       }
+      // Closing the read button after a successful read does not revoke the
+      // receipt. The current lease, goal and live file list still govern it.
+      const retainFiles=!textOnly&&!scoped&&!desk.browserOnly&&history.some(h=>h.action.tool==='read_file')
       const input:PlanInput={goal,previous,history,page,files:allowed.some(t=>['list','read_file','write_file','terminal'].includes(t))?desk.documents:[],allowed,remaining,
+        ...(retainFiles&&{historyFiles:desk.documents}),
         ...(scoped?{siteOnly:true}:{})}
       stepSignal.throwIfAborted()
       desk.thinking()
       const next=await planner(input,stepSignal)
       stepSignal.throwIfAborted()
       if(!allowed.includes(next.tool))throw Error('模型提议的动作不在可用范围内。')
+      if(next.tool==='write_file'&&(retainFiles||allowed.includes('read_file'))&&pendingInputs(goal,desk.documents,history).length)
+        throw Error('本次指定的来源尚未读齐，不能写入结果。')
       if(next.tool==='finish'||next.tool==='ask'){
         await verify()
         stepSignal.throwIfAborted()

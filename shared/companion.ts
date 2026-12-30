@@ -57,12 +57,25 @@ export type CompanionAction=
   | {op:'review'|'recent'}
   | {op:'clear';history?:HistoryConsent}
   | {op:'add';text:string}
+  | {op:'rememberPreference';text:string;confirmed:true;enableRecall:boolean}
   | {op:'draft';id:string;restart?:true}
   | {op:'remind';id:string;remindAt:string;expiresAt:string}
   | {op:'unschedule';id:string}
   | {op:'forget'|'withdraw';id:string;history?:HistoryConsent}
   | {op:'save'|'edit';id:string;text:string;expiresAt:string}
 export type CompanionCommand=CompanionAction&{rev:number}
+
+export function skipsPersonalContext(text:string){
+  return /不要(?:使用|读取|参考|回忆)|不[要用]记忆|忘掉|(?:不再?|不要|无需|别|勿|禁止|忽略|跳过|关闭|停用|禁用).{0,12}(?:记忆|偏好|习惯|历史|以前|以往|过去|上次)|(?:只|仅)(?:根据|依据|参考|用|看)(?:本次|当前|现有|这份)|(?:do not|don't|ignore|without|skip).{0,20}(?:memory|memories|preferences|history)/i.test(text.normalize('NFKC'))
+}
+
+// A deliberate, single-line instruction opens a local confirmation. Never
+// extract a command from the middle of a message, upload or model output.
+export function preferenceRequest(raw:string){
+  const text=raw.trim().match(/^(?:请你|请帮我|帮我|请)?(?:记住|记下)[：:，, ]*(.+)$/u)?.[1]?.trim()
+  if(!text||text.length>240||indirect(text))return
+  if(/^(?:我(?:更|比较|一般|平时|一直)?(?:喜欢|偏好|倾向|习惯|希望)|我的?(?:习惯|偏好)是|以后(?:请|回答|回复|报告)).{2,}$/u.test(text))return text
+}
 
 // Deliberately conservative: direct, single-speaker requests only. A rejected
 // sentence must not be split and reconsidered after its reporting prefix.

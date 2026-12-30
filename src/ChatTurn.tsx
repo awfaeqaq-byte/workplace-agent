@@ -7,15 +7,16 @@ import {isComparisonRecord} from './web-comparison-sheet.ts'
 import './chat-web-review.css'
 export type Live={text:string;steps:Step[];refs:Ref[];output:string;kind:Artifact;title:string;computer?:boolean}
 export const mark=(size:number)=><img className="nx-mark" src="/nexus.svg" alt="" width={size} height={size}/>
-function Notes({steps,refs,elapsed}:{steps:Step[];refs:Ref[];elapsed?:number}){
+function Notes({steps,refs,elapsed,agency}:{steps:Step[];refs:Ref[];elapsed?:number;agency?:Turn['agency']}){
   const current=steps.at(-1)
   const working=elapsed===undefined
-  const paused=!working&&/需要核对网页|未能核对页面|网页操作未完成|网页访问受限|等待你补充信息|部分步骤未完成/.test(current?.title??'')
+  const paused=!working&&(agency?.question||/需要核对网页|未能核对页面|网页操作未完成|网页访问受限|等待你补充信息|部分步骤未完成/.test(current?.title??''))
   if(!current&&!refs.length)return null
   return <div className="nx-notes">
     {current&&<details className="nx-steps" open={working&&steps.length>1}>
       <summary>{working?<LoaderCircle size={15} className="spin"/>:paused?<CircleAlert size={15}/>:<CheckCheck size={15}/>}
-        {working||paused?current.title:`已完成 ${steps.length} 步 · ${(elapsed/1000).toFixed(1)} 秒`}<ChevronDown size={13}/>
+        {working||paused?current.title:agency?`${agency.actions} 个动作 · ${agency.calls} 次模型请求 · ${(elapsed/1000).toFixed(1)} 秒`:
+          `已完成 ${steps.length} 步 · ${(elapsed/1000).toFixed(1)} 秒`}<ChevronDown size={13}/>
       </summary>
       <ol>{steps.map((s,i)=><li key={i}>{working&&i===steps.length-1?<LoaderCircle size={14} className="spin"/>:paused&&i===steps.length-1?<CircleAlert size={14}/>:<Check size={14}/>}<div>{s.title}<small>{s.detail}</small></div></li>)}</ol>
     </details>}
@@ -153,17 +154,18 @@ export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,
   return <article className="nx-turn" data-current-hit={needle?true:undefined}>
     <div className="nx-question">
       {done&&reuse&&canReuse&&<button type="button" onClick={()=>reuse(turn.text)} disabled={disabled} className="nx-reuse" title="将这条提问填入输入框" aria-label="重新编辑这条提问"><CornerDownLeft size={15}/></button>}
-      <div className="nx-human">{highlight(turn.text,needle)}</div>
+      <div className="nx-human">{done?.agency?.files?.map(file=><small key={file.name} className="nx-file-note">
+        <FileText size={13}/>{file.name}</small>)}{highlight(turn.text,needle)}</div>
     </div>
     <div className="nx-bot">
       {mark(23)}
       <div className="nx-reply">
         <div className="nx-byline">
-          <strong>{computer?'电脑任务':'Nexus 管家'}</strong>
+          <strong title={done?.model}>{computer?'电脑任务':done?.agency?'Nexus · DSH':'Nexus 管家'}</strong>
           {done&&!computer&&done.desk!=='general'&&<a href={'#/'+done.desk} title="打开对应工作台">{sources[done.desk]}<ArrowUpRight size={13}/></a>}
           {done&&Number.isFinite(at)&&<time dateTime={done.created}>{stamp.format(at)}</time>}
         </div>
-        <Notes steps={turn.steps} refs={turn.refs} elapsed={done?.elapsed}/>
+        <Notes steps={turn.steps} refs={turn.refs} elapsed={done?.elapsed} agency={done?.agency}/>
         {!turn.output&&!done&&turn.steps.length<=1&&<div className="nx-pending" role="status">{turn.steps.at(-1)?.detail||'正在接收你的任务'}<i/><i/><i/></div>}
         {turn.steps.some(s=>s.title==='等待演示员推进时钟')&&<a className="nx-saved" href="#/sales">查看跟进进度<ArrowUpRight size={14}/></a>}
         {(!!turn.output||done)&&<div className={isDoc?'nx-document':'nx-answer'}>

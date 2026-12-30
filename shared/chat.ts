@@ -1,4 +1,5 @@
 import type {ComparisonPair} from './web-comparison.ts'
+import type {AgencyPresentation} from './agency-live.ts'
 
 export const sources={
   auto:'自动选择资料',general:'仅对话',sales:'客户跟进',meeting:'交期评审',pricing:'运价核算',
@@ -20,7 +21,11 @@ export type WebEvidence={
   marker?:string;epoch?:number
 }
 export type Step={title:string;detail:string;web?:WebEvidence}
-export type Engine={provider?:'codex';state:'cold'|'starting'|'ready'|'generating'|'error'|'missing';model:string;detail:string}
+export type ChatFile={name:string;data:string}
+export const agencyMessageLimit=6000
+export type ChatGrant={profile:string;presentationPin?:string;files?:ChatFile[]}
+export type Engine={provider?:'codex'|'agency';state:'cold'|'starting'|'ready'|'generating'|'error'|'missing';model:string;detail:string
+  profile?:string;presentation?:AgencyPresentation;computer?:Engine}
 export type Artifact='mail'|'document'|'answer'
 export type EditedText={key:string;content:string}
 export type Turn={
@@ -29,6 +34,8 @@ export type Turn={
   proposal?:{generation:string;rev:number;replaces:boolean}
   saved?:{version:number;content:string}
   workspace?:string
+  agency?:{profile:string;calls:number;actions:number;compactions:number;reviewed:boolean;question:boolean
+    files?:{name:string;digest:string}[]}
 }
 export type Thread={id:string;rev:number;turns:Turn[];expired?:boolean}
 export type ChatView=Thread&{engine:Engine}

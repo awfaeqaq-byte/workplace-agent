@@ -5,6 +5,8 @@ import type {AgencyBoard,AgencyLiveCommand,AgencyLiveItem,AgencyStart} from '../
 import {correspondents} from '../../../shared/handoff.ts'
 import type {Actor} from '../../../shared/flows.ts'
 import {sensitive} from '../../chat/content.ts'
+import {skipRecall} from '../../companion/derive.ts'
+import {presentationReader} from '../../companion/store.ts'
 import {agencyQuestion} from '../../live/handoff.ts'
 import {fail,type Client,type Context} from '../../store.ts'
 import {hash} from '../json.ts'
@@ -20,7 +22,8 @@ const rev=z.number().int().positive().max(2147483647)
 const stamp={id,rev}
 const schema=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('start'),id,job:id,revision:rev,profile:z.string().min(1).max(160),goal:text(500),
-    dueAt:z.iso.datetime(),recipient:z.enum(correspondents).optional(),updates:z.boolean(),measure:z.boolean(),confirmed:z.literal(true)}),
+    dueAt:z.iso.datetime(),recipient:z.enum(correspondents).optional(),updates:z.boolean(),measure:z.boolean(),confirmed:z.literal(true),
+    presentationPin:z.string().regex(/^[a-f0-9]{64}$/).optional()}),
   z.strictObject({op:z.enum(['cancel','preview','dismiss','stopMeasure','clearRule']),...stamp}),
   z.strictObject({op:z.literal('send'),...stamp,preview:id,confirmed:z.literal(true)}),
   z.strictObject({op:z.literal('reply'),...stamp,answer:text(500),confirmed:z.literal(true),
@@ -35,6 +38,7 @@ const schema=z.discriminatedUnion('op',[
 async function enroll(c:Client,s:Context,start:AgencyStart,recipients:()=>Actor[],model:ModelSource,deadline:string|undefined){
   const m=model()
   if(!m||m.profile!==start.profile)fail(409,'模型服务配置不可用或已变更，请重新查看并确认。')
+  const preferences=start.presentationPin?await presentationReader(c,s):undefined
   const source=await duty(c,start.job)
   if(!source)fail(404)
   const requestHash=hash(start)
@@ -55,10 +59,16 @@ async function enroll(c:Client,s:Context,start:AgencyStart,recipients:()=>Actor[
   if(!data)fail(409,'请先完成普通本机资料或工作文件的本轮核对，确认授权和版本有效。')
   if(start.updates&&!(source.body.workFile&&source.body.onFileChange))fail(422,'仅已开启文件变更复查的职责可跟进后续版本。')
   if(start.recipient&&!recipients().includes(start.recipient))fail(422,'请选择当前工作区可接收核查的其他岗位。')
+  if(start.presentationPin){
+    if(start.recipient||skipRecall(start.goal))fail(422,'本次不使用个人偏好。请取消勾选后再委托。')
+    if(preferences?.()?.pin!==start.presentationPin)fail(409,'表达偏好已有变化，请重新查看并确认。')
+  }
   const view:AgencyLiveItem={id:start.id,job:start.job,title:source.body.goal,rev:1,status:'queued',updated:iso(now),
     goal:start.goal,profile:m.profile,dueAt:iso(due),recipient:start.recipient,updates:start.updates,
-    measure:start.measure,operations:[],actionCount:0,callCount:0}
+    measure:start.measure,operations:[],actionCount:0,callCount:0,
+    ...(start.presentationPin&&{presentationPin:start.presentationPin})}
   const doc:Stored={requestHash,view,version:data.version,binding:authorityBinding(s,view,data.version,1),epoch:1,eventId:randomUUID(),
+    ...(m.runtime&&{runtime:structuredClone(m.runtime)}),
     wakeCalls:0,wakeActions:0,failures:0,lastWindow:false}
   const accepted=await c.query(`INSERT INTO agency_live(id,job,tenant,scope,device,owner_rev,doc,ready_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()) ON CONFLICT DO NOTHING`,
@@ -164,6 +174,7 @@ export async function command(pool:Pool,s:Context,raw:unknown,model:ModelSource)
 export async function board(pool:Pool,s:Context,model:ModelSource):Promise<AgencyBoard>{
   return withRoster(pool,s,async(c,recipients,deadline)=>{
     const m=model()
+    const preferences=await presentationReader(c,s)
     const {rows}=await c.query<{id:string;job:string;view:AgencyLiveItem;version:string;binding:string;epoch:number;
       state_mismatch:boolean;preview_rev:string|null;running:boolean}>(`
       SELECT id,job,doc->'view' AS view,doc->>'version' AS version,doc->>'previewRev' AS preview_rev,
@@ -213,7 +224,7 @@ export async function board(pool:Pool,s:Context,model:ModelSource):Promise<Agenc
     const order=new Map(rankCards(tasks.flatMap(v=>v.card?[v.card]:[])).map((v,i)=>[v.id,i]))
     const rank=(v:AgencyLiveItem)=>v.card&&order.has(v.card.id)?order.get(v.card.id)!:order.size
     tasks.sort((a,b)=>rank(a)-rank(b))
-    return {model:m?{title:m.title,profile:m.profile}:undefined,recipients:recipients(),tasks,
+    return {model:m?{title:m.title,profile:m.profile}:undefined,recipients:recipients(),tasks,presentation:preferences(),
       attention:await dailyAttention(c,s)}
   })
 }

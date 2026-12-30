@@ -25,6 +25,11 @@ export function recordListIssue(text:string):string|undefined{
 export function tableCapabilities(text:string):Capability[]{
   let sheet:Sheet
   try{sheet=parse(text)}catch{return []}
+  // A series of sentences also parses as one cell per line. Do not expose
+  // its first sentence as a column name or silently drop it from the data.
+  // Explicit record lists and single-column ledgers still work.
+  if(sheet.keys.length===1&&!/^\s*\[/.test(text)&&
+    (sheet.keys[0].length>32||/[。！？；!?;]|[.]\s*(?:\r?\n|$)/u.test(text)))return []
   const column={type:'string',enum:sheet.keys}
   const dimensions=unitColumns(sheet)
   const unitNotice=dimensions.length?' 表头可能表示量纲的列为 '+encode(dimensions)+'。核对列含义，不能把不同计量单位或币种直接加总。':''
@@ -33,11 +38,13 @@ export function tableCapabilities(text:string):Capability[]{
     properties:{column,value:{type:'string',maxLength:400},not:{type:'boolean'}}}
   const filter={type:'array',items:predicate,maxItems:10}
   const offset={type:'integer',minimum:0,maximum:sheet.body.length*2}
-  const names={type:'object',additionalProperties:false,description:'委托指定计数或差异键的标题时，逐项映射到原始标题。数量和具体键值分别指定。交付时键值每行一个，组合键使用 JSON 数组。',
-    properties:Object.fromEntries(Object.entries(allLabels).map(([k,label])=>[k,{type:'string',description:label,minLength:1,maxLength:40}]))}
+  const names={type:'object',additionalProperties:false,description:'本人指定输出字段、标题或模板时，在首次对比就逐一映射所有非默认标题。每个标题逐字摘自一段连续委托原文。未指定时省略，不自行命名。计数和键明细分别指定。',
+    properties:Object.fromEntries(Object.entries(allLabels).map(([k,label])=>[k,{type:'string',
+      description:label+(Object.hasOwn(differenceLabels,k)?'，逐项列出键的原值，不计数。':
+        '，只输出计数。'+(k==='leftOnly'||k==='rightOnly'?'要列原值请改用 '+k+'Keys。':'')),minLength:1,maxLength:40}]))}
   const tool=(name:string,description:string,properties:Bag,required:string[]):Capability=>({
     name,effect:'read',description,
-    ...(['compare_sets','summarize_table'].includes(name)&&{exactEvidencePaths:['statements','reportLines']}),
+    ...(['compare_sets','summarize_table'].includes(name)&&{exactEvidencePaths:['statements','reportLines',...(name==='compare_sets'?['namedLines']:[])]}),
     evidencePaths:name==='compare_sets'?['left.unique','left.extraRows','right.unique','right.extraRows','common',
       'leftOnly','rightOnly','rows.key','rows.left','rows.right']:
       name==='inspect_table'?['rows.values']:['matched','rows.key','rows.count','rows.unit','rows.sum','rows.min','rows.max'],
@@ -46,11 +53,13 @@ export function tableCapabilities(text:string):Capability[]{
   const help='筛选为同时成立的字段等值条件数组，not=true 排除该值。统计覆盖全部匹配，明细截断时用 nextOffset 翻页。引用时可选本页原值或 statements 中的一整行。'
   return [
     tool('inspect_table','读取获准表的列、行号、总量与明细。原始行中单独一格不能证明归属或差异。集合关系用 compare_sets，分组与统计用 summarize_table。'+help,{where:filter},[]),
-    tool('compare_sets','按 keys 组合键比较两组不同筛选 left 和 right。交付时可按需整行复制 reportLines 里的枚举结果。统计两边去重数、空键、重复、交集及差集。完整核对需两侧非空、无交叠、键和依据齐全。若 matched 少于 totalRows，另须用 read_source 读完并引用每页原文，同时保留对比每页的引用。'+help,
+    tool('compare_sets','核对两组记录之间的关系，包括各自重复的键、各自独有的键、交集、空键和去重数。一次指定 keys 组合键和 left、right 两组筛选。本人明确规定报告字段名时同一次必须带 names，计数用数量字段，逐个列键用以 Keys 结尾的字段。复制 namedLines 中对应行。没有指定标题则用默认 reportLines。完整核对需两侧非空、无交叠、键和依据齐全。若 matched 少于 totalRows，另须用 read_source 读完并引用每页原文，同时保留对比每页的引用。'+help,
       {keys,left:filter,right:filter,names},['keys','left','right']),
-    tool('summarize_table','默认统计全表行数。求全表合计只填 value。按需筛选或分组。若有独立的单位列，指定 unit 防止组内单位混算。交付统计（含部分结果）时，逐组同一行报告多项指标用 reportLines，单项用 statements。逐行原样选取，不附加数量或序号，引用对应结果行或 rows 原值。'+unitNotice+help,
+    tool('summarize_table','计算行数、合计和极值。用 metrics 选择委托要求的指标，避免多报。按需筛选或分组，独立的单位列填 unit。对照两组记录的重复与差异用 compare_sets，不能拼接多个小计。按组报告多项用 reportLines，单项用 statements。逐行原样选取，引用对应结果行或 rows 原值。'+unitNotice+help,
       {where:filter,group:{...keys,description:'仅按组统计时填写。全表统计省略。'},
-        value:{...column,description:'要求和的十进制数值列。'},
+        metrics:{type:'array',minItems:1,maxItems:4,uniqueItems:true,items:{type:'string',enum:['count','sum','min','max']},
+          description:'只选要求的指标。行数 count、合计 sum、最小值 min、最大值 max。除行数外都须指定 value。'},
+        value:{...column,description:'计算十进制合计或极值的数值列。'},
         unit:{...column,description:'仅用于存放计量单位的独立列。无此列时省略，不能与 value 同列。'}},[]),
   ]
 }
@@ -73,6 +82,51 @@ function select(sheet:Sheet,filter:unknown){
     return {i:indexOf(sheet,f.column),value:f.value,not:f.not===true}
   })
   return sheet.body.filter(r=>conditions.every(c=>(r.values[c.i]===c.value)!==c.not))
+}
+const scopePrefix=/^(?:请|本次|这次)?(?:只|仅)(?:需|要)?(?:统计|计算|汇总|合计|核算|保留|选择|筛选|看|取)\s*/
+function selectionClauses(goal:string){
+  const clauses=goal.replace(/[ \t]*[=＝][ \t]*/g,'=').split(/[，,。；;！？\n]/).map(s=>s.trim())
+  const selected=clauses.filter(s=>scopePrefix.test(s)&&/^[\p{L}\p{N}_.-]+=/u.test(s.replace(scopePrefix,'')))
+  return {selected,other:clauses.filter(s=>!selected.includes(s))}
+}
+export function hasSelection(goal:string){
+  return selectionClauses(goal).selected.length>0
+}
+// A full-table total and a subtotal have different proof requirements.
+// Only accept an explicit, positive conjunction written by the owner.
+// No inferring values from the data, prefixes, free prose or the model.
+export function requestedSelection(goal:string,where:unknown){
+  if(!Array.isArray(where)||!where.length||where.length>10||
+    /全表|全量|所有行|全部记录|排除|除外|以外|或者|或是|除去|忽略|不要只|不能只/.test(goal))return false
+  const terms=new Set<string>()
+  for(const item of where){
+    if(!object(item)||item.not||typeof item.column!=='string'||typeof item.value!=='string'||
+      ![item.column,item.value].every(s=>/^[\p{L}\p{N}_.-]+$/u.test(s)))return false
+    terms.add(item.column+'='+item.value)
+  }
+  if(terms.size!==where.length)return false
+  const {selected,other}=selectionClauses(goal)
+  if(selected.length!==1)return false
+  // A predicate after a comma or in another sentence must not disappear.
+  // Only a quoted output template may contain another assignment.
+  for(const part of other){
+    if(scopePrefix.test(part)||/^(?:且|或|并且|同时|还需|另需)|(?:满足|筛选|限定|过滤|仅限|排除)/.test(part))return false
+    if(part.includes('=')&&!/^(?:请)?(?:只|仅)?(?:给|写|输出|返回|展示|列出|交付|格式)[^=]*[「“"『][\p{L}\p{N}_.-]+=(?:数值|值|结果|原值|数字)[」”"』]$/u.test(part))return false
+  }
+  let rest=selected[0].replace(scopePrefix,'')
+  if(rest.split('=').length!==terms.size+1)return false
+  while(terms.size){
+    const term=[...terms].find(s=>rest.startsWith(s))
+    if(!term)return false
+    terms.delete(term)
+    rest=rest.slice(term.length).trimStart()
+    if(terms.size){
+      const join=rest.match(/^(?:并且|且|和|与|、|&&)\s*/)?.[0]
+      if(!join)return false
+      rest=rest.slice(join.length)
+    }
+  }
+  return !rest||/^的[^或且并不]*$/.test(rest)
 }
 function groupBy(sheet:Sheet,rows:Row[],columns:unknown,skipEmpty:boolean){
   if(!Array.isArray(columns)||columns.length>8||new Set(columns).size!==columns.length)
@@ -136,12 +190,12 @@ export function summaryLine(action:AgencyAction,row:Bag){
   const keys=Array.isArray(row.key)?row.key:[]
   const parts=groups.map((g,i)=>'分组「'+cell(g)+'」='+cell(keys[i]))
   if(!parts.length)return []
-  parts.push('行数='+String(row.count))
+  if(row.count!==undefined)parts.push('行数='+String(row.count))
   if(typeof action.value==='string'){
     const suffix=row.unit===undefined?'':' '+cell(row.unit)
     const label=cell(action.value)
-    parts.push(label+'合计='+String(row.sum)+suffix,label+'最小值='+String(row.min)+suffix,
-      label+'最大值='+String(row.max)+suffix)
+    for(const [k,name] of [['sum','合计'],['min','最小值'],['max','最大值']])
+      if(row[k]!==undefined)parts.push(label+name+'='+String(row[k])+suffix)
   }
   const full=parts.join(' | ')
   return [full]
@@ -189,7 +243,7 @@ function page(meta:Bag,details:Bag[],offset:number,action?:AgencyAction){
     ...(reportComplete&&reportLines.length>0&&{reportLines}),truncated:more||offset>0,...(more?{nextOffset:offset+rows.length}:{})}
 }
 
-export function operateTable(text:string,action:AgencyAction):Bag{
+export function operateTable(text:string,action:AgencyAction,goal?:string):Bag{
   try{
     const sheet=parse(text)
     const meta={source:hash(text).slice(0,16),totalRows:sheet.body.length}
@@ -219,14 +273,28 @@ export function operateTable(text:string,action:AgencyAction):Bag{
       const statements=Object.entries(values).map(([key,v])=>metricLabels[key]+'='+v)
       const labels=action.names??{}
       if(!object(labels)||new Set(Object.values(labels)).size!==Object.keys(labels).length)throw Error('统计与明细标题须唯一。')
-      const named=Object.entries(labels).map(([field,label])=>{
+      const requested=Object.entries(labels).map(([field,label])=>{
         if(!Object.hasOwn(allLabels,field)||typeof label!=='string'||!label||label.trim()!==label||
           label.length>40||/[=\r\n]/.test(label)||Object.values(allLabels).includes(label))
           throw Error('仅对原委托明确指定的自定义标题进行字段映射。')
         return {heading:label,metric:allLabels[field],...(Object.hasOwn(values,field)?{value:values[field]}:{field})}
       })
-      return page({...meta,matched,overlap,left,right,common,leftOnly,rightOnly,statements,named,
+      // Keep the same mapping contract at issue and delivery. A rejected
+      // label never changes which records were compared or their direction.
+      const named=requested.filter(item=>goal===undefined||goal.includes(item.heading))
+      const result=page({...meta,matched,overlap,left,right,common,leftOnly,rightOnly,statements,named,
         coverage:a.empty.length+b.empty.length?'unresolved':'all_keys',keys:action.keys},details,offset,action)
+      // Derive aliases from precisely the visible rows, never the model's
+      // proposed values. Preserve the canonical lines alongside them.
+      const namedLines=named.flatMap(item=>{
+        if('value' in item)return [item.heading+'='+item.value]
+        if(!Array.isArray(result.reportLines))return []
+        return result.reportLines.filter(line=>line.startsWith(item.metric+'=')).map(line=>item.heading+line.slice(item.metric.length))
+      })
+      const fits=namedLines.length&&namedLines.every(s=>s.length<=500)&&encode(namedLines).length<=3200
+      return {...result,...(fits&&{namedLines}),...(named.length<requested.length&&{
+        notice:'未在委托连续原文中找到的自定义标题未启用，不能自行拼接。使用工具签发的默认标题，不必重算。'}),
+        format:'计数用 statements，逐个键的差异或重复明细用 reportLines。若本人规定其他字段名，只能用 named 已登记的映射，优先整行引用 namedLines；漏填时先用相同参数补齐 names 再交付。保留方向和标题。左右侧分别对应本次查询的 left、right。'}
     }
     const rows=select(sheet,action.where===undefined?[]:action.where)
     if(action.op==='inspect_table')return page({...meta,columns:sheet.keys,matched:rows.length},rows,offset)
@@ -234,6 +302,10 @@ export function operateTable(text:string,action:AgencyAction):Bag{
     const grouped=groupBy(sheet,rows,action.group===undefined?[]:action.group,false)
     const unit=action.unit===undefined?-1:indexOf(sheet,action.unit)
     const value=action.value===undefined?-1:indexOf(sheet,action.value)
+    const available=value<0?['count']:['count','sum','min','max']
+    const metrics=action.metrics===undefined?available:action.metrics
+    if(!Array.isArray(metrics)||!metrics.length||new Set(metrics).size!==metrics.length||
+      !metrics.every(m=>typeof m==='string'&&available.includes(m)))throw Error('所选指标不适用。除行数外，还需指定一个数值列。')
     if(unit>=0&&unit===value)throw Error('数值列不能同时作为单位列。无独立单位列时请省略 unit。')
     const dimensions=value<0?[]:unitColumns(sheet).map(k=>indexOf(sheet,k)).filter(i=>i!==value&&i!==unit)
     const details=[...grouped.groups].map(([key,items])=>{
@@ -243,9 +315,14 @@ export function operateTable(text:string,action:AgencyAction):Bag{
       }
       if(unit>=0&&(items.some(r=>!r.values[unit])||new Set(items.map(r=>r.values[unit])).size!==1))
         throw Error('组内单位有缺失或冲突，请先按单位分组。')
-      return {key:JSON.parse(key),count:items.length,...(unit>=0?{unit:items[0].values[unit]}:{}),
-        ...(value>=0?moneyStats(items,value):{})}
+      const values:Bag={count:items.length,...(value>=0?moneyStats(items,value):{})}
+      return {key:JSON.parse(key),...(unit>=0?{unit:items[0].values[unit]}:{}),
+        ...Object.fromEntries(metrics.map(m=>[m,values[m]]))}
     })
-    return page({...meta,matched:rows.length},details,offset,action)
+    const result=page({...meta,matched:rows.length},details,offset,action)
+    const scope=rows.length!==sheet.body.length?
+      requestedSelection(goal??'',action.where)?'本人明确限定了这些等值条件。完整交付还需同时引用原件每一页和本次结果。':
+        '这里只覆盖筛选子集，不能据此宣称完成全表核算。范围不明确时请说明缺口。':''
+    return {...result,format:scope+'交付时正文只能复制本次计算签发的结果行，每行按原样保留组名、符号和单位。每组只需某一项指标时，从 statements 中为各组挑出该指标的整行，用换行连接，不得改写或补充其他指标。需要全部指标时可选 reportLines。'}
   }catch(e){return {error:e instanceof Error?e.message:'无法核对这份表。'}}
 }

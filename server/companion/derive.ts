@@ -1,19 +1,20 @@
 import {createHash,randomUUID} from 'node:crypto'
 import type {Turn} from '../../shared/chat.ts'
-import {indirect,isDirectWatch,maxReminderDelay,type CompanionSettings,type Citation,type MemoryItem,type MemoryKind} from '../../shared/companion.ts'
+import {indirect,isDirectWatch,skipsPersonalContext,maxReminderDelay,type CompanionSettings,type Citation,type MemoryItem,type MemoryKind} from '../../shared/companion.ts'
 import {deadlineOf,localDate} from '../../shared/meeting-desk.ts'
 import {calendarGuardText} from '../../shared/calendar-intent.ts'
 import {sensitive} from '../chat/content.ts'
+import {applyMMRToHybridResults} from '../upstream/openclaw/mmr.ts'
 
 export const day=86_400_000
 export const iso=(n:number)=>new Date(n).toISOString()
 export const digest=(s:string)=>createHash('sha256').update(s).digest('hex')
 export const normal=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[\p{P}\s]/gu,'')
 export type Suggestion={kind:MemoryKind;text:string;citation:Citation;weak?:boolean}
-export type Card=MemoryItem&{fingerprint:string;registration?:string;previousRegistration?:string;generation?:number}
+export type Card=MemoryItem&{fingerprint:string;registration?:string;previousRegistration?:string;generation?:number;confirmedAt?:string}
 export type Notebook={
   settings:CompanionSettings;entries:Card[];ignored:{key:string;until:string}[]
-  lastAt?:string;nextAt?:string;fromDecision?:string;fromChat?:string;version?:string
+  lastAt?:string;nextAt?:string;fromDecision?:string;fromChat?:string;version?:string;recallEpoch?:string
 }
 export const blank=():Notebook=>({
   settings:{collect:false,decisions:false,recall:false,quiet:true,from:'20:00',to:'09:00'},
@@ -81,7 +82,7 @@ export function derive(citation:Citation):Suggestion|undefined{
   if(!safeLine(citation.quote)||t.length<2||/[。！!]/.test(t))return
   if(personalTime(t))return {kind:'task',text:t,citation}
   if(isDirectWatch(t))return {kind:'watch',text:t,citation}
-  if(/^(?:我(?:更|比较|一般|平时|一直)?(?:喜欢|偏好|倾向|习惯|希望(?:你|以后|回答|报告|回复))|我(?:的)?(?:习惯|偏好)是|(?:请)?(?:记住|记下)我|以后(?:请|回答|回复|报告)).{2,}/.test(t))
+  if(!oneOff(t)&&/^(?:我(?:更|比较|一般|平时|一直)?(?:喜欢|偏好|倾向|习惯|希望(?:你|以后|回答|报告|回复))|我(?:的)?(?:习惯|偏好)是|(?:请)?(?:记住|记下)我|以后(?:请|回答|回复|报告)).{2,}/.test(t))
     return {kind:'preference',text:t,citation}
   const interest=t.match(/^(?:我(?:最近|一直|平时|目前|尤其)?(?:关注|在关注|在研究|研究|对(.+?)感兴趣$)|(?:最近|目前)我(?:关注|在研究))(.+)?$/)
   if(interest&&topic(interest[1]??interest[2]??'').length>=2)
@@ -163,27 +164,123 @@ export function tidy(book:Notebook,now:number,visible:Set<string>){
   return changed
 }
 
-// The model receives only selected, approved summaries. Evidence stays in
-// the inbox. The local model cannot call tools in the general answer path.
-export function relevant(book:Notebook,text:string){
-  if(!book.settings.recall||sensitive(text)||/不要(?:使用|读取|参考|回忆)|不[要用]记忆|忽略记忆|忘掉/.test(text))return []
-  const all=/我的(?:记忆|偏好|习惯|兴趣|待办|任务|关注)|我(?:曾经|之前|最近|上次|平时|一般|喜欢|在关注|关心|还有什么)|你(?:还)?记得|记住了什么/.test(text)
+const oneOff=(text:string)=>/(?:这|本|仅此|就这)(?:一)?(?:回|次|份|轮|单|条)|暂时|仅限|只限|今天|这周|临时/.test(text)
+export function skipRecall(text:string){
+  return sensitive(text)||skipsPersonalContext(text)
+}
+
+// A short allowlist of *global* presentation preferences. A scoped request
+// ("周报先写风险") must not turn into guidance for all future documents.
+// Only these constant labels can be offered to an external planner.
+const formats=[
+  ['order','先给结论',/^(?:先(?:给出?|说|列出?|写|讲|展示|提供)?结论|结论(?:先行|优先|在前|放在最前面?))(?:再(?:解释|说明|说原因|列依据|给依据|给出理由|展开(?:依据|说明|细节)?|列细节|讲细节))?$/],
+  ['order','先列风险',/^(?:先(?:说|写|列出?|给出?|讲)?风险(?:点|项)?|风险(?:优先|在前|放在最前面?))$/],
+  ['order','按时间顺序',/^按时间(?:顺序|先后)(?:排列|排序|展示|列出|整理)?$/],
+  ['layout','分点列出',/^(?:分点(?:说明|回答|列出|呈现)?|用(?:项目符号|列表)(?:列出|呈现|回答|展示)?|列成清单|条列式)$/],
+  ['layout','使用自然段',/^(?:用|使用)?(?:自然段|段落)(?:回答|说明|呈现)?$/],
+  ['length','简明扼要',/^(?:尽量|保持|要)?(?:简洁|精简|简短|简明扼要|简练)(?:一点|些|明了)?$/],
+  ['length','详细说明',/^(?:尽量|要)?详细(?:一点|说明|解释|展开)?$/],
+] as const
+function preferenceBody(text:string){
+  return normal(text)
+    .replace(/^(?:请)?(?:记住|记下)/,'')
+    .replace(/^(?:我的(?:习惯|偏好)是|我(?:更|比较|一般|平时|一直)?(?:喜欢|偏好|倾向于?|习惯|希望)|以后)/,'')
+}
+export function presentation(text:string){
+  if(!safeLine(text)||oneOff(text))return []
+  const value=preferenceBody(text).replace(/^(?:你|以后|请|每次|都|给我|在|的)*(?:回答|回复|报告|汇报|答复|交付|输出)?(?:时|都|请|要)*/,'')
+  return formats.filter(([, ,match])=>match.test(value)).map(([key,label])=>({key,label}))
+}
+function activePreferences(book:Notebook,now:number){
+  const used=new Set<string>()
+  return book.entries.filter(e=>e.kind==='preference'&&e.status==='saved'&&Date.parse(e.expiresAt)>now&&
+    !oneOff(e.text)&&safeLine(e.text)).sort((a,b)=>Date.parse(b.confirmedAt??b.createdAt)-Date.parse(a.confirmedAt??a.createdAt))
+    .flatMap(entry=>presentation(entry.text).map(style=>({entry,...style})))
+    .filter(item=>{
+      if(used.has(item.key))return false
+      used.add(item.key)
+      return true
+    })
+}
+export function presentationFor(book:Notebook,now:number){
+  return book.settings.recall?activePreferences(book,now):[]
+}
+
+// A question about one kind of memory is scoped to that kind. A topical
+// "do you remember …" does not request the user's entire notebook.
+function requestedKinds(query:string):MemoryKind[]|undefined{
+  if(/^(?:请|请问|帮我)?(?:你还?记得|告诉我|列出|查看|看看|回顾|说说)?我(?:的|有(?:什么|哪些)|还有(?:什么|哪些))?(?:待办|任务|待办事项|待办任务)(?:有(?:什么|哪些)|吗|是什么|有哪些事项)?$/.test(query))
+    return ['task','watch','decision']
+  if(/^(?:你还?记得|列出|查看|说说)?我(?:的)?(?:偏好|习惯)(?:是什么|有哪些|吗)?$|^我(?:平时)?喜欢什么$/.test(query))return ['preference']
+  if(/^(?:你还?记得|列出|查看|说说)?我(?:的)?(?:兴趣|关注|关注的事)(?:是什么|有哪些|吗)?$|^我(?:最近|之前|上次|平时)?(?:在关注|关心|关注)(?:什么|哪些)$/.test(query))
+    return ['interest','watch']
+}
+
+// Match the subject of a saved rule, not its formatting instructions or a
+// verb that could occur in every task. Keep the original for display and MMR.
+function recallSubject(entry:Card){
+  if(entry.kind==='preference'){
+    const body=preferenceBody(entry.text)
+    return body.match(/^(.{2,}?)(?:时|中)?(?:按|使用|用|采用|先|优先|以).+(?:列出|列示|说明|分组|排序|展示|汇总|回答|呈现|段落|自然段|清单|格式|结论|风险)$/u)?.[1]??body
+  }
+  return normal(entry.text)
+    .replace(/^(?:请|麻烦)?(?:帮我|给我|替我|我(?:今天|明天|后天|本周|下周)?(?:得|要|负责|需要|会|将|打算|准备|计划|承诺|必须|答应))/, '')
+    .replace(/^(?:每天|每周|每月|每日|定期|持续|长期)?(?:跟踪|追踪|关注|留意|监控|检查|核对|复核|确认|审阅|跟进|复查|查收|整理|汇总|提交|联系|准备|处理|更新)(?=.{2})/u,'')
+}
+function subjectMatches(content:string,query:string){
+  const letters=Array.from(content),overlap=new Set<string>()
+  for(let i=1;i<letters.length;i++){
+    const pair=letters[i-1]+letters[i]
+    if(query.includes(pair))overlap.add(pair)
+  }
+  // A shared two-character suffix alone is weak evidence. A short subject
+  // at the start or an explicit lookup of that term is still useful.
+  if(overlap.size===1&&letters.length>2&&!overlap.has(query)&&!overlap.has(letters[0]+letters[1]))overlap.clear()
+  return overlap
+}
+function identifiers(text:string){
+  const words=text.normalize('NFKC').toLowerCase().match(/[a-z0-9]+(?:[-_./][a-z0-9]+)*/g)??[]
+  return words.filter(word=>/[a-z]/.test(word)&&/\d/.test(word))
+}
+
+// Relevance first, then OpenClaw MMR for diversity. General preferences are
+// eligible without a keyword match. Personal topics must match this question.
+export function relevant(book:Notebook,text:string,now=Date.now()){
+  if(!book.settings.recall||skipRecall(text))return []
   const query=normal(text)
+  const codes=new Set(identifiers(text))
+  const kinds=requestedKinds(query)
+  const all=!!kinds||/^(?:你还?记得|你?记住了)(?:我的)?(?:哪些|什么)(?:内容|事情|信息|记忆)?$|^(?:查看|列出|说说)?我的记忆(?:有哪些|是什么)?$/.test(query)
+  const styles=activePreferences(book,now)
+  const override=new Set(text.split(/[，。；,;！!？?\n]/).flatMap(part=>
+    presentation(part.trim().replace(/^(?:本次|这次|请|只要|改为|不要|无需|别)+/, '')).map(s=>s.key)))
   // Separate confirmations do not give the same background fact extra weight.
   const decisions=new Set<string>()
-  return book.entries.filter(e=>{
-    if(e.status!=='saved')return false
+  const scored=book.entries.filter(e=>{
+    if(e.status!=='saved'||!(Date.parse(e.expiresAt)>now)||kinds&&!kinds.includes(e.kind))return false
+    if(e.kind==='preference'){
+      if(oneOff(e.text)||!safeLine(e.text))return false
+      if(presentation(e.text).length&&!styles.some(s=>s.entry===e&&!override.has(s.key)))return false
+    }
     if(e.kind!=='decision')return true
     if(decisions.has(e.text))return false
     decisions.add(e.text)
     return true
   }).map(e=>{
-    const content=normal(e.text)
-    const overlap=new Set<string>()
-    for(let i=0;i<content.length-1;i++){
-      const pair=content.slice(i,i+2)
-      if(query.includes(pair)&&!/^(?:需要|负责|我会|我要|计划|帮我|请你|近期|关注|我想|跟进|每天|提醒|持续|定期)$/.test(pair))overlap.add(pair)
-    }
-    return {entry:e,score:overlap.size*3+(e.kind==='preference'?2:all?1:0)}
-  }).filter(i=>i.score>0).sort((a,b)=>b.score-a.score).slice(0,4).map(i=>i.entry)
+    const subject=recallSubject(e)
+    const overlap=subjectMatches(subject,query)
+    const ids=identifiers(e.text)
+    const covered=ids.every(code=>codes.has(code))
+    // When two full IDs share a prefix, a common suffix in the question
+    // may attach to only the last one. Keep both explicitly named records.
+    const exact=subject.length>=2&&query.includes(subject)||ids.length>0&&covered
+    const style=styles.some(s=>s.entry===e)
+    return {entry:e,snippet:e.text,subject,overlap,exact,style,covered,score:overlap.size*3+(style?2:all?1:0)}
+  }).filter(i=>i.score>0&&(all||i.covered))
+  // A complete subject explains its shared words. Do not inject a neighbour
+  // supported only by that same fragment. Two explicit subjects both survive.
+  const exact=scored.filter(i=>i.exact&&!i.style)
+  const candidates=scored.filter(i=>all||i.style||i.exact||
+    !exact.some(other=>[...i.overlap].every(pair=>other.subject.includes(pair))))
+  return applyMMRToHybridResults(candidates,0.76).map(i=>i.entry)
 }

@@ -12,12 +12,13 @@ export function agencySource(job:LiveJob){
 }
 
 export type AgencyProfile={profile:string;title:string}
+export type AgencyPresentation={pin:string;labels:string[]}
 export type AgencySourceChoice={job:string;revision:number;title:string}
 export type AttentionKind='review'|'decision'|'resume'
 export type AttentionSummary={day:string;activeMs:number;byKind:Record<AttentionKind,number>;tasks:number}
 export type AgencyStart={
   op:'start';id:string;job:string;revision:number;profile:string;goal:string;dueAt:string;
-  recipient?:Actor;updates:boolean;measure:boolean;confirmed:true
+  recipient?:Actor;updates:boolean;measure:boolean;confirmed:true;presentationPin?:string
 }
 type Stamp={id:string;rev:number}
 export type RuleChange={mode:'replace';text:string;confirmed:true}|{mode:'clear'}
@@ -35,6 +36,7 @@ export type AgencyTaskStatus='queued'|'running'|'waiting'|'decision'|'delivered'
 export type AgencyLiveItem=Stamp & {
   job:string;title:string;status:AgencyTaskStatus;goal:string;dueAt:string;updated:string;profile:string
   updates:boolean;measure:boolean;recipient?:Actor;actionCount:number;callCount:number
+  presentationPin?:string
   rule?:{text:string;confirmedAt:string}
   card?:DecisionCard;question?:'handoff'|'ask';preview?:AgencyPreview
   handoff?:{id:string;recipient:Actor;status:HandoffStatus|'expired'}
@@ -43,4 +45,5 @@ export type AgencyLiveItem=Stamp & {
 }
 export type AgencyBoard={
   model?:AgencyProfile;recipients:Actor[];tasks:AgencyLiveItem[];attention:AttentionSummary
+  presentation?:AgencyPresentation
 }

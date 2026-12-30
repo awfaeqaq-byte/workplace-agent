@@ -20,6 +20,7 @@ const schema=z.discriminatedUnion('op',[
   z.strictObject({op:z.enum(['review','recent']),rev}),
   z.strictObject({op:z.literal('clear'),rev,history}),
   z.strictObject({op:z.literal('add'),rev,text}),
+  z.strictObject({op:z.literal('rememberPreference'),rev,text,confirmed:z.literal(true),enableRecall:z.boolean()}),
   z.strictObject({op:z.literal('remind'),rev,id:z.uuid(),remindAt:z.iso.datetime(),expiresAt:z.iso.datetime()}),
   z.strictObject({op:z.literal('unschedule'),rev,id:z.uuid()}),
   z.strictObject({op:z.enum(['withdraw','forget']),rev,id:z.uuid(),history}),
@@ -47,6 +48,7 @@ export async function registerCompanion(app:FastifyInstance,pool:Pool,auth:(req:
   app.post('/v1/companion',async req=>{
     const s=await owner(req)
     const cmd:CompanionCommand=schema.parse(req.body)
+    if(cmd.op==='rememberPreference'&&(s.device||!['lin','director'].includes(s.actor)))fail(403,'请在本机个人工作区确认偏好。')
     if(cmd.op==='configure'&&(cmd.settings.collect||cmd.settings.recall)&&!s.device&&s.actor!=='lin'&&s.actor!=='director')
       fail(422,'当前身份未开放本机对话。')
     // A one-time import never changes ongoing collection or recall permissions.

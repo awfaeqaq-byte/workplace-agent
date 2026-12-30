@@ -15,6 +15,8 @@ export type Capability={
   exactEvidencePaths?:string[]
   /** For extractive documents, the field whose numeric claims must be found in source facts. */
   checkedText?:string
+  /** Host-declared completion claims require a resolved plan before review. */
+  completeWhen?:{field:string;equals:string}
   /** Host commit semantics only. Preserve exact identifiers and whitespace unless declared. */
   equivalence?:{trim?:string[];requestId?:string}
 }
@@ -28,6 +30,8 @@ export type AgencyBudget={calls:number;actions:number;tokens?:number}
 export type AgencyInput={
   event:AgencyEvent
   catalog:Capability[]
+  /** Host-approved style labels for planning and review. Never persisted as event evidence. */
+  presentation?:string[]
   remaining?:AgencyBudget
   /** Host-issued, never taken from a tool's payload. A different binding requires a fresh mandate. */
   binding?:string
@@ -66,6 +70,8 @@ export type AgencyState={
   usage:{calls:number;actions:number};receipts:AgencyReceipt[]
   /** Items in criteria remain fixed until a new explicit mandate replaces this ticket. */
   criteria:string[]
+  /** Old read observations are available only by re-reading through the current grant. */
+  contextFrom?:number
   evidenceFrom?:number
   linkedReceipts?:true
   lastPlan?:AgencyPlan

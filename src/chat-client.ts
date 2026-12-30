@@ -1,5 +1,5 @@
 import {workspaceFetch} from './workspace-intent.ts'
-import {sources,type ChatEvent,type ChatView,type Source,type EditedText,type Engine,type Ref,type Step,type Turn} from '../shared/chat.ts'
+import {sources,type ChatEvent,type ChatView,type Source,type EditedText,type Engine,type Ref,type Step,type Turn,type ChatGrant} from '../shared/chat.ts'
 
 export class ChatIssue extends Error {
   uncertain:boolean
@@ -24,9 +24,13 @@ function isTurn(t:Turn){
     Array.isArray(t.steps)&&t.steps.every(isStep)&&Array.isArray(t.refs)&&t.refs.every(isRef)&&
     (!t.saved||typeof t.saved.content==='string'&&Number.isFinite(t.saved.version))
 }
-export function isEngine(value:Engine){
+export function isEngine(value:Engine):boolean{
   return ['cold','starting','ready','generating','error','missing'].includes(value?.state)&&
-    (value.provider===undefined||value.provider==='codex')&&
+    (value.provider===undefined||value.provider==='codex'||value.provider==='agency'&&
+      (value.state==='missing'||!!value.profile&&typeof value.profile==='string')&&
+      (!value.presentation||typeof value.presentation.pin==='string'&&Array.isArray(value.presentation.labels)&&
+        value.presentation.labels.every(label=>typeof label==='string'))&&
+      !!value.computer&&value.computer.provider===undefined&&isEngine(value.computer))&&
     typeof value.model==='string'&&typeof value.detail==='string'
 }
 export function readChat(value:unknown){
@@ -63,10 +67,10 @@ export async function call(path:string,rev:number,signal:AbortSignal,body?:unkno
 }
 type DeskTarget={client:string;id?:string}
 export async function converse(rev:number,signal:AbortSignal,thread:ChatView,text:string,source:Source,
-  event:(ev:ChatEvent)=>void,edited?:EditedText,computer?:DeskTarget,autoBrowser?:DeskTarget):Promise<ChatView>{
+  event:(ev:ChatEvent)=>void,edited?:EditedText,computer?:DeskTarget,autoBrowser?:DeskTarget,agency?:ChatGrant):Promise<ChatView>{
   const {id,rev:version,expired}=thread
   const optional=source==='auto'&&!edited&&!computer&&!expired?autoBrowser:undefined
-  const route=computer?{source:'auto',computer}:{source,edited,autoBrowser:optional}
+  const route=computer?{source:'auto',computer}:{source,edited,autoBrowser:optional,agency}
   const r=await call('send',rev,signal,{id,rev:version,text,expired,...route})
   if(!r.body)throw unknownResult()
   const reader=r.body.pipeThrough(new TextDecoderStream()).getReader()

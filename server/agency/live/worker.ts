@@ -3,14 +3,17 @@ import {recordListIssue} from '../table.ts'
 import type {Pool} from 'pg'
 import type {AgencyModel} from '../../../shared/agency.ts'
 import {AgencyBlocked,AgencyModelFailure,runAgency} from '../index.ts'
+import type {AgencyRuntime} from '../runtime.ts'
 import {type Client,scoped,setScope,tx} from '../../store.ts'
-import {applyAction,closeCard,finishUnavailable,observation,receipt,resetWake,restartReview,reviewAt} from './actions.ts'
+import {presentationReader} from '../../companion/store.ts'
+import {applyAction,closeCard,finishUnavailable,observation,priorClarification,receipt,resetWake,restartReview,reviewAt} from './actions.ts'
 import {bound,dropPreview,evidence,handoffStatus,lock,save} from './storage.ts'
-import {closed,current,exhausted,iso,limits,type Candidate,type Claimed,type Stored,
+import {closed,current,exhausted,iso,limits,wakeDeadline,type Candidate,type Claimed,type Stored,
   type AgencyLiveOptions,type ModelSource} from './types.ts'
 
 const leaseMs=30_000
 const cap='已达到本次委托允许的调用或动作次数。未能交付，请查看过程。'
+const wakeExpired='本次唤醒已达到执行时限，未能交付。请查看过程。'
 const disconnected='原模型服务不可用或已变化，已停止。请核对后重新委托。'
 const missed='已到截止，未取得可交付的结果。'
 const sourceInvalid='本次只允许原资料版本，任务已停止。请重新核对后再委托。'
@@ -18,8 +21,9 @@ const sourceInvalid='本次只允许原资料版本，任务已停止。请重�
 // An unscoped scan sees scheduling keys and the existence of a changed receipt.
 // Never project source text or the colleague's reply into this lane.
 async function candidate(pool:Pool){
-  const {rows:[first]}=await pool.query<Candidate & {lost:boolean}>(`
+  const {rows:[first]}=await pool.query<Candidate & {lost:boolean;uses_style:boolean}>(`
     SELECT a.id,a.job,a.tenant,substr(a.scope,6) AS actor,a.owner_rev AS rev,a.device,
+       (a.doc->'view' ? 'presentationPin') AS uses_style,
        (s.id IS NULL AND d.id IS NULL) AS lost FROM agency_live a
     LEFT JOIN sessions s ON a.device IS NULL AND s.id=a.tenant AND s.actor=substr(a.scope,6) AND s.rev=a.owner_rev
     LEFT JOIN team_devices d ON a.device=d.id AND d.tenant=a.tenant AND d.actor=substr(a.scope,6)
@@ -41,6 +45,17 @@ async function halt(c:Client,d:Stored,message:string,expired=false){
   await save(c,d)
 }
 
+// A changed preference never silently grants its replacement. Retire the
+// current inference and all model-derived plans, but preserve the mandate,
+// charges, delivery deadline and the owner's most recent clarification.
+async function retirePresentation(c:Client,s:Claimed['owner'],d:Stored){
+  const answer=priorClarification(d.state?.entries??[],d.event)
+  delete d.view.presentationPin
+  restartReview(s,d,d.version,answer)
+  d.view.note='偏好已改变或失效。原提议已撤回，按本次委托重新核对。'
+  await save(c,d,iso())
+}
+
 // Register a fresh lease for just one proposal. The lock is released before
 // inference. The reply and host-side observation commit in one transaction.
 async function take(pool:Pool,getModel:ModelSource):Promise<Claimed|boolean>{
@@ -55,6 +70,7 @@ async function take(pool:Pool,getModel:ModelSource):Promise<Claimed|boolean>{
     return true
   }
   return scoped(pool,owner,current(owner),async(c,deadline)=>{
+    const preferences=owner.uses_style?await presentationReader(c,owner):undefined
     const found=await lock(c,owner,owner.id)
     if(!found)return false
     const {row,source}=found
@@ -64,7 +80,9 @@ async function take(pool:Pool,getModel:ModelSource):Promise<Claimed|boolean>{
       await halt(c,d,missed,true)
       return true
     }
-    if(!bound(owner,d)||v.profile!==getModel()?.profile){
+    const runtime=d.runtime
+    const driver=getModel(runtime??null)
+    if(!driver||!bound(owner,d)||v.profile!==driver.profile){
       await halt(c,d,disconnected)
       return true
     }
@@ -88,6 +106,11 @@ async function take(pool:Pool,getModel:ModelSource):Promise<Claimed|boolean>{
     const invalid=recordListIssue(snap.text)
     if(invalid){
       await halt(c,d,invalid)
+      return true
+    }
+    const style=preferences?.()
+    if(v.presentationPin&&v.presentationPin!==style?.pin){
+      await retirePresentation(c,owner,d)
       return true
     }
     const latest=await handoffStatus(c,d)
@@ -121,14 +144,21 @@ async function take(pool:Pool,getModel:ModelSource):Promise<Claimed|boolean>{
       v.status='queued'
       delete d.wakeAt
     }
-    if(exhausted(d)||d.wakeCalls>=limits.wakeCalls||d.wakeActions>=limits.wakeActions){
+    if(exhausted(d,runtime)||!runtime&&(d.wakeCalls>=limits.wakeCalls||d.wakeActions>=limits.wakeActions)){
       await halt(c,d,cap)
       return true
+    }
+    if(runtime&&runtime.turnTimeoutMs!==null){
+      d.wakeStartedAt??=Date.now()
+      if(Date.now()>=wakeDeadline(d,runtime)){
+        await halt(c,d,wakeExpired)
+        return true
+      }
     }
     const lease=randomUUID()
     await c.query(`UPDATE agency_live SET doc=$1,lease=$2,lease_until=clock_timestamp()+interval '30 seconds'
       WHERE id=$3`,[d,lease,v.id])
-    return {owner,id:v.id,job:v.job,doc:d,lease,text:snap.text}
+    return {owner,id:v.id,job:v.job,doc:d,lease,text:snap.text,presentation:v.presentationPin?style?.labels:undefined}
   })
 }
 
@@ -137,12 +167,17 @@ async function take(pool:Pool,getModel:ModelSource):Promise<Claimed|boolean>{
 // committing anything. A failed check invalidates even a successful answer.
 async function guarded(pool:Pool,claim:Claimed,getModel:ModelSource,work:(c:Client,d:Stored)=>Promise<void>){
   return scoped(pool,claim.owner,current(claim.owner),async(c,deadline)=>{
+    const preferences=claim.doc.view.presentationPin?await presentationReader(c,claim.owner):undefined
     const found=await lock(c,claim.owner,claim.id)
     if(!found||!found.row.valid||found.row.lease!==claim.lease)return false
     const d=found.row.doc
     if(Date.now()>=Date.parse(d.view.dueAt)){await halt(c,d,missed,true);return false}
-    if(!bound(claim.owner,d)||d.binding!==claim.doc.binding||d.view.profile!==getModel()?.profile){
+    if(!bound(claim.owner,d)||d.binding!==claim.doc.binding||d.view.profile!==getModel(claim.doc.runtime??null)?.profile){
       await halt(c,d,disconnected)
+      return false
+    }
+    if(Date.now()>=wakeDeadline(d,claim.doc.runtime)){
+      await halt(c,d,wakeExpired)
       return false
     }
     const snap=await evidence(c,claim.owner,found.source,deadline,false)
@@ -155,6 +190,10 @@ async function guarded(pool:Pool,claim:Claimed,getModel:ModelSource,work:(c:Clie
     // Retire this proposal, not the ticket, and preserve all call charges.
     const lastWindow=Date.now()>=Date.parse(d.view.dueAt)-60_000
     const status=await handoffStatus(c,d)
+    if(d.view.presentationPin&&preferences?.()?.pin!==d.view.presentationPin){
+      await retirePresentation(c,claim.owner,d)
+      return false
+    }
     if(status!==claim.doc.view.handoff?.status||lastWindow!==claim.doc.lastWindow){
       await save(c,d,iso())
       return false
@@ -164,11 +203,20 @@ async function guarded(pool:Pool,claim:Claimed,getModel:ModelSource,work:(c:Clie
   })
 }
 
+// A business deadline may be up to 30 days away, beyond Node's 32-bit
+// timer range. The renewable lease also checks both deadlines every 10 s.
+export function proposalTimeout(d:Stored,runtime?:AgencyRuntime,now=Date.now()){
+  const deadline=Math.min(Date.parse(d.view.dueAt),wakeDeadline(d,runtime))
+  const ms=Math.max(1,deadline-now+5)
+  return runtime?Math.min(ms,2_147_483_647):Math.min(ms,180_000)
+}
+
 export async function advanceAgency(pool:Pool,stop:AbortSignal,getModel:ModelSource,hooks?:AgencyLiveOptions){
   const claim=await take(pool,getModel)
   if(typeof claim==='boolean')return claim
+  const runtime=claim.doc.runtime
   const controller=new AbortController()
-  const budgetMs=Math.max(1,Math.min(180_000,Date.parse(claim.doc.view.dueAt)-Date.now()+5))
+  const budgetMs=proposalTimeout(claim.doc,runtime)
   const signal=AbortSignal.any([stop,controller.signal,AbortSignal.timeout(budgetMs)])
   const renew=()=>guarded(pool,claim,getModel,async c=>{
     await c.query("UPDATE agency_live SET lease_until=clock_timestamp()+interval '30 seconds' WHERE id=$1",[claim.id])
@@ -176,10 +224,10 @@ export async function advanceAgency(pool:Pool,stop:AbortSignal,getModel:ModelSou
   const timer=setInterval(()=>void renew().then(ok=>{if(!ok)controller.abort()}).catch(()=>controller.abort()),leaseMs/3)
   timer.unref()
   const model:AgencyModel=async(messages,token,schema)=>{
-    const currentModel=getModel()
+    const currentModel=getModel(runtime??null)
     if(!currentModel||claim.doc.view.profile!==currentModel.profile)throw Error('授权变化。')
     const reserved=await guarded(pool,claim,getModel,async(c,d)=>{
-      if(exhausted(d)||d.wakeCalls>=limits.wakeCalls)throw Error(cap)
+      if(exhausted(d,runtime)||!runtime&&d.wakeCalls>=limits.wakeCalls)throw Error(cap)
       // Reserve first. A crash or failed transport cannot reset consumption.
       d.view.callCount++
       d.wakeCalls++
@@ -198,13 +246,13 @@ export async function advanceAgency(pool:Pool,stop:AbortSignal,getModel:ModelSou
   try{
     signal.throwIfAborted()
     const initial=claim.doc.state
-    const input=observation(claim.doc,claim.text)
-    const step=await runAgency(initial,input,{model,signal,onTrace:hooks?.onTrace})
+    const input=observation(claim.doc,claim.text,claim.presentation,runtime)
+    const step=await runAgency(initial,input,{model,signal,onTrace:hooks?.onTrace,runtime})
     signal.throwIfAborted()
     if(hooks?.onStep)hooks.onStep(structuredClone({state:initial,input,action:step.action,trace:step.trace}))
     await guarded(pool,claim,getModel,async(c,d)=>{
-      const ready=applyAction(d,step,claim.text)
-      if(!closed(d.view)&&exhausted(d)&&d.view.status!=='decision')await halt(c,d,cap)
+      const ready=applyAction(d,step,claim.text,runtime)
+      if(!closed(d.view)&&exhausted(d,runtime)&&d.view.status!=='decision')await halt(c,d,cap)
       else await save(c,d,ready)
     })
   }catch(error){
@@ -215,7 +263,7 @@ export async function advanceAgency(pool:Pool,stop:AbortSignal,getModel:ModelSou
         // The shared loop already spent its one repair attempt. Transport
         // retries must never become extra chances to change a decision.
         await halt(c,d,'提议未通过执行前核验，本次已停止。'+(error.attempts.at(-1)?.issue??'').slice(0,160))
-      }else if(!(error instanceof AgencyModelFailure)||++d.failures>1||exhausted(d)||d.wakeCalls>=limits.wakeCalls){
+      }else if(!(error instanceof AgencyModelFailure)||++d.failures>1||exhausted(d,runtime)||!runtime&&d.wakeCalls>=limits.wakeCalls){
         await halt(c,d,'提议未能通过核验或模型连接失败。已停止，未自动更换服务。')
       }else{
         d.view.note='本轮未完成，将按原授权重试一次。'

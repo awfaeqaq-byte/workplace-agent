@@ -13,6 +13,9 @@ import {salesAccount} from '../samples.ts'
 import {deskContext} from './desks.ts'
 import {checkPins,currentPin,salesPin,storeThread,type ThreadData} from './history.ts'
 import {safeEnd,sensitive} from './content.ts'
+import {skipRecall} from '../companion/derive.ts'
+import type {HomeSession} from './agency-home.ts'
+import {runChatTurn} from './agency-turn.ts'
 
 export type Input={text:string;source:Source;edited?:import('../../shared/chat.ts').EditedText}
 export type Emit=(event:ChatEvent)=>void
@@ -65,8 +68,10 @@ export function choose(input:Input,prior:Turn|undefined,model:Plan){
   const denied=/(?:没有授权|未授权|没授权|不授权|不允许|没让|没有让|未经许可|未经同意|没同意)/.test(text)
   // A request to check first and write only when a record exists is safe:
   // the server independently enforces the evidence gate before composing.
-  const conditional=parts.length>1&&investigate.test(parts[0])&&/^如果(?:有|找到|查到|资料齐|证据齐|能确认)(?:了)?(?:就|再|则)/.test(parts[1])
-  const clauses=denied||deferred.test(conditional?parts[0]+parts[1].slice(2)+parts.slice(2).join(''):text)?[]:parts.filter(x=>x&&!reading.test(x))
+  const condition=parts.findIndex(x=>/^如果(?:有|找到|查到|资料齐(?:全)?|证据齐(?:全)?|能确认)(?:了)?(?:就|再|则)/.test(x))
+  const conditional=condition>0&&parts.slice(0,condition).some(x=>investigate.test(x)&&!reading.test(x))
+  const guarded=conditional?parts.map((part,i)=>i===condition?part.slice(2):part).join('，'):text
+  const clauses=denied||deferred.test(guarded)?[]:parts.filter(x=>x&&!reading.test(x))
   const allowWriting=!parts.some(x=>noWrite.test(x)||/不(?:再|要|用)?(?:写|拟|起草|生成)|(?:勿|禁止).{0,14}(?:写|拟|起草|生成)/.test(x))
   const isRevision=!!prior&&prior.desk===desk&&prior.kind!=='answer'&&!standalone&&allowWriting&&
     clauses.some(x=>revision.test(x)||model.action==='revise'&&/(?:改|写|补|语|句|段|版本|换|扩|缩|删|留|加|修)/.test(x))
@@ -117,19 +122,22 @@ const desktopScope=[
   '「看看你的云电脑」展开桌面，「云电脑状态怎么样」查询状态，「在云电脑上用 Python…」生成待确认方案。「打开抖音」访问抖音，随后用户可以说「下一条」「上一条」「现在在播放吗」。云电脑浏览器的实时画面显示在对话旁，用户可点击、滚动和输入。登录或验证由用户自己在画面内完成。画面和输入不会自动提供给你。',
   '这些操作由对话界面发起。本轮未取得工具结果，之前对话里对权限的判断也不是当前的连接证据。不得声称已操作或已看到内容。不要推测无权限、否认云电脑存在或要求用户提供截图。用户在问具体操作时，说明如何在对话框发起它。',
 ].join('\n')
+// Keep the outward-facing draft separate from the internal research notes.
+// The evidence drawer still shows the complete, authorized originals.
+function mailMaterial(source:Material){
+  if(!source.mailItem)fail(409,'当前资料无法核实询价项目，请先重新核查。')
+  return {title:source.title,
+    facts:'经核对，'+salesAccount.customer+'此前询过'+source.mailItem+'的价格。经办人为'+salesAccount.signer+'。联系人姓名、采购和交付情况均未知。',
+    hint:'代经办人给客户写可直接使用的回访正文。首句以您好开头，提及上一次的'+source.mailItem+'询价。用一个明确的问句确认规格或需求是否有变化。可主动表示愿意更新报价。不评论客户内部计划，不提采购清单，不编造称呼、型号或承诺。只输出正文，默认以经办人的姓名落款。不要标题、解释、占位符或编号。若用户指定格式、字数、语气或语言，以其要求为准。'}
+}
 function prompt(turns:Turn[],text:string,desk:Desk,source:Material,kind:Artifact,revision:boolean,canBrowse:boolean){
-  // Keep the outward-facing draft separate from the internal research notes.
-  // The evidence drawer still shows the complete, authorized originals.
-  if(kind==='mail'&&!source.mailItem)fail(409,'当前资料无法核实询价项目，请先重新核查。')
-  const context=kind==='mail'?
-    '经核对，'+salesAccount.customer+'此前询过'+source.mailItem+'的价格。经办人为'+salesAccount.signer+'。联系人姓名、采购和交付情况均未知。':
-    source.hint+'\n<当前资料>\n'+source.facts+'\n</当前资料>'
+  const mail=kind==='mail'?mailMaterial(source):undefined
+  const context=mail?.facts??source.hint+'\n<当前资料>\n'+source.facts+'\n</当前资料>'
   const rules=[
     basePrompt(canBrowse),
     desk==='general'?'本轮没有读取企业资料。可以直接使用用户提供的信息。需要资料才追问关键缺口。用户询问你的功能时，可以邀请他试试跟进远川设备、整理交期评审或核对乙线运价。':
       '你刚从「'+source.title+'」读取了本轮有权查看的资料。以本轮内容为准。'+context,
-    kind==='mail'?
-    '代经办人给客户写可直接使用的回访正文。首句以您好开头，提及上一次的'+source.mailItem+'询价。用一个明确的问句确认规格或需求是否有变化。可主动表示愿意更新报价。不评论客户内部计划，不提采购清单，不编造称呼、型号或承诺。只输出正文，默认以经办人的姓名落款。不要标题、解释、占位符或编号。若用户指定格式、字数、语气或语言，以其要求为准。':
+    mail?mail.hint:
     kind==='document'?'直接输出可使用的成稿，遵守实际资料中的时间、数字、负责人和权限。没有明示的事实不要补写。不要先介绍工作过程。':
     '针对最新问题给出清楚的答复。未查到的业务事实不要自行补充。需澄清时只问一个关键问题。不要假扮成用户。默认简短，用普通文本与短段落。',
     revision?'根据上一稿和最新要求直接交付完整改稿。保留未要求更改的事实。':''
@@ -155,7 +163,7 @@ function clean(s:string,kind:Artifact) {
 }
 
 export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,emit:Emit,signal:AbortSignal,
-  browse?:()=>Promise<ThreadData|undefined>,hasDesktop=false){
+  browse?:()=>Promise<ThreadData|undefined>,hasDesktop=false,home?:HomeSession){
   const started=Date.now()
   const steps:Step[]=[]
   const step=(title:string,detail='')=>{signal.throwIfAborted();steps.push({title,detail});emit({type:'step',step:{title,detail}})}
@@ -175,16 +183,21 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
       elapsed:Date.now()-started,model:'本机工作区',created:new Date().toISOString()}
     return storeThread(pool,s,thread,{id:thread.id,pins:thread.pins,turns:[...thread.turns,turn]})
   }
-  const turns=cloud?thread.turns.filter(t=>t.model===engine.model):thread.turns
+  // Never export old local, Codex, computer or other provider turns merely
+  // because a desk changed engines. A per-turn style grant is not inherited.
+  const turns=home?skipRecall(input.text)?[]:thread.turns.filter(t=>t.agency?.profile===home.model.profile&&
+    !t.workspace&&t.refs.every(r=>!r.id.startsWith('personal-')||
+      home.style?.refs.some(v=>r.id===v.id&&r.quote===v.quote))):
+    cloud?thread.turns.filter(t=>!t.agency&&t.model===engine.model):thread.turns.filter(t=>!t.agency)
   const prev=turns.findLast(t=>!t.workspace)
   const previousDocument=turns.findLast(t=>t.kind!=='answer')
   if(input.edited&&(!previousDocument||previousDocument.key!==input.edited.key||previousDocument.saved))
     fail(409,'对话中的最新版本已变化，请核对后重试。')
   const pins={...thread.pins}
   let source:Material={title:'自由对话',refs:[],facts:'',hint:''}
-  if(!cloud&&engine.state==='missing')fail(503,engine.detail)
-  step('理解你的要求',cloud?'在本机选择当前岗位的资料':'本机模型选择相关资料')
-  const {desk,wantsText,move,isRevision}=await route(input,prev,signal)
+  if(!home&&!cloud&&engine.state==='missing')fail(503,engine.detail)
+  step('理解你的要求',home||cloud?'在本机选择当前岗位的资料':'本机模型选择相关资料')
+  const {desk,wantsText,move,isRevision}=home?choose(input,prev,{desk:'general',action:'answer'}):await route(input,prev,signal)
   if(s.device&&desk!=='general')fail(404)
   await checkPins(pool,s,pins)
   if(browse&&cloud&&!wantsText&&!isRevision&&input.source==='auto'&&!input.edited){
@@ -237,7 +250,10 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
       isRevision&&prev?.kind==='mail')
   const kind:Artifact=blocked||!wantsText?'answer':isMail?'mail':'document'
   let personal=''
-  if(!cloud&&desk==='general'&&kind==='answer'){
+  if(home?.style&&desk==='general'){
+    pins.companion=home.style.pin
+    source.refs.push(...home.style.refs)
+  }else if(!home&&!cloud&&desk==='general'&&kind==='answer'){
     const context=await companionContext(pool,s,input.text)
     if(context.pin){
       if(pins.companion&&pins.companion!==context.pin)fail(409,'个人记忆已更新，请新开对话。')
@@ -251,6 +267,28 @@ export async function respond(pool:Pool,s:Context,thread:ThreadData,input:Input,
   if(source.refs.length){
     emit({type:'refs',desk,refs:source.refs})
     step('核对 '+source.refs.length+' 条依据',source.refs.map(r=>r.title).join(' · '))
+  }
+  if(home){
+    const material=kind==='mail'?mailMaterial(source):desk==='general'?undefined:
+      {title:source.title,hint:source.hint,facts:source.facts}
+    const history=turns.filter(t=>t.desk===desk&&(kind!=='mail'||t.kind==='mail')&&
+      (desk==='general'||!t.refs.some(r=>r.id.startsWith('personal-'))))
+      .map(t=>t.key===edit?.key?{...t,output:edit.content}:t)
+    const {output:answer,usage}=await runChatTurn({
+      home:desk==='general'?home:{...home,style:undefined},text:input.text,turns:history,kind,revision:isRevision,
+      material,step,signal,check:()=>checkPins(pool,s,pins),
+    })
+    const resultKind=usage.question?'answer':kind
+    const output=clean(answer,resultKind)
+    const proposal=resultKind==='mail'&&sales&&canCompose(sales)?
+      {generation:sales.generation,rev:sales.rev,replaces:!!sales.draft}:undefined
+    const turn:Turn={key:randomUUID(),text:input.text,output,desk,kind:resultKind,title:usage.question?'':title,refs:source.refs,
+      steps:steps.slice(-60),elapsed:Date.now()-started,model:'Nexus · DSH · '+home.model.title.split(' · ')[0],
+      created:new Date().toISOString(),proposal,agency:usage}
+    signal.throwIfAborted()
+    home.verify()
+    // Only an approved, completely checked reply may reach the conversation.
+    return storeThread(pool,s,thread,{id:thread.id,pins,turns:[...thread.turns,turn]})
   }
   step(isRevision&&kind!=='answer'?'按要求改稿':kind==='mail'?'起草回访内容':kind==='document'?'整理工作稿':'组织答复',engineStatus().model)
   emit({type:'start',kind,title})

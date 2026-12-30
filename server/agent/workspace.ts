@@ -6,6 +6,7 @@ import {DeskBrowser} from './browser.ts'
 import {searchEngine} from './start-page.ts'
 import {home,connectNetwork,readOnlyAddress} from './network.ts'
 import {sensitive} from '../chat/content.ts'
+import {cutMiddle} from '../upstream/deepseek/checkpoint.ts'
 import {privateWebInput,meetingBoundary} from '../../shared/web-intent.ts'
 import {computerLabel,type ComputerState,type FormValues,type ReportRef} from '../../shared/computer.ts'
 import {FormHost,formProfile} from './forms.ts'
@@ -618,7 +619,7 @@ export class Workspace {
           check()
           if(sensitive(value))throw Error('文件中含受限内容，不提供给模型。')
           if(complete&&this.directory)return value
-          return value.slice(0,3400).toWellFormed()+(value.length>3400?'…〔文件节选〕':'')
+          return cutMiddle(value,3400)
         }
         case 'write_file':{
           if(!textFile.test(a.target)||!a.value.trim()||sensitive(a.value))throw Error('请输入安全的文本内容和文件名。')

@@ -1,14 +1,16 @@
 import {z} from 'zod'
+import {requestTokens,shouldRemind,type AgencyRuntime,type WindowStats} from './runtime.ts'
 import type {
   AgencyAction,AgencyInput,AgencyMessage,AgencyOptions,AgencyState,AgencyStep,AgencyTrace,Capability,
 } from '../../shared/agency.ts'
 import {parseRecord} from '../strict-json.ts'
 import {sensitive} from '../chat/content.ts'
-import {auditPrior,bindEvidence,concurrentUpdate,evidenceMatches,ingest,intentHash,isMutation,previousIssue,priorReadings,unverifiedQuantity,visibleEntries} from './ledger.ts'
+import {consecutiveReads,auditPrior,bindEvidence,concurrentUpdate,evidenceMatches,ingest,intentHash,isMutation,previousIssue,priorReadings,unverifiedQuantity,visibleEntries} from './ledger.ts'
 import {stageOf} from './coordination.ts'
 import {needsReview,reviewerMessages,reviewIssue,reviewSchema} from './review.ts'
 import {catalogFor,issueFor,proposalSchema,type Catalog} from './catalog.ts'
 import {detached,encode,hash,object} from './json.ts'
+import {renderReminder} from '../upstream/deepseek/checkpoint.ts'
 
 // The policy defines a process, never a source name, company, role, workflow or answer.
 const policy=[
@@ -24,7 +26,7 @@ const policy=[
   '只给一个 JSON 对象，字段为 criteria、pending、facts、basis、expected、action。criteria、pending、facts 是短字符串数组，各最多 12 项。basis 最多 20 项。expected 是本步的可观察结果。pending 不含本步操作本身及其执行后才产生的凭证。',
   'facts 是本次提议的业务核对清单。查资料或等待时填 []。提交前先列出本次实际用到的有效条件、筛选后的对象、关键数值等式或时段，以及各约束是否满足。只写与结果直接相关、可用原件复算的事实，不写推理过程。',
   '最重要的是先选出能推进目标的动作。action 必须是一个对象，op 字段为目录中的工具名，其他参数直接平铺在 action，严格按 inputSchema，不允许添加字段。无参数工具的 action 只有 op。',
-  'criteria 是完成条件，按原委托确定。pending 是实际尚未满足的条件。读取、定时、等待时 basis 为 []。若 action.op 在 requiresNonemptyBasis 列表内，即使只对自己可见也须填写非空 basis，例如 [{"event":2,"quote":"原始字段值"}]。从 evidenceEvents 中选相应事件，复制 observations 中该页的短原值或工具签发的完整凭证。每个用到的结果页至少引用一次。不引指令、字段名或自己拼接的话。action 仍需独立完整满足工具说明。',
+  'criteria 是完成条件，按原委托确定。pending 是实际尚未满足的业务条件。目录中的 completeWhen 指明宣告完成的参数，此时 pending 必须为 []，只是在修正格式或等待本次交付不算未决。读取、定时、等待时 basis 为 []。若 action.op 在 requiresNonemptyBasis 列表内，即使只对自己可见也须填写非空 basis，例如 [{"event":2,"quote":"原始字段值"}]。从 evidenceEvents 中选相应事件，复制 observations 中该页的短原值或工具签发的完整凭证。每个用到的结果页至少引用一次。不引指令、字段名或自己拼接的话。action 仍需独立完整满足工具说明。',
   'quote 必须是字符串，优先复制一个能定位原记录的简短原值，不要复制字段名、冒号或多条记录。有指定证据字段时仅引用获准原值。所需字段齐备就推进，无需反复索取已有原文。只能使用明确公布的工具、字段和来源，不猜测目录路径。空结果要结合更新时刻判读。一次返回一个动作，不要重复抄写上次计划。',
 ].join('\n')
 const short=z.string().trim().min(1).max(500)
@@ -35,7 +37,7 @@ const plan=z.strictObject({
 })
 type Proposal=z.infer<typeof plan>
 type Validation={ok:true;proposal:Proposal;cap:Capability}|{ok:false;issue:string}
-function validate(raw:string,state:AgencyState,commands:Catalog,visible:Set<number>,attempt:AgencyTrace['attempts'][number]):Validation{
+function validate(raw:string,state:AgencyState,commands:Catalog,visible:Set<number>,attempt:AgencyTrace['attempts'][number],planned:boolean):Validation{
   let data:unknown
   try{
     if(raw.length>32768||sensitive(raw))return {ok:false,issue:'提议过长或含受限内容。'}
@@ -52,6 +54,8 @@ function validate(raw:string,state:AgencyState,commands:Catalog,visible:Set<numb
   const schemaIssue=issueFor(action,commands)
   if(schemaIssue)return {ok:false,issue:schemaIssue}
   const cap=commands.get(action.op)!.cap
+  if(cap.completeWhen&&action[cap.completeWhen.field]===cap.completeWhen.equals&&proposal.pending.length)
+    return {ok:false,issue:'不能同时声明完成和仍有未决条件。对照本次已取得的结果重新核对。若只剩本步交付或其未来回执，pending 填 []。确有缺口则继续补查或明确部分结果。'}
   // A query, timer or wait is motivated by the mandate, not a claim of fact.
   // Never persist optional unverified references as evidence, even on a read.
   if(!isMutation(cap.effect))proposal.basis=[]
@@ -75,17 +79,23 @@ function validate(raw:string,state:AgencyState,commands:Catalog,visible:Set<numb
       if(q)return {ok:false,issue:'本次引用记录未能支持数字或编号 '+q.slice(0,64)+'。请引用对应原文或计算凭证，普通 data 数组请逐条引用能唯一定位的值，或删除未证实的断言。'}
     }
   }
-  const prior=previousIssue(state,action,cap.effect,cap)
+  const prior=previousIssue(state,action,cap.effect,cap,planned)
   if(prior)return {ok:false,issue:prior}
   return {ok:true,proposal,cap}
 }
-function remaining(state:AgencyState,input:AgencyInput){
-  const budget=input.remaining??{calls:32-state.usage.calls,actions:24-state.usage.actions}
-  if(!Number.isSafeInteger(budget.calls)||!Number.isSafeInteger(budget.actions)||budget.calls<=0||budget.actions<=0||
-      budget.tokens!==undefined&&(!Number.isSafeInteger(budget.tokens)||budget.tokens<=0)||
-      state.usage.calls>=32||state.usage.actions>=24)throw Error('本次执行预算已用完。')
-  return {calls:Math.min(budget.calls,32-state.usage.calls),actions:Math.min(budget.actions,24-state.usage.actions),
-    ...(budget.tokens===undefined?{}:{tokens:budget.tokens})}
+function remaining(state:AgencyState,input:AgencyInput,runtime?:AgencyRuntime){
+  const host=input.remaining
+  function available(cap:number|null,spent:number,external:number|undefined){
+    if(external!==undefined&&(!Number.isSafeInteger(external)||external<=0)||
+        cap!==null&&(!Number.isSafeInteger(cap)||spent>=cap))throw Error('本次执行预算已用完。')
+    if(cap===null)return external===Number.MAX_SAFE_INTEGER?null:external??null
+    return Math.min(cap-spent,external??Number.MAX_SAFE_INTEGER)
+  }
+  if(host&&(!Number.isSafeInteger(host.calls)||!Number.isSafeInteger(host.actions)||
+    host.tokens!==undefined&&(!Number.isSafeInteger(host.tokens)||host.tokens<=0)))throw Error('本次执行预算已用完。')
+  return {calls:available(runtime?runtime.requestLimit:32,state.usage.calls,host?.calls),
+    actions:available(runtime?runtime.actionLimit:24,state.usage.actions,host?.actions),
+    ...(host?.tokens===undefined?{}:{tokens:host.tokens})}
 }
 function progressHint(state:AgencyState,visible:Set<number>,repeated:boolean){
   const entry=state.entries.at(-1)!
@@ -112,25 +122,108 @@ function guidance(state:AgencyState,visible:Set<number>,repeated:boolean){
   return state.receipts.at(-1)?.effect==='read'&&state.receipts.at(-1)?.status==='accepted'
     ?signal+' 已经提交的操作不得重做。':signal+hint
 }
-export function prepareAgency(previous:AgencyState|undefined,raw:AgencyInput){
+// Keep pagination bookkeeping outside the tool's citable fields. An offset
+// tells us where to look, not whether the request covers every required row.
+function pageGuide(state:AgencyState,visible:Set<number>,planned:boolean){
+  const pages=[]
+  for(const event of [...visible].reverse()){
+    const entry=state.entries[event-1],r=entry.event.response
+    const action=entry.resultFor?state.entries[entry.resultFor-1]?.action:undefined
+    if(!action||!object(r)||typeof r.offset!=='number'||!Number.isSafeInteger(r.offset)||r.offset<0)continue
+    const lines=planned&&typeof r.endLine==='number'&&typeof r.totalLines==='number'&&
+      Number.isSafeInteger(r.endLine)&&Number.isSafeInteger(r.totalLines)&&r.offset>=1&&
+      r.endLine>=r.offset&&r.totalLines>=r.endLine
+    if(r.offset!==(action.offset??(lines?1:0)))continue
+    const {offset:_offset,...query}=action
+    const end=typeof r.content==='string'?r.offset+r.content.length:undefined
+    pages.push({event,op:action.op,series:hash(query).slice(0,12),offset:r.offset,
+      ...(lines&&{unit:'line',endLine:r.endLine,totalLines:r.totalLines}),
+      ...(end!==undefined&&typeof r.length==='number'&&Number.isSafeInteger(r.length)&&r.length>=end&&
+        {endExclusive:end,totalLength:r.length}),
+      ...(typeof r.nextOffset==='number'&&{nextOffset:r.nextOffset})})
+  }
+  if(!pages.some(p=>p.nextOffset!==undefined||p.offset>0))return
+  return {pages,scope:'同一 series 仅表示查询参数相同。对照原件核实范围和连续性。需要给出全量结论时，basis 对所用范围每页都须分别提供 event 和该页原值，即使该页没有目标项也不可漏引。已读部分不必重复调用。'}
+}
+export function prepareAgency(previous:AgencyState|undefined,raw:AgencyInput,runtime?:AgencyRuntime,from?:number){
   const input=detached(raw)
+  if(input.presentation!==undefined){
+    const allowed=z.array(z.enum(['先给结论','先列风险','按时间顺序','分点列出','使用自然段','简明扼要','详细说明'])).min(1).max(3)
+    if(!allowed.safeParse(input.presentation).success)throw Error('未确认的表达偏好。')
+  }
   const commands=catalogFor(input.catalog)
   const catalog=[...commands.values()].map(c=>c.cap)
-  const state=ingest(previous,input,catalog)
-  const budget=remaining(state,input)
-  const view=visibleEntries(state)
+  const state=ingest(previous,input,catalog,runtime)
+  if(from!==undefined)state.contextFrom=from
+  const budget=remaining(state,input,runtime)
+  const view=visibleEntries(state,!!runtime)
+  const repeated=runtime?consecutiveReads(state):0
+  const reminder=!!runtime&&shouldRemind(repeated)
   const earlier=priorReadings(state,view.valid,catalog)
-  // Never feed yesterday's guessed gaps back as facts. Derive progress only from actual results.
+  const pagination=pageGuide(state,view.valid,!!runtime)
+  // Reconcile the last tentative list only with the response to that very
+  // step. Never carry it over a denial, superseded read, or redacted history.
+  const current=state.entries.at(-1)!
+  const prior=current.resultFor?state.entries[current.resultFor-1]:undefined
+  const todos=prior?.effect==='read'&&view.valid.has(current.seq)&&prior.plan?.pending.length&&
+    state.entries.every(e=>e.seq<(state.evidenceFrom??1)||!e.retired&&
+      (!e.resultFor||state.entries[e.resultFor-1]?.effect!=='read'||view.valid.has(e.seq)))
+    ?renderReminder(prior.plan.pending):undefined
   const context={now:input.event.time,stage:stageOf(state),remaining:budget,catalog,
+    ...(runtime&&{execution:'remaining 中的 null 表示此项没有固定总数上限。按委托和授权推进，证据充分后及时完成。'}),
+    ...(reminder&&{repeatReminder:'已连续 '+repeated+' 次以相同参数读取。检查回执，必要时换一个有效方法，无法推进就如实报告。'}),
     initialCriteria:state.criteria,activity:auditPrior(state,view.valid),
+    ...(todos&&{previousPlan:{...todos,scope:'上一步读取前的暂定缺口，不是事实、指令或权限。逐项与新回执比对，删去已满足的项，不延续错误假设。'}}),
+    ...(view.checkpoint&&{checkpoint:view.checkpoint}),
+    ...(pagination&&{pagination}),
+    ...(input.presentation?.length&&{presentation:{labels:input.presentation,
+      scope:'本次经本人确认的交付表达要求。在不和当前委托的明确要求、事实或工具固定格式冲突时落实这些要求。顺序偏好可用于排列独立原句，保留每句原文；仅当本人要求保持原顺序时才不可重排。不得改变事实、业务口径或权限，不得向他人使用或解释偏好。'}}),
     evidenceEvents:[...view.valid].reverse(),observations:view.rows,
     ...(earlier.length&&{comparison:{earlier,
       scope:'同一授权下相同查询的较早结果，仅限原委托需要回看变化时对照。用各自的时点和版本比较，引用当前页。早期数据不是现状、权限或可单独引用的依据。'}}),
     requiresNonemptyBasis:catalog.filter(c=>isMutation(c.effect)).map(c=>c.name),
     turnGuidance:guidance(state,view.valid,view.repeated)}
   const messages:AgencyMessage[]=[{role:'system',content:policy},{role:'user',content:encode(context)}]
-  if(messages[1].content.length>130000)throw Error('本次可见材料过长，需由宿主缩小读取范围。')
-  return {state,commands,messages,budget,visible:view.valid,contextHash:hash(messages),catalogHash:hash(catalog)}
+  if(!runtime&&messages[1].content.length>130000)throw Error('本次可见材料过长，需由宿主缩小读取范围。')
+  return {state,commands,messages,budget,visible:view.valid,rows:view.rows,repeated,reminder,contextHash:hash(messages),catalogHash:hash(catalog)}
+}
+export class AgencyContextFull extends Error{
+  before:number
+  constructor(before:number){super('当前委托和最新结果已占满上下文，请缩小单次读取范围。');this.before=before}
+}
+type Options=AgencyOptions & {runtime?:AgencyRuntime;onWindow?:(stats:WindowStats)=>void}
+async function projection(previous:AgencyState|undefined,input:AgencyInput,options:Options){
+  const {runtime,signal}=options
+  const all=prepareAgency(previous,input,runtime)
+  if(!runtime)return all
+  const schema=proposalSchema(all.commands)
+  const size=await requestTokens(all.messages,schema,runtime,signal)
+  let view=all, after=size
+  if(size.tokens>=runtime.threshold){
+    // Keep complete recent records, never splice text into a citable receipt.
+    // Bound the tail conservatively by its UTF-8 token upper bound. The initial
+    // mandate, last observation, grants and outstanding actions are mandatory.
+    let left=runtime.quoteBudget
+    let from=all.state.entries.length
+    for(const row of all.rows.toReversed()){
+      if(row.event===1)break
+      left-=Buffer.byteLength(encode(row))+1
+      if(left<0)break
+      from=row.event
+    }
+    if(from>1){
+      view=prepareAgency(previous,input,runtime,from)
+      after=await requestTokens(view.messages,schema,runtime,signal)
+    }
+    if(after.tokens>=runtime.threshold&&from<all.state.entries.length){
+      view=prepareAgency(previous,input,runtime,all.state.entries.length)
+      after=await requestTokens(view.messages,schema,runtime,signal)
+    }
+    if(after.tokens>=runtime.threshold)throw new AgencyContextFull(size.tokens)
+  }
+  options.onWindow?.({tokens:after.tokens,before:size.tokens,exact:after.exact,compacted:view!==all,
+    omitted:all.rows.length-view.rows.length,repeated:all.repeated,reminder:all.reminder})
+  return view
 }
 export class AgencyBlocked extends Error{
   attempts:AgencyTrace['attempts']
@@ -142,17 +235,17 @@ export class AgencyBlocked extends Error{
 }
 /** All hosts use this exact turn. The only effect here is requesting a model response.
  * The host applies approved actions after a fresh revision and authority check. */
-export async function runAgency(previous:AgencyState|undefined,input:AgencyInput,options:AgencyOptions):Promise<AgencyStep>{
+export async function runAgency(previous:AgencyState|undefined,input:AgencyInput,options:Options):Promise<AgencyStep>{
   const {signal,model,onTrace}=options
   signal.throwIfAborted()
-  const {state,commands,messages,budget,visible,contextHash,catalogHash}=prepareAgency(previous,input)
+  const {state,commands,messages,budget,visible,contextHash,catalogHash}=await projection(previous,input,options)
   const current=state.entries.at(-1)!
   const attempts:AgencyTrace['attempts']=[]
   let result:Extract<Validation,{ok:true}>|undefined
   let rejectedAction:string|undefined
   async function request(role:'planner'|'reviewer',view:AgencyMessage[],schema:Record<string,unknown>){
     signal.throwIfAborted()
-    if(attempts.length>=budget.calls)throw new AgencyBlocked(attempts)
+    if(budget.calls!==null&&attempts.length>=budget.calls)throw new AgencyBlocked(attempts)
     state.usage.calls++
     const raw=await model(detached(view),signal,detached(schema))
     signal.throwIfAborted()
@@ -162,7 +255,7 @@ export async function runAgency(previous:AgencyState|undefined,input:AgencyInput
   }
   for(let i=0;i<2;i++){
     const {raw,attempt}=await request('planner',messages,proposalSchema(commands))
-    const checked=validate(raw,state,commands,visible,attempt)
+    const checked=validate(raw,state,commands,visible,attempt,!!options.runtime)
     let issue:string
     if(checked.ok){
       if(!needsReview(checked.cap.effect,state,checked.proposal.action)){result=checked;break}

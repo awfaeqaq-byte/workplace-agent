@@ -163,10 +163,13 @@ function Enroll({job,board,run,busy,draft}:{job:LiveJob;board:AgencyBoard;run:Su
   const [recipient,choose]=useState<Actor|''>('')
   const [updates,watch]=useState(false)
   const [measure,observe]=useState(false)
+  const [approvedStyle,approveStyle]=useState<string>()
   const [opened,open]=useState(!!draft)
   const [granted,confirm]=useState<object>()
   const profile=board.model?.profile
-  const grant=useMemo(()=>({id:crypto.randomUUID()}),[profile,job.id,job.rev,goal,dueAt,recipient,updates,measure])
+  const style=!recipient?board.presentation:undefined
+  const presentationPin=style?.pin===approvedStyle?approvedStyle:undefined
+  const grant=useMemo(()=>({id:crypto.randomUUID()}),[profile,job.id,job.rev,goal,dueAt,recipient,updates,measure,presentationPin])
   const allowed=!recipient||board.recipients.includes(recipient)
   const inputValid=!!profile&&goal.trim().length>=2&&Number.isFinite(Date.parse(dueAt))&&Date.parse(dueAt)>Date.now()&&allowed
   const confirmed=granted===grant&&inputValid
@@ -178,13 +181,13 @@ function Enroll({job,board,run,busy,draft}:{job:LiveJob;board:AgencyBoard;run:Su
       e.preventDefault()
       if(!confirmed||busy)return
       void run({op:'start',id:grant.id,job:job.id,revision:job.rev,profile,goal:goal.trim(),dueAt:new Date(dueAt).toISOString(),
-        recipient:recipient||undefined,updates,measure,confirmed:true})
+        recipient:recipient||undefined,updates,measure,presentationPin,confirmed:true})
     }}>
       {draft&&<p className="ag-fine">已带入输入框中的文字，未带入对话历史。{draft.revision!==job.rev&&'原职责有变化，请重新核对当前版本。'}</p>}
       <label>需要什么结果？<textarea aria-label="助理委托目标" rows={2} value={goal} maxLength={500} required onChange={e=>change(e.target.value)}/></label>
       <div className="ag-fields">
         <label>截止时间（本机时区）<input type="datetime-local" value={dueAt} required onChange={e=>schedule(e.target.value)}/></label>
-        <label>允许准备核查问题的岗位<select value={recipient} onChange={e=>choose(e.target.value as Actor|'')}>
+        <label>允许准备核查问题的岗位<select value={recipient} onChange={e=>{approveStyle(undefined);choose(e.target.value as Actor|'')}}>
           <option value="">仅交给我，不跨岗</option>
           {board.recipients.map(r=><option key={r} value={r}>{people[r][1]}</option>)}
         </select></label>
@@ -194,8 +197,12 @@ function Enroll({job,board,run,busy,draft}:{job:LiveJob;board:AgencyBoard;run:Su
         允许到期或交付前，随原职责复查这份文件的后续更新。</label>}
       <label className="ag-check"><input type="checkbox" checked={measure} onChange={e=>observe(e.target.checked)}/>
         可选，记录此面板的前台活动区间，用于估计审阅和决定时间。不记录输入的内容。</label>
+      {style&&<label className="ag-check"><input type="checkbox" checked={!!presentationPin}
+        onChange={e=>approveStyle(e.target.checked?style.pin:undefined)}/>
+        本次允许模型参考已记住的表达偏好「{style.labels.join('、')}」。只提供这里列出的标签，记忆原文留在收件箱。</label>}
       <div className="ag-grant">
         <strong><LockKeyhole size={15}/>模型服务　{board.model?.title}</strong>
+        {presentationPin&&<p>本次另向模型提供「{style?.labels.join('、')}」，只影响本人看到的表达方式。可以在管家收件箱撤回。</p>}
         <p>办理时将向该服务发送原职责目标、本次委托、{job.workFile?'所选文件 '+job.workFile.name+'（版本 '+job.runs[0]?.workVersion?.slice(0,8)+'）':'本次导入的资料'}
           {updates?'及后续更新':'的当前内容'}、核查过程{recipient?'、允许的核查岗位及协作状态':''}和本人补充。材料可能离开本机，请只使用获准且已脱敏的资料。</p>
         <p>完成后仅交本人。{recipient?'跨岗前须另行预览和确认问题，不附源文件。':''}不会发给客户。委托正文、依据和回执随本职责保存，清除委托后停止使用。</p>

@@ -5,6 +5,8 @@ import {companionGoal,isCompanionPending,maxReminderDelay,reminderExpiry,restore
   type CompanionCommand,type CompanionProgress,type CompanionView,type CompanionOrigin} from '../../shared/companion.ts'
 import {fail,notify,scoped,setScope,type Client,type Context} from '../store.ts'
 import {historyForRemoval,eraseMemoryTurns} from '../chat/history.ts'
+import {presentationFor} from './derive.ts'
+import type {AgencyPresentation} from '../../shared/agency-live.ts'
 import {blank,collect,day,derive,digest,forget,fromDecision,fromTurn,inQuiet,iso,link,normal,safeLine,suggestedReminder,tidy,type Accepted,type Card,type Notebook} from './derive.ts'
 
 const scope=(s:Context)=>'companion-'+s.actor
@@ -110,6 +112,22 @@ async function readBook(c:Client,s:Context,write=false){
   return (await c.query<Row>('SELECT rev,body FROM flows WHERE scope=$1 FOR '+(write?'UPDATE':'SHARE'),[scope(s)])).rows[0]
 }
 
+// Acquire the notebook before any Live row lock. Return only fixed style
+// labels, never the user's original sentence, citations, or interests. The
+// returned projection rechecks expiry after slow source or ticket locks.
+export async function presentationReader(c:Client,s:Context):Promise<()=>AgencyPresentation|undefined>{
+  const book=(await readBook(c,s))?.body
+  await setScope(c,s.tenant,'live-'+s.actor)
+  if(!book?.settings.recall)return ()=>undefined
+  return ()=>{
+    const active=presentationFor(book,Date.now())
+    if(!active.length)return
+    const binding=active.map(({entry,label})=>[entry.id,entry.confirmedAt,entry.expiresAt,label])
+    const pin=digest(JSON.stringify([s.tenant,s.actor,s.rev,s.device,book.recallEpoch,binding]))
+    return {pin,labels:active.map(v=>v.label)}
+  }
+}
+
 // Lock order equals chat history checks: conversation → companion → live.
 // The same source checks are used in model reads, before tokens and on writes.
 export async function snapshot(c:Client,s:Context,at?:number,write=false,scan?:'recent'|'review'|'memory'):Promise<Snapshot>{
@@ -160,7 +178,7 @@ async function persist(c:Client,s:Context,state:Snapshot){
 
 function view({rev,book}:Snapshot,now:number,historyRev:number):CompanionView{
   return {rev,historyRev,settings:book.settings,asOf:iso(now),lastAt:book.lastAt,nextAt:book.nextAt,
-    items:book.entries.map(({fingerprint:_fingerprint,registration:_registration,previousRegistration:_previous,generation:_generation,...item})=>{
+    items:book.entries.map(({fingerprint:_fingerprint,registration:_registration,previousRegistration:_previous,generation:_generation,confirmedAt:_confirmedAt,...item})=>{
       const suggestedAt=suggestedReminder(item,now)
       return suggestedAt?{...item,suggestedAt}:item
     }),
@@ -183,6 +201,7 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
   switch(cmd.op){
     case 'configure': {
       const cfg=cmd.settings
+      if(cfg.recall!==book.settings.recall)book.recallEpoch=randomUUID()
       if(!book.settings.decisions&&cfg.decisions)book.fromDecision=iso(now)
       if(!book.settings.collect&&cfg.collect)book.fromChat=iso(now)
       book.settings=cfg
@@ -197,6 +216,22 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
     case 'review':
       review(state,now,cmd.op==='recent'?recent:undefined)
       return
+    case 'rememberPreference': {
+      const hint=derive({source:'note',quote:cmd.text,ref:randomUUID(),at:iso(now)})
+      if(!cmd.confirmed||hint?.kind!=='preference'||!safeLine(cmd.text))
+        fail(422,'请用本人陈述的一句话描述偏好，去掉转述、任务和敏感信息。')
+      const card=collect(book,hint,now)
+      if(!card||card.kind!=='preference')fail(422,'暂时无法保存，请核对收件箱容量和忽略期限。')
+      if(card.status==='saved'||card.remindAt||card.text!==hint.text)fail(409,'已有相关记录，请在管家收件箱核对。')
+      card.status='saved'
+      card.confirmedAt=iso(now)
+      card.expiresAt=iso(now+30*day)
+      if(cmd.enableRecall&&!book.settings.recall){
+        book.settings.recall=true
+        book.recallEpoch=randomUUID()
+      }
+      return card.id
+    }
     case 'add': {
       const hint=derive({source:'note',quote:cmd.text,ref:randomUUID(),at:iso(now)})
       if(!hint)fail(422,'请用一句本人意向描述偏好、待办或持续关注事项，省略转述、否定、网址和敏感字段。')
@@ -254,6 +289,7 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
     fail(422,'已有同样的记录，请直接维护原条目。')
   item.text=cmd.text
   item.expiresAt=iso(expires)
+  if(item.kind==='preference'&&(cmd.op==='save'||item.status==='saved'))item.confirmedAt=iso(now)
   if(cmd.op==='save'){
     item.status='saved'
     delete item.originalExpiresAt

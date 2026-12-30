@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type {AgencyAction,AgencyEntry,Bag} from '../shared/agency.ts'
-import {coverageGap,coversSource,matchesSummary,matchesTableText,outputGap} from '../server/agency/live/coverage.ts'
+import {calculationNotes,comparisonRecovery,coverageGap,coversSource,matchesSummary,matchesTableText,outputGap} from '../server/agency/live/coverage.ts'
 import {operateTable,tableCapabilities} from '../server/agency/index.ts'
 import {catalogFor} from '../server/agency/catalog.ts'
 import {evidenceMatches} from '../server/agency/ledger.ts'
@@ -60,6 +60,8 @@ test('原件摘录不能替代派生指标，也不能从未读的行借用归�
   ]
   const state={entries,lastPlan:{criteria:[],pending:[],expected:'核查',basis:[{event:2,quote:'北'}]}}
   const accepts=(body:string)=>matchesTableText(state,text,body)
+  assert.match(outputGap(state,'甲部门与乙部门的额度相同','核验额度',undefined,text)!,/compare_sets/)
+  assert.equal(outputGap(state,'北,31\n西,14','核验额度',undefined,text),undefined)
   assert(accepts('北 额=31'))
   assert(accepts('北,31\n西,14'))
   assert(!accepts('总数=31'))
@@ -115,6 +117,21 @@ function check(total:number,...pages:Read[]){
 }
 const sheet=(text:string,action:AgencyAction,quote?:string)=>({action,result:operateTable(text,action),quote})
 
+test('字段恢复 · 计数错作明细时只提示已登记的类型，不猜答案、不交换方向',()=>{
+  const text='货架,区\n北栈,东\n偏仓,西'
+  const goal='核对货架，字段用东侧独有、西侧独有。'
+  const query={op:'compare_sets',keys:['货架'],left:[{column:'区',value:'东'}],right:[{column:'区',value:'西'}]}
+  const first=proof(sheet(text,{...query,names:{leftOnly:'东侧独有'}},'北栈'))
+  const body='东侧独有=北栈\n西侧独有=偏仓'
+  assert.equal(matchesTableText(first,text,body,goal),false)
+  const recovery=comparisonRecovery(first,body,goal)!
+  assert.deepEqual(recovery.current,[{heading:'东侧独有',issuedAs:'仅左侧（计数）'},{heading:'西侧独有',issuedAs:'没有映射'}])
+  assert.doesNotMatch(JSON.stringify(recovery),/北栈|偏仓/)
+  const corrected=proof(sheet(text,{...query,names:{leftOnlyKeys:'东侧独有',rightOnlyKeys:'西侧独有'}},'北栈'))
+  assert.equal(matchesTableText(corrected,text,body,goal),true)
+  assert.equal(matchesTableText(corrected,text,'东侧独有=偏仓\n西侧独有=北栈',goal),false)
+})
+
 test('集合归属 · 非数值差异也要绑定比较页，原件或统计行不能代为证明',()=>{
   const raw='键,阶段\n甲,入\n乙,退\n丙,缓'
   const page:Read={action:{op:'read_source'},result:{offset:0,content:raw,length:raw.length},quote:'甲'}
@@ -162,6 +179,36 @@ test('通用资料核对 · 缺页、元数据引用和孤立筛选不能代表�
   assert.equal(check(text.length,sheet(text,{op:'summarize_table',value:'数量',where:[{column:'分区',value:'东'}]},'2')),false)
   assert.equal(check(text.length,sheet(text,{op:'inspect_table'},'A01')),true)
   assert.equal(check(text.length,sheet(text,{op:'inspect_table'},'第 2 行')),false)
+})
+
+test('受限统计 · 只允许本人明确写出的全部等值条件，需同时核对原件与计算，收据展示实际范围',()=>{
+  const text='工段,阶段,箱数\n甲,合格,8\n甲,合格,5\n乙,合格,3\n甲,待核,2'
+  const where=[{column:'阶段',value:'合格'},{column:'工段',value:'甲'}]
+  const action={op:'summarize_table',value:'箱数',where,metrics:['sum']}
+  const result=sheet(text,action,'13')
+  const raw:Read={action:{op:'read_source'},result:{offset:0,content:text,length:text.length},quote:'待核'}
+  const state=proof(raw,result)
+  const goal='先检查原件。请仅汇总工段 = 甲 且 阶段=合格 的箱数。只给一行「合计=数值」。'
+  assert.equal(coverageGap(state,text.length,goal),undefined)
+  assert.equal(coverageGap(proof(result),text.length,goal)?.reason,'missing_original')
+  assert.equal(coverageGap(proof({...raw,quote:undefined},result),text.length,goal)?.reason,'missing_original')
+  assert.match(calculationNotes(state).join(' '),/匹配 2 \/ 4 行.*阶段.*合格.*工段.*甲/)
+  assert.equal(outputGap(state,'合计=13',goal,undefined,text),undefined)
+  assert.ok(outputGap(state,'所有工段\n合计=13',goal,undefined,text))
+  for(const other of ['核算全表合计','仅汇总工段=甲的箱数','只统计阶段=合格且工段=甲方的箱数',
+    '只统计阶段=合格且工段=甲或工段=乙','不要只统计阶段=合格且工段=甲','只统计阶段=合格，工段=甲',
+    '只统计工段=甲 且 阶段=合格 且 负责人=李','只统计阶段=合格且工段=甲。另给全表合计。'])
+    assert.equal(coverageGap(state,text.length,other)?.reason,'partial_summary',other)
+  const wrong=sheet(text,{...action,where:[where[1]]},'15')
+  assert.equal(coverageGap(proof(raw,wrong),text.length,goal)?.reason,'partial_summary')
+  for(const other of ['只统计工段=甲，阶段=合格','阶段＝合格。只统计工段=甲 的箱数。',
+    '只统计工段=甲。另需满足阶段=合格。','只统计工段=甲，且只看合格品。']){
+    assert.equal(coverageGap(proof(raw,wrong),text.length,other)?.reason,'partial_summary',other)
+  }
+  const whole=sheet(text,{...action,where:[]},'18')
+  assert.equal(coverageGap(proof(raw,whole),text.length,goal)?.reason,'partial_summary')
+  const negated=sheet(text,{...action,where:[where[0],{...where[1],not:true}]},'3')
+  assert.equal(coverageGap(proof(raw,negated),text.length,goal)?.reason,'partial_summary')
 })
 
 test('通用资料核对 · 集合比较要求有效键、非空双方、无重叠且引用有效',()=>{

@@ -37,6 +37,9 @@ import {hasMeetingAccess} from '../shared/meeting-links.ts'
 import './chat.css'
 import {HomeActivity,HomeIntro,HomeStart,useHomeOverview,type WorkItem} from './Home.tsx'
 import {homeAction,runtimeView,workFromLink,type RuntimeView,type HomeWork} from './home-action.ts'
+import {encodeFiles,fileIssue} from './chat-files.ts'
+import {preferenceRequest,skipsPersonalContext} from '../shared/companion.ts'
+import {ChatPreference} from './ChatPreference.tsx'
 
 const computerLink=()=>new URLSearchParams(location.hash.split('?')[1]).get('computer')==='1'
 const onChatPage=()=>!location.hash||/^#\/?(?:assistant|home)(?:\?|$)/.test(location.hash)
@@ -56,6 +59,10 @@ const headings={
 
 function EngineStatus({engine,sending,browsing}:{engine:Engine;sending:boolean;browsing:boolean}){
   const codex=engine.provider==='codex'
+  if(engine.provider==='agency')return <div className={'nx-engine nx-cloud '+engine.state} title={engine.detail} role="status">
+    <i/><b>{engine.model}</b>
+    <span>{engine.state==='missing'?'未配置':engine.state==='error'?'暂不可用':sending?'正在办理':engine.detail.split(' · ')[0].split('/').at(-1)}</span>
+  </div>
   const status=codex?{
     cold:'按需连接',starting:'正在连接',error:'暂不可用',missing:pairingPrompt(engine.detail)?'此浏览器未配对':'请检查安装与登录',
     ready:sending?'正在回答':'联网就绪',generating:'正在处理',
@@ -131,7 +138,11 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
   const scope=[actor,sessionRev,stamp,computer].join('/')
   const restored=readDraft(owner,scope)
   const entry=useOpeningDraft(chatEntry)
-  const [engine,setEngine]=useState<Engine>(data.engine)
+  const [primary,setEngine]=useState<Engine>(data.engine)
+  const engine=computer&&primary.computer?primary.computer:primary
+  const planned=engine.provider==='agency'
+  const [approvedStyle,approveStyle]=useState<string>()
+  const [preference,setPreference]=useState<string>()
   const canUsePeers=!team&&engine.provider==='codex'&&!pairingPrompt(engine.detail)&&(actor==='director'||actor==='lin')
   useLayoutEffect(()=>{setEngine(data.engine)},[data.engine])
   const [retry,setRetry]=useState(0)
@@ -139,6 +150,13 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
   const [text,setText]=useState(entry?.text||restored?.text||restored?.interrupted||'')
   const [source,setSource]=useState<Source>(entry?'auto':restored?.source??'auto')
   const [mode,setMode]=useState<ChatMode>(entry?'chat':restored?.mode??'chat')
+  const [selection,setSelection]=useState<{scope:string;files:File[]}>()
+  const attachmentScope=planned&&mode==='chat'&&!view.expired?
+    JSON.stringify([sessionRev,actor,view.id,engine.profile]):undefined
+  const files=selection&&selection.scope===attachmentScope&&source==='general'?selection.files:[]
+  useLayoutEffect(()=>{
+    if(selection&&(selection.scope!==attachmentScope||source!=='general'))setSelection(undefined)
+  },[selection,attachmentScope,source])
   const [minutes,setMinutes]=useState<number|undefined>(restored?.minutes)
   const [live,setLive]=useState<Live&{stamp:string;id:string}>()
   const [previewPeer,showPeer]=useState(false)
@@ -181,7 +199,8 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
   const desktopShown=canUseMac&&desktopOpen&&!pane
   const empty=(!view.turns.length||landing&&!computer)&&!pending&&!work&&!desktopShown&&!desktopLines.length
   const last=view.turns.at(-1)
-  const doc=view.turns.findLast(t=>t.kind!=='answer'&&(engine.provider!=='codex'||t.model===engine.model))
+  const doc=view.turns.findLast(t=>t.kind!=='answer'&&(planned?t.agency?.profile===engine.profile:
+    !t.agency&&(engine.provider!=='codex'||t.model===engine.model)))
   const disabled=!!operation
   const notices=useChatNotices(sessionRev,canSeeTasks,{openWork:(home||team)&&!computer?openWork:undefined,invitationOnly:!home,disabledNavigation:disabled})
   const canWatch=!team&&!view.expired&&!!view.id
@@ -201,7 +220,12 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
   const gesture=desktopEligible?desktopGesture(text,desktopShown,feedHere,desktopView??'',desktopContext):undefined
   const inspectDesktop=gesture?'browser':desktopEligible?desktopIntent(text,desktopOpen):undefined
   const action:HomeWork|undefined=progressQuery?{kind:'progress',goal:text.trim()}:inspectDesktop?{kind:'desktop',goal:text.trim()}:
-    home&&!computer&&mode==='chat'&&source==='auto'&&!delegation&&!live?homeAction(text):undefined
+    home&&!computer&&mode==='chat'&&source==='auto'&&!delegation&&!live?homeAction(text,planned):undefined
+  const remember=planned&&!files.length&&mode==='chat'&&!action&&!meeting&&!delegation&&!briefPeriod&&
+    (source==='auto'||source==='general')?preferenceRequest(text):undefined
+  const style=planned&&mode==='chat'&&!action&&!meeting&&!delegation&&!briefPeriod&&!remember&&text.trim()&&!skipsPersonalContext(text)&&
+    (source==='auto'||source==='general')?engine.presentation:undefined
+  const styleKey=style&&JSON.stringify([stamp,engine.profile,style.pin,text,source])
   const plan=!action&&!delegation&&!meeting&&!hasMeetingAccess(text)&&!team&&engine.provider==='codex'&&mode==='chat'&&(computer||source==='auto')?
     webTask((live?.text??text).trim(),last):null
   // A bare follow-up like “总结一下” belongs to the preceding conversation.
@@ -404,8 +428,13 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
     const req=new AbortController()
     active.current=req
     setOperation('send');setNotice(undefined);setText('');setFind(false)
+    approveStyle(undefined)
     setLive({text:q,steps:[],refs:[],output:'',title:'',kind:'answer',computer:useComputer,stamp,id:view.id})
     try{
+      const grant=planned&&engine.profile?{profile:engine.profile,
+        presentationPin:styleKey&&styleKey===approvedStyle&&q===text.trim()?style?.pin:undefined,
+        files:files.length?await encodeFiles(files,req.signal):undefined}:undefined
+      req.signal.throwIfAborted()
       const complete=await converse(sessionRev,req.signal,view,q,source,e=>{
         if(req.signal.aborted||active.current!==req)return
         if(e.type==='browser'&&!browsing){
@@ -427,7 +456,7 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
             default:return prev
           }
         })
-      },edited,useComputer?target:undefined,automatic&&!edited?target:undefined)
+      },edited,useComputer?target:undefined,automatic&&!edited?target:undefined,grant)
       if(!req.signal.aborted){setOverride(complete);setEngine(complete.engine)}
     }catch(e){
       if(active.current===req){
@@ -435,6 +464,7 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
         setText(t=>t||q)
         if(req.signal.aborted)setNotice({
           message:useComputer||browsing?browserOnly?'已停止电脑任务。已完成的操作会保留。':'已停止电脑任务。已完成的操作和文件会保留。':
+            planned?'已停止本轮。已发送给模型的内容无法撤回。':
             engine.provider==='codex'?'已停止生成。已发给 Codex 的内容无法撤回，重发前请先核对记录。':'已停止生成。已启动的后台核查仍可能完成，未保存私稿。',
           recover:q,check:true,
         })
@@ -515,7 +545,11 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
   }
   function submit(next:ChatMode,value:string){
     const q=value.trim()
-    if(!q||draftIssue(next,q)||active.current)return
+    if(!q||draftIssue(next,q,planned)||active.current)return
+    if(next==='chat'&&remember&&text.trim()===q){
+      setPreference(remember)
+      return
+    }
     if(next==='chat'&&progressQuery){
       if(owner===workspaceOwner()&&q===text.trim()){
         setTasksOpen(progressQuery);setText('');clearUndo()
@@ -665,10 +699,25 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
         {home?<button onClick={()=>openWork({kind:'peers',goal:''})}>查看小组回执</button>:<a href="#/handoff?peers=1">查看小组回执</a>}
         <button type="button" aria-label="关闭委托回执" onClick={()=>setReceipt(undefined)}><X size={14}/></button>
       </div>}
-      {!disabled&&!unsaved&&!computer&&!delegation&&!web&&!view.expired&&mode!=='studio'&&
+      {!(home&&planned)&&!remember&&!files.length&&!disabled&&!unsaved&&!computer&&!delegation&&!web&&!view.expired&&mode!=='studio'&&
         <AgencyChoose text={text} revision={sessionRev}/>}
+      {style&&!disabled&&<label className="nx-chat-style"><input type="checkbox" checked={approvedStyle===styleKey}
+        onChange={e=>approveStyle(e.target.checked?styleKey:undefined)}/>
+        本轮普通对话使用偏好「{style.labels.join('、')}」
+      </label>}
       <ChatComposer home={home} progressQuery={progressQuery} desktopShown={desktopShown} desktopAction={inspectDesktop} browserPreview={gesture&&gesturePreview(gesture)} action={action} openWork={openWork} delegation={!!delegation} period={briefPeriod} text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
         browserOnly={browserOnly} fileOnly={workspace?.fileOnly} disabled={disabled} sending={!!live} engine={engine} last={last} blocked={blocked} input={input}
+        duty={home&&planned&&!remember&&!files.length&&!disabled&&!unsaved&&!delegation&&!view.expired&&mode==='chat'?
+          <AgencyChoose text={text} revision={sessionRev}/>:undefined}
+        remember={!!remember} files={files} chooseFiles={attachmentScope&&(!unsaved||files.length)?next=>{
+          const issue=fileIssue(next)
+          if(issue){setNotice({message:issue});return}
+          setNotice(undefined)
+          setSelection(next.length?{scope:attachmentScope,files:next}:undefined)
+          if(next.length)setSource('general')
+          approveStyle(undefined)
+          focus()
+        }:undefined}
         update={next=>{setText(next);if(!next.trim())setMinutes(undefined);if(notice?.undo)clearUndo()}} setSource={setSource}
         setMode={next=>{setMode(next);focus()}} setMinutes={setMinutes} toggleComputer={toggleComputer}
         retrying={retrying} retry={()=>{setRetrying(true);setRetry(n=>n+1)}} stop={()=>void stop()} submit={submit} fill={fill}
@@ -703,13 +752,23 @@ export function Chat({home=false,runtime,team,localDesktop,data,sessionRev,actor
     delegation?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">先在本机核对收件人和正文，确认后才发给小组。</span></p>:
       briefPeriod?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">只读本岗跟进记录。不发送给模型，不保存为对话。</span></p>:
       meeting||hasMeetingAccess(text)?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">本次在会议管家处理，不会传给聊天模型或搜索引擎。</span></p>:
-      reviewAddress&&!blocked?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">仅带入网址。点「开始核阅」后，目标网站才会收到访问请求。</span></p>:
+      reviewAddress&&!blocked&&!planned?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">仅带入网址。点「开始核阅」后，目标网站才会收到访问请求。</span></p>:
       browserNeeded&&blocked&&!live?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">恢复工作区后请自行确认，管家不会自动重试。</span></p>:
       web&&engine.state==='missing'&&!live?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">检查连接不会发送消息或访问网站。</span></p>:
+      remember?<p className="nx-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">在本机确认偏好，不发送给模型。</span></p>:
+      planned?<p className="nx-foot nx-cloud-foot"><ShieldCheck size={14}/><span id="nx-codex-scope">
+        {mode!=='chat'?'确认设置后才会启动任务。':engine.state==='missing'?'请先配置个人助理模型。':
+          (files.length?'消息、相关对话和读取的附件内容将发送至 ':'消息、相关对话和获准资料将发送至 ')+engine.detail+
+          (actor==='director'&&(source==='auto'||source==='sales')?'。客户跟进可推进演示时钟，私稿不会自动外发。':'。仅在这里答复。')}</span></p>:
       engine.provider==='codex'?<CodexScope computer={computer} mode={mode} source={source} workspace={workspaceLabel} web={web} automatic={automatic}
         localReceipt={!live&&!pending&&!text.trim()&&mode==='chat'&&(computer||source==='auto')&&!!last?.workspace&&last.model==='本机浏览器'&&last.steps.some(s=>!!s.web)}/>:<p className="nx-foot"><ShieldCheck size={14}/>{computer?
       <span>{workspaceLabel} · 只读访问公网。外部网站会收到访问的网址或搜索词。{persistent?'文件仅在当前身份的工作区保留。':browserOnly?'请勿输入敏感信息。':'收起保留现场，销毁会清除文件。'}</span>:
       team?<span>本机对话 · 仅使用本岗位输入和获准的个人记忆</span>:<span>本机合成资料{actor==='director'?' · 跟进可推进演示时钟':''} · 确认才存私稿，不外发</span>}</p>}
+    {preference&&preference===remember&&<ChatPreference text={preference} revision={sessionRev} close={()=>setPreference(undefined)}
+      saved={recall=>{
+        setPreference(undefined);setText('');approveStyle(undefined);setRetry(n=>n+1)
+        setNotice({message:recall?'已在管家收件箱记住 30 天。发送时可选择可用的表达偏好。':'已记住 30 天。可在管家收件箱开启记忆引用。'})
+      }}/>}
     {reset&&<Confirm title="开始新对话？" copy="将清空当前身份的对话记录和本页未提交的内容。已保存的客户私稿和各工作台进度会保留。" ok="清空并开始" onConfirm={()=>{setReset(false);afterMeeting(()=>void change('reset'))}} close={()=>setReset(false)}/>}
     {transfer?.stamp===stamp&&<Confirm title="要离开当前文稿吗？" copy="手动编辑的文稿还没有保存。离开会丢失这些修改。请先取消并复制或下载文稿，或确认放弃修改。"
       ok="放弃修改并继续" onConfirm={()=>openDraft(transfer)} close={()=>setTransfer(undefined)}/>}

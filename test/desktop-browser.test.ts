@@ -309,14 +309,18 @@ test('抖音 · 切换途中弹出验证，手动交还后只核对新视频，�
       if(!checkpoint)return
       holds++
       assert.equal(checkpoint.gate,'verification')
+      const dialog=await page.locator('dialog').boundingBox()
+      assert.ok(dialog&&dialog.y>=0&&dialog.y+dialog.height<=page.viewportSize()!.height)
       await page.evaluate(()=>document.querySelector('dialog')!.remove())
       const view=(await browser.frame())!.view
       assert.ok(await checkpoint.cleared(view))
       return view
     },async input=>{
       if(input.allowed.includes('scroll')){
+        // A non-modal dialog appended after a 100vh video otherwise starts
+        // below the fold. The fixture needs a visible interruption.
         await page.evaluate(()=>addEventListener('wheel',()=>document.body.insertAdjacentHTML('beforeend',
-          '<dialog open>请完成安全验证</dialog>'),{once:true}))
+          '<dialog open style="position:fixed;top:20%">请完成安全验证</dialog>'),{once:true}))
         return {tool:'scroll',target:'down',value:''}
       }
       assert.match(input.siteNotes!.join(' '),/体验课.*实验班/)

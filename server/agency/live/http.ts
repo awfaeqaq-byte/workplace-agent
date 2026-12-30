@@ -8,18 +8,27 @@ import {advanceAgency} from './worker.ts'
 import {current,type AgencyLiveOptions,type ModelSource,type SourceRow} from './types.ts'
 export type {AgencyLiveOptions} from './types.ts'
 
+export function liveModelSource(options?:AgencyLiveOptions):ModelSource{
+  // Read the selected provider at each boundary. Never fall back to an
+  // unrelated local model, nor reuse approval after a profile change.
+  return snapshot=>{
+    if(options){
+      const {model:driver}=options
+      const runtime=snapshot===undefined?options.runtime??driver.runtime:snapshot
+      return Object.assign((...args:Parameters<typeof driver>)=>driver(...args),{
+        title:driver.title??'受控注入模型',profile:driver.profile??'injected',...(runtime&&{runtime})})
+    }
+    try{
+      if(snapshot===null)return createAgencyModel()
+      return createAgencyModel(undefined,snapshot?{runtime:snapshot}:{planned:true})
+    }catch{return undefined}
+  }
+}
+
 export async function registerAgencyLive(app:FastifyInstance,pool:Pool,
   auth:(req:FastifyRequest)=>Promise<Context>,options?:AgencyLiveOptions){
   await initAgencyLive(pool)
-  // Read the selected provider at each boundary. Never fall back to an
-  // unrelated local model, nor reuse approval after a profile change.
-  const model:ModelSource=()=>{
-    if(options){
-      const {model:driver}=options
-      return Object.assign(driver,{title:driver.title??'受控注入模型',profile:driver.profile??'injected'})
-    }
-    try{return createAgencyModel()}catch{return undefined}
-  }
+  const model=liveModelSource(options)
   async function identity(req:FastifyRequest){
     const user=await auth(req)
     if(user.actor==='guest'||user.actor==='status')fail(403,'当前身份不能委托个人助理。')

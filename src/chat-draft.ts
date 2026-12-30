@@ -1,4 +1,4 @@
-import type {Source,Turn} from '../shared/chat.ts'
+import {agencyMessageLimit,type Source,type Turn} from '../shared/chat.ts'
 import {unrecognizedPeriod,watchDraft} from './watch-intent.ts'
 import {hasMeetingAccess,meetingIntent} from '../shared/meeting-links.ts'
 
@@ -33,9 +33,13 @@ export function watchInput(text:string,minutes?:number){
   return {goal,urls:recognized?.urls??[],minutes}
 }
 
-export function draftIssue(mode:ChatMode,text:string){
+export function draftLimit(mode:ChatMode,planned=false){
+  return mode==='chat'&&planned?agencyMessageLimit:limits[mode]
+}
+export function draftIssue(mode:ChatMode,text:string,planned=false){
   const length=text.trim().length
-  if(length>limits[mode])return '超过 '+limits[mode]+' 字，请删减 '+(length-limits[mode])+' 字后继续。'
+  const limit=draftLimit(mode,planned)
+  if(length>limit)return '超过 '+limit+' 字，请删减 '+(length-limit)+' 字后继续。'
   if(hasMeetingAccess(text)&&(mode!=='chat'||!meetingIntent(text)?.url))
     return '检测到入会链接、会议号或口令。请移除入会信息，或在会议管家单独打开会议链接。'
   if(length===1&&mode!=='chat')return '请用至少两个字描述任务。'

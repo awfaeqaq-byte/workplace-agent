@@ -1,3 +1,4 @@
+import type {AgencyRuntime} from './runtime.ts'
 import type {
   AgencyAction,AgencyEntry,AgencyEvidence,AgencyInput,AgencyReceipt,AgencyResolution,AgencyState,Capability,Effect,
 } from '../../shared/agency.ts'
@@ -5,13 +6,20 @@ import {detached,encode,hash,object} from './json.ts'
 import {table} from '../tabular.ts'
 import {catalogFor} from './catalog.ts'
 import {parseRecord} from '../strict-json.ts'
+import {recentMessages} from '../upstream/deepseek/checkpoint.ts'
 
 export function isMutation(effect:Effect){
   return ['deliver','private','write','collaborate'].includes(effect)
 }
+const resultState=(r:Record<string,unknown>)=>typeof r.state==='string'?r.state.trim().toLowerCase():''
+const refusedStates=new Set(['denied','forbidden','rejected','unauthorized','revoked'])
+const cancelledStates=new Set(['cancelled','canceled'])
+const deniedResult=(r:Record<string,unknown>)=>Object.hasOwn(r,'denied')||refusedStates.has(resultState(r))
+const revoked=(r:unknown)=>object(r)&&(deniedResult(r)||cancelledStates.has(resultState(r)))
 export function success(response:unknown){
-  return object(response)&&!Object.hasOwn(response,'error')&&!Object.hasOwn(response,'denied')&&
-    response.ok!==false&&(!Object.hasOwn(response,'state')||typeof response.state==='string'&&!['failed','rejected','cancelled','unknown'].includes(response.state))
+  return object(response)&&!Object.hasOwn(response,'error')&&!revoked(response)&&
+    (!Object.hasOwn(response,'ok')||response.ok===true)&&(!Object.hasOwn(response,'state')||
+      typeof response.state==='string'&&!['','error','failed','unknown'].includes(resultState(response)))
 }
 // Preserve business intent if the host rotates a transport nonce. Do not
 // infer whitespace or identifier semantics from argument names.
@@ -24,21 +32,22 @@ export function intentHash(action:AgencyAction,cap:Capability){
   return hash(copy)
 }
 function identifier(id:unknown):id is string{
-  return typeof id==='string'&&!!id&&id.length<=512&&id.trim()===id&&!/\p{Cc}/u.test(id)
+  return typeof id==='string'&&!!id&&id.length<=512&&id.isWellFormed()&&id.trim()===id&&!/\p{Cc}/u.test(id)
 }
 // A server-issued CRUD receipt acknowledges only the write. Neither a grant
 // nor successful delivery can follow from an application record number.
 function receiptStatus(effect:Effect,response:Record<string,unknown>):AgencyReceipt['status']{
   if(isMutation(effect)){
     const negative=Object.hasOwn(response,'denied')||Object.hasOwn(response,'error')||response.ok===false
-    const explicitFailure=response.state==='failed'||response.state==='cancelled'||response.state==='rejected'
-    if(response.state==='unknown'||('state' in response&&typeof response.state!=='string')||
+    const state=resultState(response)
+    const explicitFailure=state==='failed'||state==='error'||refusedStates.has(state)||cancelledStates.has(state)
+    if(resultState(response)==='unknown'||('state' in response&&!resultState(response))||
        ('ok' in response&&typeof response.ok!=='boolean')||response.denied===false||
        (negative&&('state' in response&&!explicitFailure||response.ok===true))||
        (explicitFailure&&response.ok===true))return 'unknown'
   }
-  if(Object.hasOwn(response,'denied')||response.state==='rejected')return 'rejected'
-  if(response.state==='unknown')return 'unknown'
+  if(deniedResult(response))return 'rejected'
+  if(resultState(response)==='unknown')return 'unknown'
   if(!success(response))return 'error'
   if(effect==='schedule'&&response.state==='scheduled')return 'scheduled'
   if(isMutation(effect)&&response.state==='queued')return 'queued'
@@ -52,10 +61,10 @@ function receiptStatus(effect:Effect,response:Record<string,unknown>):AgencyRece
   return 'unknown'
 }
 
-function checkEvent(state:AgencyState|undefined,input:AgencyInput){
+function checkEvent(state:AgencyState|undefined,input:AgencyInput,runtime?:AgencyRuntime){
   const {event,binding='',eventId}=input
   if(!object(event)||typeof event.type!=='string'||!event.type.trim()||typeof event.time!=='string'||!event.time||
-      Buffer.byteLength(encode(event))>240000||eventId!==undefined&&(!eventId||eventId.length>250))
+      Buffer.byteLength(encode(event))>(runtime?16*1024*1024:240000)||eventId!==undefined&&(!eventId||eventId.length>250))
     throw Error('没有可核实的输入事件。')
   if(!state){
     if(event.type!=='open'||typeof event.message!=='string'||!event.message.trim())throw Error('缺少本人委托。')
@@ -69,7 +78,9 @@ function checkEvent(state:AgencyState|undefined,input:AgencyInput){
   if(input.receiptFor!==undefined&&(event.type!=='decision'||pending[0]?.seq!==input.receiptFor))
     throw Error('回执与原动作编号不符。')
   if(event.type==='decision'&&(state.evidenceFrom||state.linkedReceipts)&&!input.receiptFor)throw Error('请明确关联回执与原动作。')
-  if(state.entries.length>=160||Buffer.byteLength(encode(state))>2_000_000)
+  // A storage boundary, independent of model context and action budgets.
+  // The wider host needs room for a full input window and the terminal receipt.
+  if((!runtime&&state.entries.length>=160)||Buffer.byteLength(encode(state))>(runtime?32*1024*1024:2_000_000))
     throw Error('当前任务已到达记录上限，请核查未结事项。')
 }
 function unacknowledged(state:AgencyState){
@@ -95,8 +106,8 @@ function observe(state:AgencyState,entry:AgencyEntry){
   else if(status==='rejected')state.status='blocked'
   else state.status='working'
 }
-export function ingest(previous:AgencyState|undefined,input:AgencyInput,capabilities?:Capability[]):AgencyState{
-  checkEvent(previous,input)
+export function ingest(previous:AgencyState|undefined,input:AgencyInput,capabilities?:Capability[],runtime?:AgencyRuntime):AgencyState{
+  checkEvent(previous,input,runtime)
   const state:AgencyState=previous?detached(previous):{
     version:1,binding:input.binding??'',status:'working',entries:[],usage:{calls:0,actions:0},receipts:[],criteria:[],
   }
@@ -125,9 +136,9 @@ export function ingest(previous:AgencyState|undefined,input:AgencyInput,capabili
   return state
 }
 /** Persist a final host receipt without spending another model call. */
-export function settleAgency(state:AgencyState,input:AgencyInput){
+export function settleAgency(state:AgencyState,input:AgencyInput,runtime?:AgencyRuntime){
   if(input.event.type!=='decision')throw Error('最终回执必须来自执行方。')
-  return ingest(state,input)
+  return ingest(state,input,undefined,runtime)
 }
 /** Reconcile once, from a trusted connector after an authoritative lookup.
  * Never pass untrusted tool data or a proposal here. The original envelope,
@@ -338,8 +349,17 @@ export function bindEvidence(state:AgencyState,visible:Set<number>,basis:AgencyE
 function retireReaders(state:AgencyState,capabilities:Capability[]){
   const active=new Map(capabilities.filter(c=>c.effect==='read').map(c=>[c.name,hash(c)]))
   const last=state.entries.at(-1)!
+  // Also cover pre-upgrade ledgers where a negative envelope could still be
+  // recorded as accepted. A later grant never re-enables a prior batch.
+  const barriers=new Map<string,number>()
+  for(const result of state.entries){
+    if(!result.resultFor||!revoked(result.event.response))continue
+    const source=state.entries[result.resultFor-1]
+    if(source?.effect==='read'&&source.action)barriers.set(source.action.op,source.seq)
+  }
   for(const e of state.entries){
     if(e.effect!=='read'||!e.action||e.retired)continue
+    if(e.seq<(barriers.get(e.action.op)??0)){e.retired=true;continue}
     // Older snapshots without a reader fingerprint require a fresh read.
     if(!e.readerHash||e.finalReadAt!==undefined){e.retired=true;continue}
     if(e.readerHash===active.get(e.action.op))continue
@@ -350,7 +370,19 @@ function retireReaders(state:AgencyState,capabilities:Capability[]){
     }else e.retired=true
   }
 }
-export function visibleEntries(state:AgencyState){
+// The original receipt and intent hash stay in durable state for idempotency.
+// Neither a draft's arguments, echoed fields nor its ID may smuggle back the
+// content of a withdrawn reader into the next planner or review request.
+function withdrawnBasis(state:AgencyState,action:AgencyEntry|undefined){
+  return action?.plan?.basis.some(b=>{
+    const read=state.entries[b.event-1]?.resultFor
+    return read!==undefined&&state.entries[read-1]?.retired
+  })
+}
+export function visibleEntries(state:AgencyState,wide=false){
+  // Compression never erases original receipts or bypasses revocation.
+  const from=state.contextFrom??1
+  const omit=(seq:number,cost:number)=>seq!==state.entries.length&&(seq<from||!wide&&used+cost>48000)
   // A denial can overlap an earlier batch with different arguments. Without
   // a narrower grant from the host, retire older results of that reader only.
   // A new authorised response can re-establish the facts. Ordinary errors cannot revoke access.
@@ -358,20 +390,23 @@ export function visibleEntries(state:AgencyState){
   const seen=new Set<string>()
   const valid=new Set<number>()
   let latest:{key:string;digest:string}|undefined
-  let repeated=false
+  let repeated=false,keptAnswer=false
   let used=0
   const rows=[]
+  const omitted:{event:number;op:string;offset?:number;size:number}[]=[]
   for(const e of [...state.entries].reverse()){
     if(e.seq<(state.evidenceFrom??1)&&e.seq!==1)continue
     const source=e.resultFor?state.entries[e.resultFor-1]:undefined
-    if(source?.retired)continue
-    const record={event:e.seq,observation:e.event,...(source?.action?{inReplyTo:source.action}:{})}
+    if(source?.retired||withdrawnBasis(state,source))continue
+    const blocked=source?.effect==='read'&&revoked(e.event.response)
+    const record={event:e.seq,observation:blocked?{...e.event,response:{denied:true}}:e.event,
+      ...(source?.action?{inReplyTo:blocked?{op:source.action.op}:source.action}:{})}
     const bytes=encode(record).length
     if(source?.effect==='read'&&source.action){
       const key=hash(source.action)
       if(denied.has(source.action.op))continue
       const r=e.event.response
-      if(object(r)&&('denied' in r||r.state==='rejected'||r.state==='cancelled'))denied.add(source.action.op)
+      if(blocked)denied.add(source.action.op)
       if(seen.has(key)){
         // Compare only the latest two successful results of this query
         // within one uninterrupted grant. A denial retires both hints.
@@ -383,13 +418,32 @@ export function visibleEntries(state:AgencyState){
       }
       if(success(r)&&e.seq===state.entries.length)latest={key,digest:hash(r)}
       if(success(r)||denied.has(source.action.op))seen.add(key)
-      if(used+bytes>48000&&e.seq!==state.entries.length)continue
+      if(omit(e.seq,bytes)){
+        // Only successful, currently authorised, non-superseded queries reach
+        // this index. Do not make omitted arguments or result text available
+        // to the model or evidence binder through an alternative path.
+        const offset=source.action.offset
+        if(success(r))omitted.unshift({event:e.seq,op:source.action.op,size:bytes,
+          ...(typeof offset==='number'&&Number.isSafeInteger(offset)&&offset>=0&&{offset})})
+        continue
+      }
       if(success(r))valid.add(e.seq)
-    }else if(used+bytes>48000&&e.seq!==1&&e.seq!==state.entries.length)continue
+    }else if(e.seq!==1){
+      // Pin the latest private clarification from the current mandate, never
+      // an attachment field called "answer". This is deliberately not citable.
+      const r=e.event.response
+      const clarification=wide&&!keptAnswer&&source?.effect==='private'&&source.action?.op==='ask'&&
+        e.event.type==='decision'&&object(r)&&r.state==='private'&&typeof r.answer==='string'&&!!r.answer.trim()
+      if(clarification)keptAnswer=true
+      else if(omit(e.seq,bytes))continue
+    }
     rows.unshift(record)
     used+=bytes
   }
-  return {rows,valid,repeated}
+  const checkpoint=omitted.length?{omitted:omitted.length,
+    reads:recentMessages(omitted,3000,item=>encode(item).length+1),
+    scope:'这些读取因长度限制已移出原文。索引只帮助定位，不是证据。确需其内容时在现行授权内补读，不能凭索引推断。'}:undefined
+  return {rows,valid,repeated,checkpoint}
 }
 // Continuity is confined to the active grant. A successful refresh may be
 // needed for a before/after comparison. Only its latest result can be cited
@@ -402,13 +456,13 @@ export function priorReadings(state:AgencyState,current:Set<number>,caps:Capabil
   let remaining=10000
   for(let i=state.entries.length-1;i>0&&history.length<4;i--){
     const e=state.entries[i]
-    if(e.seq<(state.evidenceFrom??1))break
+    if(e.seq<Math.max(state.contextFrom??1,state.evidenceFrom??1))break
     if(!e.resultFor)continue
     const source=state.entries[e.resultFor-1]
     if(source.retired||source.effect!=='read'||!source.action||!source.readerHash)continue
     const op=source.action.op,r=e.event.response
     if(denied.has(op)||!object(r))continue
-    if('denied' in r||r.state==='rejected'||r.state==='cancelled'||active.get(op)!==source.readerHash){
+    if(revoked(r)||active.get(op)!==source.readerHash){
       denied.add(op)
       continue
     }
@@ -433,7 +487,7 @@ export function auditPrior(state:AgencyState,valid:Set<number>){
   const pending=unacknowledged(state)
   const unresolved=pending.filter(e=>e.effect&&isMutation(e.effect)).map(e=>({seq:e.seq,op:e.action?.op}))
   const receipts=state.receipts.filter(r=>r.effect!=='read'&&r.effect!=='wait')
-    .map(r=>r.eventSeq<(state.evidenceFrom??1)?{op:r.op,effect:r.effect,status:r.status}:
+    .map(r=>r.eventSeq<(state.evidenceFrom??1)||withdrawnBasis(state,state.entries[r.actionSeq-1])?{op:r.op,effect:r.effect,status:r.status}:
       r.settled?{...r,settled:{previous:r.settled.status}}:r)
   const noData=state.entries.filter(e=>valid.has(e.seq)&&e.resultFor&&
     state.entries[e.resultFor-1]?.effect==='read'&&object(e.event.response)&&success(e.event.response)&&
@@ -461,7 +515,7 @@ export function concurrentUpdate(state:AgencyState){
   }
   return false
 }
-export function previousIssue(state:AgencyState,action:AgencyAction,effect:Effect,cap?:Capability){
+export function previousIssue(state:AgencyState,action:AgencyAction,effect:Effect,cap?:Capability,planned=false){
   const signature=hash(action)
   if(effect!=='wait'&&unacknowledged(state).length)return '仍在等待上次执行结果，暂不能分派另一步。'
   if(isMutation(effect)){
@@ -483,7 +537,7 @@ export function previousIssue(state:AgencyState,action:AgencyAction,effect:Effec
     }))
       return '这个动作已有受理记录，不要重复。'
   }
-  if(effect==='read'){
+  if(effect==='read'&&!planned){
     let same=0
     for(let i=state.entries.length-1;i>=0;i--){
       const e=state.entries[i]
@@ -495,4 +549,19 @@ export function previousIssue(state:AgencyState,action:AgencyAction,effect:Effec
     }
     if(same>=2)return '同一范围已重复读取，等待新的事件或改用其他合法证据。'
   }
+}
+
+// Count consecutive identical requests inside a single grant. Fresh pages
+// have different arguments and do not count toward a repeat reminder.
+export function consecutiveReads(state:AgencyState){
+  let prior='',count=0
+  for(let i=state.entries.length-1;i>=0;i--){
+    const e=state.entries[i]
+    if(e.seq<(state.evidenceFrom??1)||e.event.type!=='decision'||!e.resultFor)break
+    const src=state.entries[e.resultFor-1]
+    if(src.effect!=='read'||src.retired||!src.actionHash||prior&&prior!==src.actionHash)break
+    prior=src.actionHash
+    count++
+  }
+  return count
 }

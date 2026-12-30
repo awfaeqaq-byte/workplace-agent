@@ -37,8 +37,13 @@ export function catalogFor(catalog:Capability[]){
     }
     if(cap.exactEvidencePaths&&(!cap.evidencePaths||cap.exactEvidencePaths.some(p=>cap.evidencePaths!.includes(p))))
       throw Error('整行依据与普通字段必须分别声明。')
-    if(cap.checkedText&&(typeof cap.checkedText!=='string'||!Object.hasOwn(cap.inputSchema.properties,cap.checkedText)))
+    if(cap.checkedText!==undefined&&(typeof cap.checkedText!=='string'||!cap.checkedText.trim()||!Object.hasOwn(cap.inputSchema.properties,cap.checkedText)))
       throw Error('没有声明待核验字段。')
+    if(cap.completeWhen!==undefined){
+      const rule=cap.completeWhen
+      if(cap.effect!=='deliver'||!object(rule)||typeof rule.field!=='string'||typeof rule.equals!=='string'||
+        !rule.field.trim()||!rule.equals.trim()||!Object.hasOwn(cap.inputSchema.properties,rule.field))throw Error('缺少有效的完成条件字段。')
+    }
     if(cap.equivalence!==undefined){
       const rule=cap.equivalence
       const fields=cap.inputSchema.properties
@@ -48,7 +53,7 @@ export function catalogFor(catalog:Capability[]){
          (rule.requestId!==undefined&&typeof rule.requestId!=='string'))
         throw Error('动作等价约束无效。')
       const keys=[...(rule.trim??[]),...(rule.requestId===undefined?[]:[rule.requestId])]
-      if(!keys.length||new Set(keys).size!==keys.length||keys.some(k=>typeof k!=='string'||forbidden(k)||
+      if(!keys.length||new Set(keys).size!==keys.length||keys.some(k=>typeof k!=='string'||!k.trim()||forbidden(k)||
         !Object.hasOwn(fields,k)||!object(fields[k])||fields[k].type!=='string')||
         (rule.requestId!==undefined&&rule.requestId===cap.checkedText))throw Error('动作等价约束缺少有效字段。')
     }
@@ -84,6 +89,7 @@ export function proposalSchema(commands:Catalog){
     return {...cap.inputSchema,properties:{op:{type:'string',enum:[cap.name]},...(properties as object)},
       required:['op',...(Array.isArray(required)?required:[])]}
   })
-  return {type:'object',additionalProperties:false,properties:{criteria:list,pending:list,facts:list,basis,expected:text,action:{anyOf}},
+  const pending={...list,description:'只有在当前已见回执之后仍缺的业务条件。已有材料满足要求时为 []。本次动作、等待本次动作的回执、前一次格式纠错均不算未决条件。'}
+  return {type:'object',additionalProperties:false,properties:{criteria:list,facts:list,basis,expected:text,action:{anyOf},pending},
     required:['criteria','pending','facts','basis','expected','action']}
 }

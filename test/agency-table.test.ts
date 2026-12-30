@@ -5,6 +5,47 @@ import {catalogFor,issueFor} from '../server/agency/catalog.ts'
 import type {AgencyAction} from '../shared/agency.ts'
 import {recordListIssue} from '../server/agency/table.ts'
 
+test('工具发现 · 多句正文不能把首句当成表头，保留明确的单列表格',()=>{
+  for(const text of ['快递已到楼下。\n签收人待查。','Order is pending.\nCheck again.'])
+    assert.deepEqual(tableCapabilities(text),[])
+  for(const text of ['工资\n10\n22','[{"分类":"已送达。"},{"分类":"已撤销。"}]'])
+    assert.ok(tableCapabilities(text).some(t=>t.name==='summarize_table'))
+})
+
+test('自定义字段 · 计算时就告知无法使用的拼接标题，保留原始方向与明确指定的字段',()=>{
+  const raw='批次,仓\nA,甲\nB,乙'
+  const a={op:'compare_sets',keys:['批次'],left:[{column:'仓',value:'甲'}],right:[{column:'仓',value:'乙'}],
+    names:{leftOnlyKeys:'甲仓待盘批次',rightOnlyKeys:'待查'}}
+  const projection=operateTable(raw,a,'核对甲仓与乙仓批次，乙仓单独出现的键标作待查。')
+  assert.deepEqual(projection.named,[{field:'rightOnlyKeys',heading:'待查',metric:'仅右侧的键'}])
+  assert.match(String(projection.notice),/未启用/)
+  assert.deepEqual(projection.reportLines,['仅左侧的键=A','仅右侧的键=B'])
+  assert.deepEqual(projection.namedLines,['待查=B'])
+  const typed=operateTable(raw,{...a,names:{leftUnique:'件数',leftOnlyKeys:'甲独有',rightOnlyKeys:'乙独有'}},
+    '只列件数、甲独有、乙独有')
+  assert.deepEqual(typed.namedLines,['件数=1','甲独有=A','乙独有=B'])
+  assert.equal(operateTable(raw,a,'不设置标题').namedLines,undefined)
+})
+
+test('统计投影 · 本人只要指定指标时，原始计算结果和整行凭证都不夹带其他指标',()=>{
+  const text='仓,体积,单位\n南,7.5,升\n南,3.6,升\n北,125,毫升'
+  const catalog=catalogFor(tableCapabilities(text))
+  const query={op:'summarize_table',group:['仓'],value:'体积',unit:'单位',metrics:['max']}
+  assert.equal(issueFor(query,catalog),undefined)
+  const r=operateTable(text,query)
+  assert.deepEqual(r.rows,[{key:['南'],unit:'升',max:'7.5'},{key:['北'],unit:'毫升',max:'125'}])
+  assert.deepEqual(r.statements,['["南"] · 最大值=7.5 "升"','["北"] · 最大值=125 "毫升"'])
+  assert.doesNotMatch(JSON.stringify(r.reportLines),/行数|最小值|合计|undefined/)
+  const multi=operateTable(text,{...query,metrics:['min','sum']})
+  assert.match(JSON.stringify(multi.reportLines),/体积合计=11\.1 升.*体积最小值=3\.6 升/)
+  assert.doesNotMatch(JSON.stringify(multi.reportLines),/行数|最大值|undefined/)
+  for(const metrics of [[],['sum','sum'],['median'],['count','illegal']]){
+    assert.ok(issueFor({...query,metrics},catalog))
+    assert.ok(operateTable(text,{...query,metrics}).error)
+  }
+  assert.ok(operateTable(text,{op:'summarize_table',metrics:['max']}).error)
+})
+
 test('JSON 台账保留原始数值含义，重键和非安全的数字不得按整数放行',()=>{
   const query={op:'summarize_table',value:'q'}
   for(const record of ['{"q":1,"q":2}','{"q":1,"\\u0071":"3"}','{"q":1.0000000000000001}',

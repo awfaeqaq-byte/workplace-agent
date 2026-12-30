@@ -135,7 +135,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
   const paired=registerCodexAccess(app,instance)
   const desktop=registerDesktop(app,pool,auth,paired,instance)
   registerPeers(app,pool,auth,paired)
-  const workspaces=registerAssistant(app,pool,auth,paired,!!desktop)
+  const workspaces=registerAssistant(app,pool,auth,paired,!!desktop,agency)
   await registerTeam(app,pool,auth,{key:cookieId,secure:!!proxy,expire:s=>{
     meetings.expire(s)
     return workspaces.expire(s)

@@ -61,6 +61,17 @@ test('工作区规划 · 从工具结果逐步选择，执行失败后换方法�
   assert.deepEqual(await decide(input,signal,infer),action('finish','','页面显示北京晴。'))
 })
 
+test('工作区规划 · 长工具回执保留开头与末尾，先过滤再节选，不切断 Unicode 字符',async()=>{
+  const {infer,calls}=scripted(finish)
+  const result='来源是报价表\n'+'📎'.repeat(2000)+'\n最后一行有缺口。'
+  await decide(fixture({history:[{action:action('read'),result}]}),signal,infer)
+  const row=JSON.parse(calls[0][0][1].content).本轮执行记录[0]
+  assert.equal(row.工具,'read')
+  assert.match(row.结果,/来源是报价表[\s\S]*省略[\s\S]*最后一行有缺口/)
+  assert.ok(row.结果.isWellFormed())
+  assert.ok(Array.from(row.结果).length<=1700)
+})
+
 test('工作区规划 · 观察区分真实执行与交还、纠正标记，状态不受正文影响',async()=>{
   const {infer,calls}=scripted(finish)
   await decide(fixture({history:[
@@ -82,7 +93,50 @@ test('工作区规划 · 最近五步之外的读取仍有效，提示只列待�
     files:['a.txt','b.txt','report.txt','other.txt'].map(name=>({name,size:3}))}),signal,infer)
   const obs=JSON.parse(calls[0][0][1].content)
   assert.equal(obs.尚未读取的指定输入,'b.txt')
+  assert.deepEqual(obs.较早的指定输入,[{文件:'a.txt',原文节选:'A'}])
   assert.equal(obs.已执行步数,1)
+})
+
+test('工作区规划 · 仅提到禁止读取的文件时，不把旧内容带回观察',async()=>{
+  const {infer,calls}=scripted(ask)
+  await decide(fixture({goal:'不要读 private.txt，请列出其余可以查看的文件。',allowed:['read_file','ask'],
+    files:['private.txt','public.txt'].map(name=>({name,size:5})),
+    history:[{action:action('read_file','private.txt'),result:'旧授权可见的机密内容',outcome:'ok'}]}),signal,infer)
+  assert.doesNotMatch(calls[0][0][1].content,/旧授权可见的机密内容/)
+})
+
+test('交还后需要新读取，指定长文件名不会意外打开同后缀的旁支文件',async()=>{
+  const files=['data.txt','a.txt','b.txt'].map(name=>({name,size:12}))
+  const {calls,infer}=scripted(ask,ask)
+  const history:PlanInput['history']=[{action:action('read_file','data.txt'),result:'失效的原内容',outcome:'ok'},
+    {action:action('read'),source:'handoff',result:'已交还'}]
+  await decide(fixture({goal:'重新比较 data.txt 和 b.txt，不要读 a.txt',files,history,allowed:['read_file','ask']}),signal,infer)
+  assert.doesNotMatch(calls[0][0][1].content,/失效的原内容/)
+  assert.equal(JSON.parse(calls[0][0][1].content).尚未读取的指定输入,'data.txt\nb.txt')
+  await decide(fixture({goal:'重新比较 data.txt 和 b.txt',files:[],historyFiles:files,history,allowed:['ask']}),signal,infer)
+  assert.deepEqual(variants(calls[1][1].jsonSchema).map(c=>c.properties.tool.const),['ask'])
+  assert.doesNotMatch(calls[1][0][1].content,/失效的原内容/)
+})
+
+test('指定多个输入时读齐再开放写入，旧权限和失败操作不生成有效节选',async()=>{
+  const input=fixture({goal:'分别查看 a.txt、b.txt，汇总并保存为结果.md',
+    files:['a.txt','b.txt','other.txt'].map(name=>({name,size:5})),allowed:['read_file','write_file','ask','finish']})
+  input.history=[{action:action('read_file','a.txt'),result:'A',outcome:'ok'},
+    {action:action('read_file','b.txt'),result:'失效数据',outcome:'failed'},
+    {action:action('read_file','other.txt'),result:'无关资料',outcome:'ok'}]
+  for(let i=0;i<6;i++)input.history.push({action:action('read'),result:'补充',source:'correction'})
+  const {infer,calls}=scripted(ask,ask,ask)
+  await decide(input,signal,infer)
+  assert.doesNotMatch(calls[0][0][1].content,/失效数据|无关资料/)
+  assert.ok(!variants(calls[0][1].jsonSchema).some(x=>x.properties.tool.const==='write_file'))
+  input.history.push({action:action('read_file','b.txt'),result:'B',outcome:'ok'})
+  await decide(input,signal,infer)
+  assert.ok(variants(calls[1][1].jsonSchema).some(x=>x.properties.tool.const==='write_file'))
+  input.allowed=['ask']
+  await decide(input,signal,infer)
+  const limited=JSON.parse(calls[2][0][1].content)
+  assert.equal(limited.较早的指定输入,undefined)
+  assert.equal(limited.本轮执行记录.at(-1).结果,'〔当前范围不含此文件〕')
 })
 
 test('工作区规划 · 缺资料时询问，再依据补充内容继续；普通对话可直接结束',async()=>{

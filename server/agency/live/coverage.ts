@@ -1,6 +1,6 @@
 import type {AgencyAction,AgencyState,Bag} from '../../../shared/agency.ts'
 import {hash,object} from '../json.ts'
-import {differenceLabels,differenceRows,metricLabels,statements,summaryLine} from '../table.ts'
+import {differenceLabels,differenceRows,hasSelection,metricLabels,requestedSelection,statements,summaryLine} from '../table.ts'
 import {table} from '../../tabular.ts'
 
 // Coverage and actual evidence must refer to the same read. Neither a page
@@ -86,19 +86,46 @@ function citedReads(state:ReadState){
   }
   return out
 }
+// Explain the type of a failed heading binding without suggesting a new
+// value or inferring direction from the proposed answer. Recompute before
+// retrying, so a second delivery can never repair the contract by itself.
+export function comparisonRecovery(state:ReadState,body:string,goal:string){
+  const compared=citedReads(state).filter(read=>read.op==='compare_sets')
+  if(!compared.length)return
+  const bindings=new Map<string,string>()
+  for(const {result} of compared)if(Array.isArray(result.named))for(const n of result.named){
+    if(!object(n)||typeof n.heading!=='string'||typeof n.metric!=='string'||!goal.includes(n.heading))continue
+    bindings.set(n.heading,n.metric+(integer(n.value)?'（计数）':'（键原值）'))
+  }
+  const standard=new Set([...Object.values(metricLabels),...Object.values(differenceLabels)])
+  const headings=body.split(/\r?\n/).flatMap(line=>{
+    const split=line.indexOf('='),label=line.slice(0,split).trim()
+    return split>0&&label.length<=40&&goal.includes(label)&&!standard.has(label)?[label]:[]
+  })
+  if(!headings.length)return
+  return {reason:'unverified_mapping',op:'compare_sets',
+    current:[...new Set(headings)].slice(0,12).map(heading=>({heading,issuedAs:bindings.get(heading)??'没有映射'})),
+    instruction:'正文与标题所绑定的计数或原值不符。先检查列名、方向和结果类型。若绑定错误，保持筛选和组合键，再次调用 compare_sets 修正 names，逐个列键须用 leftOnlyKeys、rightOnlyKeys、leftRepeatedKeys、rightRepeatedKeys，不能用计数字段。依据新页 namedLines 交付，不能只改引用重交。'}
+}
+
 // Keep the operation and actual scope alongside the owner's receipt. A display
 // alias is not the name of a field in the source document.
 export function calculationNotes(state:ReadState){
   const notes=new Set<string>()
+  const describe=(conditions:unknown[])=>conditions.filter(object).map(item=>
+    JSON.stringify(item.column)+(item.not?' 不等于 ':' = ')+JSON.stringify(item.value)).join(' 且 ')
   for(const {op,args,result:r} of citedReads(state)){
     if(op!=='summarize_table'&&op!=='compare_sets')continue
     if(!integer(r.matched)||!integer(r.totalRows))continue
     if(op==='summarize_table'){
       const value=typeof args.value==='string'?'统计列「'+args.value+'」':'记录计数'
       notes.add(value+' · 匹配 '+r.matched+' / '+r.totalRows+' 行')
+      if(Array.isArray(args.where)&&args.where.length)notes.add('统计筛选 '+describe(args.where))
     }else{
       if(!object(r.left)||!object(r.right))continue
       notes.add('集合对比 · 覆盖 '+r.matched+' / '+r.totalRows+' 行 · 左侧去重 '+String(r.left.unique)+'，右侧去重 '+String(r.right.unique))
+      if(Array.isArray(args.left)&&Array.isArray(args.right))
+        notes.add('左侧筛选 '+describe(args.left)+' · 右侧筛选 '+describe(args.right))
       if(Array.isArray(r.named))for(const entry of r.named){
         if(object(entry)&&typeof entry.heading==='string'&&typeof entry.metric==='string')
           notes.add(entry.heading+' 对应「'+entry.metric+'」'+(integer(entry.value)?' '+entry.value:''))
@@ -273,7 +300,7 @@ export function matchesTableText(state:ReadState,text:string,body:string,goal=''
 }
 
 // Give a recovery path, never a value the caller has not already read.
-export function coverageGap(state:ReadState,length:number):CoverageGap|undefined{
+export function coverageGap(state:ReadState,length:number,goal=''):CoverageGap|undefined{
   const reads=new Map<string,Series>()
   const mustCover=new Set<string>()
   const needsRaw=new Set<string>()
@@ -294,24 +321,26 @@ export function coverageGap(state:ReadState,length:number):CoverageGap|undefined
     const linked=refs.some(b=>b.event===e.seq)
     const summary=op==='summarize_table'&&linked
     const comparison=op==='compare_sets'&&linked
-    if(!raw&&(!integer(r.matched)||r.matched===0||r.matched!==r.totalRows)){
-      if(summary)return {reason:'partial_summary',op,
-        instruction:'匹配范围不全。筛选小计不能证明全表完成，只有委托要求全表结果时才去除筛选重新计算并引用。'}
-      if(op!=='compare_sets')continue
-    }
+    const scoped=summary&&hasSelection(goal)
+    if(summary&&(!integer(r.matched)||!integer(r.totalRows)||r.matched===0||r.matched>r.totalRows||
+      (scoped||r.matched!==r.totalRows)&&!requestedSelection(goal,params.where)))
+      return {reason:'partial_summary',op,instruction:scoped?
+        '本次统计与本人写明的筛选范围不符。请完整核对每个等值条件和实际匹配行，不可移除条件或用全表合计代替。':
+        '匹配范围不全。筛选小计不能证明全表完成，只有委托要求全表结果时才去除筛选重新计算并引用。'}
+    if(op==='inspect_table'&&(!integer(r.matched)||r.matched===0||r.matched!==r.totalRows))continue
     const count=raw?typeof r.content==='string'?r.content.length:-1:Array.isArray(r.rows)?r.rows.length:-1
     if(count<0||offset+count>total)continue
     const key=hash([op,params,r.source??'',total])
     if(summary||comparison)mustCover.add(key)
     if(raw)rawReads.add(key)
-    if(op==='compare_sets'&&r.matched!==r.totalRows)needsRaw.add(key)
+    if(scoped||(op==='compare_sets'||summary)&&r.matched!==r.totalRows)needsRaw.add(key)
     const g:Series=reads.get(key)??{op,total,ranges:[],cited:false,incomplete:false}
     // Mixed scopes, repeated pages or examples from another query must never
     // fill a gap in this coverage record.
     if(op==='compare_sets'&&(r.coverage!=='all_keys'||r.overlap!==0||
         !object(r.left)||!object(r.right)||!r.left.unique||!r.right.unique||
         Array.isArray(r.rows)&&r.rows.some(v=>object(v)&&v.refsTruncated===true)))g.incomplete=true
-    const exact=(summary||comparison)?['statements','reportLines'].flatMap(name=>
+    const exact=(summary||comparison)?['statements','reportLines','namedLines'].flatMap(name=>
       e.exactEvidencePaths?.includes(name)&&Array.isArray(r[name])?r[name]:[]):[]
     if(refs.some(b=>b.event===e.seq&&!!b.quote.trim()&&
       (matches(content(op,r),b.quote.trim())||exact.includes(b.quote.trim())))){
@@ -321,7 +350,7 @@ export function coverageGap(state:ReadState,length:number):CoverageGap|undefined
     }
     reads.set(key,g)
   }
-  // A full raw page cannot promote a subtotal or an unfinished group series.
+  // A full raw page cannot promote an unrequested subtotal or an unfinished group series.
   const complete=(key:string)=>spansWhole(reads.get(key)!)
   const fullSource=[...rawReads].some(complete)
   // Excluded rows of a comparison require a separate complete original. No
@@ -335,7 +364,7 @@ export function coverageGap(state:ReadState,length:number):CoverageGap|undefined
     if(needsRaw.has(key)&&!fullSource){
       const offset=Math.max(0,...[...rawReads].map(k=>firstGap(reads.get(k)!)))
       return {reason:'missing_original',op:'read_source',offset,
-        instruction:'集合比较未覆盖全部原始行。还需用 read_source 核对原文至末页，已读页无需重查。提交时同时引用原文每页及对比每页的实际原值。'}
+        instruction:'计算未覆盖全部原始行。还需用 read_source 核对原文至末页，已读页无需重查。提交时同时引用原文每页及计算每页的实际原值。'}
     }
   }
   if([...reads.keys()].some(key=>!needsRaw.has(key)&&complete(key)))return
@@ -353,21 +382,32 @@ export function coversSource(state:ReadState,length:number){
 // Reading all pages is necessary, but says nothing about the scope of what
 // the owner will get. Apply the same projection to every row of a group and
 // every member of a selected set. The prose review still checks user intent.
-export function outputGap(state:ReadState,body:string,goal:string,scope:unknown){
+export function outputGap(state:ReadState,body:string,goal:string,scope:unknown,text?:string){
   const lines=new Set(body.split(/\r?\n/).map(s=>s.trim()))
   const groups:Set<number>[]=[]
   const reads=citedReads(state)
   const pureSummary=reads.length>0&&reads.every(r=>r.op==='summarize_table')
-  if(pureSummary){
+  if(pureSummary||reads.some(r=>r.op==='summarize_table'&&r.result.matched!==r.result.totalRows)){
     const permitted=new Set<string>()
     for(const {result:r} of reads)for(const list of [r.statements,r.reportLines])
       if(Array.isArray(list))for(const line of list)if(typeof line==='string')permitted.add(line)
     if([...lines].some(line=>line&&!permitted.has(line)))
       return '只有统计依据时，请只交付所选凭证行，不加标题或额外断言。另有事实需说明时先核实并引用原始资料。'
   }
-  if(reads.length&&reads.every(r=>r.op==='inspect_table')){
-    let anchored=false
-    for(const {result:r} of reads){
+  // Literal reading must not be an escape hatch from the row-level proof
+  // required by inspect_table. Reconstruct only the ranges actually cited.
+  if(reads.length&&reads.every(r=>r.op==='inspect_table'||r.op==='read_source')){
+    const tables=reads.filter(r=>r.op==='inspect_table').map(r=>r.result)
+    if(text&&reads.some(r=>r.op==='read_source')){
+      let sheet
+      try{sheet=observedRecords(text,reads)}catch{/* Prose is not a table. */}
+      if(sheet&&sheet.keys.length>1&&new Set(sheet.keys).size===sheet.keys.length&&
+        sheet.body.every(row=>row.values.length===sheet.keys.length)){
+        tables.push({columns:sheet.keys,rows:sheet.body})
+      }
+    }
+    let anchored=!tables.length
+    for(const r of tables){
       const headers=r.columns
       if(!Array.isArray(headers)||!Array.isArray(r.rows))continue
       for(const row of r.rows){
@@ -379,7 +419,7 @@ export function outputGap(state:ReadState,body:string,goal:string,scope:unknown)
         if(values.some((v,i)=>!!v&&[...lines].some(line=>line.endsWith(headers[i]+'='+v))))anchored=true
       }
     }
-    if(!anchored)return '仅凭表格明细不能交付无对应字段的结论。请给出原行或带列名的原值。统计与比较结论请先用计算工具核实。'
+    if(!anchored)return '仅凭表格明细不能交付无对应字段的结论。只摘录时请给出原行或带列名的原值。统计请用 summarize_table，对照、重复或差异请用 compare_sets，按要求引用并复制计算工具签发的相应结果行。'
   }
   const required:{side:string;family:string;seen:boolean}[]=[]
   let hasSetResult=false

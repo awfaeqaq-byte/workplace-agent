@@ -1,0 +1,110 @@
+{
+  "upstream": {
+    "repo": "https://github.com/deepseek-ai/deepseek-harness",
+    "revision": "c66d0951286d8351e85186dc50d660ae2703ba4c",
+    "base": "packages/bundle/base/cordis.patch.yml",
+    "preset": "packages/bundle/web-app/presets/standard.patch.yml"
+  },
+  "loop": {
+    "maxParallelToolCalls": 10,
+    "actionLimit": null,
+    "requestLimit": null,
+    "turnTimeoutMs": null
+  },
+  "reminder": {
+    "thresholds": [
+      3,
+      5,
+      8
+    ],
+    "exclude": [
+      "todo_write",
+      "team_task_update",
+      "update_goal"
+    ],
+    "restartCountAfter": [
+      "wait_agent",
+      "job_output",
+      "ask_user_question"
+    ],
+    "argumentsPreviewChars": 500
+  },
+  "read": {
+    "readLimit": 2000,
+    "readMaxLineLength": 2000,
+    "readMaxBytes": 51200,
+    "readStreamMinSize": 10485760
+  },
+  "spill": {
+    "maxInlineTokens": 12500,
+    "charsPerToken": 4,
+    "blockOverhead": 4
+  },
+  "provider": {
+    "defaultContextWindow": 1000000,
+    "models": {
+      "deepseek-flash": {
+        "contextWindow": 1048576
+      },
+      "deepseek-v4-pro": {
+        "contextWindow": 1048576
+      }
+    },
+    "maxTokens": 256000,
+    "streamIdleTimeoutMs": 300000,
+    "thinking": "enabled",
+    "reasoningEffort": "high",
+    "marginTokens": 32768,
+    "marginRoomShare": 4,
+    "minRequestTokens": 1024
+  },
+  "routes": {
+    "tokenhub.tencentmaas.com": {
+      "deepseek/deepseek-flash": {
+        "contextWindow": 1024000,
+        "maxOutputTokens": 384000,
+        "source": "GET /v1/models, 2026-12-30"
+      }
+    }
+  },
+  "retry": {
+    "mode": "normal",
+    "maxRetries": 5,
+    "initialDelayMs": 500,
+    "maxDelayMs": 10000,
+    "jitterRatio": 0.1,
+    "retryableCodes": [
+      "EMPTY_RESPONSE",
+      "INVALID_TOOL_ARGUMENTS",
+      "RATE_LIMIT",
+      "SERVER",
+      "TIMEOUT",
+      "TRANSPORT"
+    ]
+  },
+  "compaction": {
+    "auto": true,
+    "thresholdRatio": 0.9,
+    "headroomTokens": 32768,
+    "retainTail": false,
+    "quoteRatio": 0.16,
+    "quoteTokens": 32768,
+    "quoteBeforeSummary": false,
+    "includeFailedToolCalls": false,
+    "maxTokens": 65536,
+    "minSummaryTokens": 16384,
+    "maxSummaryOmissions": 3,
+    "maxPressureFailures": 3,
+    "maxOverflowRetries": 1,
+    "summaryToolResultLimits": {
+      "thresholdChars": 2048,
+      "headChars": 1536,
+      "tailChars": 448
+    }
+  },
+  "overflowPruner": {
+    "thresholdChars": 8192,
+    "headChars": 4096,
+    "tailChars": 1024
+  }
+}
