@@ -5,7 +5,7 @@ import type {Economics,QuoteCheck} from '../../shared/discovery.ts'
 import {containsSubject} from './research-review.ts'
 import {checkSpecs} from './research-spec.ts'
 
-import {equipmentPrice,nonCurrentPrice,verify,ordered,negated,quoted,withdrawn,mergedSource,mergedRecord} from '../../shared/equipment-quote-terms.ts'
+import {equipmentPrice,nonCurrentPrice,verify,ordered,negated,quoted,withdrawn,mergedSource,mergedRecord,netTradeIn} from '../../shared/equipment-quote-terms.ts'
 export {equipmentPrice,nonCurrentPrice} from '../../shared/equipment-quote-terms.ts'
 
 type Reading={group:string;groupBy:string;field:string;value:number;unit:string}
@@ -14,7 +14,7 @@ type RecordCells=Record<string,string>
 type Candidate={amount:Amount;check:QuoteCheck}
 export type QuoteContext={
   tables:Map<LiveEvidence,ReturnType<typeof readTable>>
-  groupBy:string; deviceId:string; costIssue?:string
+  groupBy:string; deviceId:string; costIssue?:string; resaleIssue?:string
 }
 export function deviceIdentity(groupBy:string,group:string){
   const values=group.split(' / ')
@@ -35,8 +35,9 @@ function scoped(table:ReturnType<typeof readTable>,group:string):{record:number;
 
 // Do not read a later reduction from a withdrawn or future baseline. The
 // current row is checked separately at the actual investigation time.
-export function comparableQuoteHistory(cols:string[],values:string[][],dates:string[],unit:string){
-  if(!['元','万元','美元'].includes(unit)||dates.length!==values.length)return false
+export function comparableQuoteHistory(cols:string[],values:string[][],dates:string[],unit:string,prior:number[]){
+  if(!['元','万元','美元'].includes(unit)||dates.length!==values.length||
+    prior.length!==Math.min(values.length-1,10)||prior.some(n=>n<=0))return false
   const currency=unit==='美元'?'美元':'元'
   for(let i=Math.max(0,values.length-11);i<values.length-1;i++){
     const cells=Object.fromEntries(cols.map((key,j)=>[key,values[i][j]]))
@@ -189,9 +190,11 @@ export function reviewPrices(group:string,rows:Reading[],report:LiveRun,prior:Ec
     const {source,value,currency}=priced
     const v:Amount={source,value,currency,field:'公开新机报价',label:'['+source+'] '+priced.model+' 公开新机报价 '+value.toLocaleString('zh-CN')+currency}
     const item=check(source,undefined,'公开单价仅作条件试算，采购前须核实型号配置、税费和安装范围。',v)
-    const end=research?.sources.find(s=>s.source===source)?.quote?.asOf.match(/^有效至 (\d{4}-\d\d-\d\d)$/)?.[1]
+    const basis=research?.sources.find(s=>s.source===source)
+    const end=basis?.quote?.asOf.match(/^有效至 (\d{4}-\d\d-\d\d)$/)?.[1]
     if(end)item.validTo=end
-    candidates.push({amount:v,check:item})
+    if(basis&&netTradeIn(basis.line))item.detail='公开报价涉及以旧换新或残值抵扣，请核实抵扣前的单价。'
+    else candidates.push({amount:v,check:item})
   }
   const valid=candidates.filter(({amount:v,check:c})=>{
     const objection=withdrawal(docs,v,group,tables)

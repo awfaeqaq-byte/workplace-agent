@@ -1,14 +1,14 @@
 import {useState} from 'react'
 import {Bot,Clock3,ShieldCheck} from 'lucide-react'
 import {peerClarification,peerFollowUps,type PeerAutonomy,type PeerAutonomyCommand,type PeerAutonomyItem,type PeerFollowUp} from '../shared/peer-autonomy.ts'
-import type {PeerSource} from '../shared/peer-work.ts'
+import type {PeerSource,PeerWork} from '../shared/peer-work.ts'
 import type {Ticket} from './PeerPanel.tsx'
 import {time} from './HandoffScope.tsx'
 import {Overlay} from './ui.tsx'
 import './peers.css'
 
 type Once={from:string;expires:number}
-export type AccessBox={autonomy?:PeerAutonomy;delegate?:Once;permit?:Once}
+export type AccessBox={autonomy?:PeerAutonomy;delegate?:Once&Pick<PeerWork,'mode'>;permit?:Once}
 type Run=(command:PeerAutonomyCommand)=>Promise<boolean>
 const scopes={
   question:'只介绍管家代号和能力',
@@ -31,12 +31,39 @@ export function peerAccess(box:AccessBox,name:string){
   const now=Date.now()
   const matching=(rule:Once)=>rule.from===name&&rule.expires>now
   const grant=box.autonomy?.grants.find(matching)
-  const once=[box.permit,box.delegate].find(rule=>rule&&matching(rule))
+  const once=box.permit&&matching(box.permit)?{expires:box.permit.expires,label:'已授权一次固定答复'}:
+    box.delegate&&matching(box.delegate)?{expires:box.delegate.expires,
+      label:box.delegate.mode==='receipt'?'已授权回传一次统计':'管家仅拟稿，由我答复'}:undefined
   const tasks=new Map(box.autonomy?.items.filter(i=>i.peer===name).map(i=>[i.id,i]))
   const full=(box.autonomy?.grants.filter(g=>g.expires>now).length??0)>=8
   return {grant,once,tasks,full}
 }
 type Access=ReturnType<typeof peerAccess>
+
+// The relay reports delivery and answers, never who read or wrote them.
+// Only this device's own progress can assign an incoming ticket to its agent.
+export type WorkState=Pick<PeerWork,'mode'|'status'>
+export function peerReplyState(t:Ticket,own:boolean,work?:WorkState,task?:PeerAutonomyItem){
+  if(t.status==='cancelled')return 'cancelled'
+  if(t.status==='answered')return 'answered'
+  if(own)return 'outgoing'
+  if(task?.state==='thinking'||work?.mode==='receipt'&&['queued','running','confirming','sending'].includes(work.status))return 'automatic'
+  return 'manual'
+}
+
+export function peerReplyLabel(t:Ticket,own:boolean,work?:WorkState,task?:PeerAutonomyItem){
+  switch(peerReplyState(t,own,work,task)){
+    case 'cancelled':return '已撤回'
+    case 'answered':return own?'对方已答复':task?.state==='sent'||work?.status==='sent'?'我的管家已答复':'已答复'
+    case 'outgoing':return t.question.startsWith('【委托】')?'等对方处理委托':'等对方或其授权管家答复'
+    case 'automatic':return '我的管家处理中'
+    case 'manual':
+      if(work?.status==='ready')return '草稿待我核对'
+      if(work?.status==='failed')return '调查未完成 · 待我答复'
+      if(work?.mode==='review'&&['queued','running','confirming'].includes(work.status))return '管家拟稿中 · 由我答复'
+      return '待我答复'
+  }
+}
 
 export function FollowChoice({value,change,disabled}:{value?:PeerFollowUp;change:(v?:PeerFollowUp)=>void;disabled:boolean}){
   return <select className="pa-follow" aria-label="自动追问" value={value??''} disabled={disabled}
@@ -56,7 +83,7 @@ export function FollowPreview({topic}:{topic:PeerFollowUp}){
 }
 
 const taskLabels={
-  waiting:'等待澄清',thinking:'管家处理中',sent:'已发送',review:'请你处理',done:'已有答复',stopped:'已停止',
+  waiting:'等待确认',thinking:'管家处理中',sent:'已发送',review:'请你处理',done:'已有答复',stopped:'已停止',
 } satisfies Record<PeerAutonomyItem['state'],string>
 
 export function PeerProgress({task,busy,run,viewNext}:{task:PeerAutonomyItem;busy:boolean;run:Run;viewNext?:()=>void}){
@@ -151,7 +178,7 @@ function Grant({name,self,access:{grant,once,full},target,tickets,run,busy}:Sett
         onClick={()=>void run({op:'stopAutonomy',id:grant.id})}>撤销授权</button>
     </div>
   </>
-  if(once)return <p>已为 {name} 设置一次性答复或调查，{time(once.expires)} 到期。请先在「小组管家」撤销原授权。</p>
+  if(once)return <p>{once.label}。对 {name} 的一次性授权将于 {time(once.expires)} 到期。要开启自主协作，请先在「小组管家」撤销原授权。</p>
   if(full)return <p>已有 8 位联系人开启自主协作。请先在「小组管家」撤销一项授权。</p>
   if(target&&!available)return <p role="status">这条来信已变化，未新增授权。请返回核对。</p>
   return <>

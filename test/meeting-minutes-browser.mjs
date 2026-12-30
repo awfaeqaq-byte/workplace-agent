@@ -178,7 +178,8 @@ await withTestWorkbench(async({p,ctx,browser,root,btn,clip,api,settled})=>{
   await p.getByLabel(/我已获准将本场/).check()
   await btn('邀请入会').click()
   await btn('结束并生成纪要').waitFor()
-  assert.equal(await p.getByRole('button',{name:/共享会议声音/}).getAttribute('aria-pressed'),'true')
+  const mac=await p.evaluate(()=>/Mac/.test(navigator.platform)&&navigator.maxTouchPoints<2)
+  assert.equal(await p.getByRole('button',{name:mac?/Mac 应用.*腾讯会议/:/共享会议声音/}).getAttribute('aria-pressed'),'true')
   const first=(await api('meetings')).room
   const sample='林岚：会议决定分两批交付。\n许宁：我明天下午三点前核对库存。\n许宁：更正，库存改到后天下午四点。\n周怡：如果审批通过，我会提交报告。\n李然：是否允许提前交货？'
   await p.getByLabel('追加定稿字幕').fill(sample)

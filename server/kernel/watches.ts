@@ -8,7 +8,7 @@ import {fail,setScope,tx,type Client,type Context} from '../store.ts'
 import {readWorkFile} from '../agent/files.ts'
 import {cleanResponse,hash} from './catalog.ts'
 import {safeReason} from './agent.ts'
-import {sourceData,trialCode} from './sandbox.ts'
+import {missingColumns,sourceData,trialCode} from './sandbox.ts'
 import {now,owned,scope,checkSkill,checkSource,currentWatchOutput} from './store.ts'
 import {priorRequest,registerRequest} from './request-keys.ts'
 
@@ -212,8 +212,8 @@ export async function checkNextWatch(pool:Pool,signal:AbortSignal,tried:string[]
     signal.throwIfAborted()
     const {sk,bytes}=material
     const text=cleanResponse(bytes.toString('utf8'))
-    const headers=sourceData(text).headers
-    if(sk.columns.some(h=>!headers.includes(h)))fail(422,'文件缺少已使用的字段，自动复算已暂停。')
+    const missing=missingColumns(sk.columns,sourceData(text).headers)
+    if(missing)fail(422,'自动复算已暂停。文件'+missing)
     const {output}=await trialCode(sk.body,text,sk.examples??[],signal)
     const value=JSON.stringify(output)
     const digest=hash(output)

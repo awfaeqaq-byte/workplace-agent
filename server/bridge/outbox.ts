@@ -49,10 +49,10 @@ export async function preview(c:Client,s:Context,service:Connector|undefined,p:P
   await audit(c,id,'已生成预览，未发送')
   return id
 }
-async function deliver(pool:Pool,service:Connector,action:Action,method:'POST'|'GET'){
+async function deliver(pool:Pool,service:Connector,action:Action,method:'POST'|'GET',stop?:AbortSignal){
   // Only an explicit preview -> sending transition can reach POST. The
   // transaction is committed before I/O. A crash leaves a GET-only record.
-  const result=await request(service,action,method)
+  const result=await request(service,action,method,stop)
   // A failed poll says nothing about a previous acknowledgement of receipt.
   // Only a matched terminal response can replace that evidence.
   const retained=action.status==='pending'&&result.status==='unknown'
@@ -138,7 +138,7 @@ async function claimPoll(pool:Pool,service:Connector,owner:Owner){
         const {rows:[item]}=await c.query<Action>(`UPDATE bridge_out SET rev=rev+1,claimed_by=$2,
           next_at=clock_timestamp()+interval '30 seconds'
           WHERE id=$1 RETURNING `+projection+',tenant,scope,endpoint,source_rev',[owner.id,service.worker])
-        if(item)await audit(c,item.id,'后台按原动作号查询，不重新提交')
+        if(item)await audit(c,item.id,'已登记后台按原动作号查询，不重新提交')
         return item
       })
     }catch(error){
@@ -211,7 +211,9 @@ export function recover(pool:Pool,service:Connector,health?:RuntimeHealth){
         [service.endpoint,early,service.actors.map(a=>'live-'+a),service.kinds,service.tenant??null,service.worker])
       await processReceipts(rows,signal,progress,async owner=>{
         const item=await claimPoll(pool,service,owner)
-        if(item)await deliver(pool,service,item,'GET')
+        // Shutdown may have started during the claim. Only background
+        // reads are cancellable. Keep the receipt and the original grant.
+        if(item)await deliver(pool,service,item,'GET',signal)
       })
     }
   })

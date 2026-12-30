@@ -95,3 +95,6 @@
   .pc-footer{padding-block:4px}
   .pc-privacy{display:none}
 }
+.pc-state a{font-size:13px;color:var(--green);font-weight:550;padding:3px 6px;text-underline-offset:3px}
+.pc-state a:hover{text-decoration:underline}
+.pc-mine .pc-state{justify-content:flex-end}

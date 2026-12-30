@@ -1,6 +1,6 @@
 import {strict as assert} from 'node:assert'
 import test from 'node:test'
-import {webIntent,webTask} from '../shared/web-intent.ts'
+import {matchesSearchSite,proposedHomepage,webIntent,webTask} from '../shared/web-intent.ts'
 
 test('网页直达 · 区分打开首页与指定 B 站站内检索',()=>{
   for(const text of [
@@ -10,6 +10,39 @@ test('网页直达 · 区分打开首页与指定 B 站站内检索',()=>{
     '在 B 站搜 编程入门 JS','打开bilibili搜索 编程入门 JS','请帮我在哔哩哔哩上搜索 编程入门 JS',
     '用浏览器打开B站，然后搜索 编程入门 JS','打开 B 站并搜索编程入门 JS','在 B 站官网搜搜 编程入门 JS',
   ])assert.deepEqual(webIntent(text),{kind:'open',target:'https://search.bilibili.com/all?keyword='+encodeURIComponent('编程入门 JS')},text)
+})
+
+test('网页直达 · 快手中英文名称与云电脑指向同一首页，不改写否定和指定引擎',()=>{
+  for(const text of ['打开快手','请打开快手网页版','打开 Kuaishou','去快手看看']){
+    assert.deepEqual(webIntent(text),{kind:'open',target:'https://www.kuaishou.com/'},text)
+  }
+  assert.equal(webIntent('不要打开快手'),null)
+  assert.deepEqual(webIntent('用百度搜快手'),{kind:'search',target:'快手'})
+})
+
+test('站点授权 · 指定搜索位置时，检索词中的站名不能授权另一平台',()=>{
+  for(const [goal,host] of [['在百度搜索快手','www.baidu.com'],['在B站搜索快手','www.bilibili.com'],
+    ['在 www.bilibili.com 搜索快手','www.bilibili.com'],['用快手检索百度','www.kuaishou.com']]){
+    const other=host==='www.kuaishou.com'?'www.baidu.com':'www.kuaishou.com'
+    assert.equal(matchesSearchSite(goal,host),true,goal)
+    assert.equal(matchesSearchSite(goal,other),false,goal)
+    assert.equal(proposedHomepage(goal,'https://'+other+'/'),undefined,goal)
+    assert.equal(proposedHomepage(goal,'https://'+host+'/'),'https://'+host+'/',goal)
+  }
+  assert.equal(matchesSearchSite('在 kuaishou.com.example.org 搜索露营','www.kuaishou.com'),false)
+  assert.equal(matchesSearchSite('搜索露营','example.org'),true)
+})
+
+test('站点授权 · 明确给出完整根域名时接受官方首页和站名，拒绝路径与嵌套域',()=>{
+  const home='https://www.bilibili.com/'
+  for(const input of ['https://www.bilibili.com','https://www.bilibili.com/','www.bilibili.com','bilibili.com/']){
+    assert.equal(proposedHomepage('打开 '+input,home),home)
+    assert.equal(proposedHomepage('打开 '+input,'哔哩哔哩'),home)
+  }
+  for(const input of ['www.bilibili.com/video','https://www.bilibili.com/?q=哔哩哔哩',
+    'www.bilibili.com.example.org','example.org/www.bilibili.com','https://foo@www.bilibili.com/']){
+    assert.equal(proposedHomepage('打开 '+input,'哔哩哔哩'),undefined,input)
+  }
 })
 
 test('网页直达 · 保留公开网址和完整搜索原词',()=>{

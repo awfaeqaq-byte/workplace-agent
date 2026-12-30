@@ -1,9 +1,11 @@
 import {useCallback,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react'
-import {ArrowDown,ChevronDown,ChevronUp,Search,X} from 'lucide-react'
+import {ArrowDown,ChevronDown,ChevronUp,CircleAlert,CircleCheck,Clock3,LoaderCircle,Monitor,Search,X} from 'lucide-react'
 import type {Turn} from '../shared/chat.ts'
+import type {DesktopDraft,DesktopTask} from '../shared/desktop.ts'
 import type {WorkspaceState} from '../shared/workspace.ts'
 import {webReview,webChoices} from '../shared/web-intent.ts'
 import {ChatTurn,mark,type Live} from './ChatTurn.tsx'
+import {desktopTaskName,desktopTaskText,needsAttention,needsReview} from './DesktopTask.tsx'
 import {findRounds} from './chat-draft.ts'
 
 function followUps(last:Turn){
@@ -23,21 +25,49 @@ function browserPrompts(last:Turn|undefined,browserOnly:boolean){
 }
 
 // Local UI events stay out of the persisted transcript and provider context.
-export type DesktopLine={id:string;tool?:string;anchor?:string;question:string;reply:string}
+export type DesktopLine={id:string;tool?:string;anchor?:string;question:string;reply:string;task?:DesktopTask;draft?:DesktopDraft}
+
+// The runtime retains only its last step. Keep the transitions this page
+// actually observed, without reconstructing missed steps or saving a page.
+function DesktopProgress({task,reopen}:{task:DesktopTask;reopen?:()=>void}){
+  const [steps,record]=useState<DesktopTask[]>([])
+  useLayoutEffect(()=>{
+    if(task.state==='running')record(prev=>prev.at(-1)?.step===task.step?prev:[...prev.slice(-23),task])
+  },[task])
+  const waiting=needsAttention(task)
+  const running=task.state==='running'
+  const review=needsReview(task)
+  const Icon=waiting?Clock3:running?LoaderCircle:task.state==='done'&&!review?CircleCheck:CircleAlert
+  const state=waiting?'等你确认':review?'待核对':{
+    running:'进行中',failed:'未完成',done:'已完成',interrupted:'已中断',stopped:'已停止'
+  }[task.state]
+  const summary=<><Icon size={15} className={running&&!waiting?'spin':''} aria-hidden/>{desktopTaskName(task)} · {state}</>
+  return <div className="nx-notes ld-progress">
+    {steps.length?<details className="nx-steps" key={running?'live':'result'}>
+      <summary>{summary}<ChevronDown size={13} aria-hidden/></summary>
+      <ol>{steps.map((step,i)=><li key={i}>
+        <time dateTime={new Date(step.updatedAt).toISOString()}>{new Date(step.updatedAt).toLocaleTimeString('zh-CN',{hour12:false})}</time>
+        {desktopTaskText(step)}
+      </li>)}</ol>
+    </details>:<span>{summary}</span>}
+    {reopen&&<button type="button" onClick={reopen}><Monitor size={14} aria-hidden/>查看云电脑</button>}
+  </div>
+}
 type Props={
-  desktopLines?:DesktopLine[];desktopShown?:boolean;feedHere?:boolean;livePage?:boolean
+  desktopLines?:DesktopLine[];desktopShown?:boolean;feedHere?:boolean;livePage?:boolean;openDesktop?:()=>void
   turns:Turn[];pending?:Live;disabled:boolean;edits:ReadonlyMap<string,string>
   find:boolean;closeFind:()=>void;computer:boolean;browserOnly:boolean;chatting:boolean
   edit:(key:string,value?:string)=>void;save:(turn:Turn,content:string)=>void
   fill:(text:string)=>void;useComputer:()=>void
   webState?:WorkspaceState|null;webReady?:boolean
-  work?:{key:string;anchor?:string;content:ReactNode}
+  work?:{key:string;anchor?:string;afterDesktop?:string;content:ReactNode}
+  openDesktopDraft?:(line:DesktopLine)=>void
   watch?:(turn:Turn)=>void
 }
 
 export function ChatHistory({
   turns,pending,disabled,edits,find,closeFind,computer,browserOnly,chatting,
-  edit,save,fill,useComputer,webState,webReady,watch,work,desktopLines,desktopShown,feedHere,livePage,
+  edit,save,fill,useComputer,webState,webReady,watch,work,desktopLines,desktopShown,feedHere,livePage,openDesktop,openDesktopDraft,
 }:Props){
   const list=useRef<HTMLDivElement>(null)
   const pinned=useRef(true)
@@ -116,16 +146,26 @@ export function ChatHistory({
     onEdit={edit} edited={edits.get(t.key)} latest={doc?.key===t.key} reuse={fill}
     choices={t===last?web:undefined} watch={watch}
     needle={target===t.key?term:undefined} save={save}/>)
-  if(work)messages.splice(insert+1,0,work.content)
+  const attached=work?.afterDesktop&&desktopLines?.some(line=>line.id===work.afterDesktop)
+  if(work&&!attached)messages.splice(insert+1,0,work.content)
   // Insert newest first so multiple local actions at one chat turn stay ordered.
   if(desktopLines)for(const line of [...desktopLines].reverse()){
     const anchor=line.anchor?turns.findIndex(t=>t.key===line.anchor):-1
-    const offset=work&&insert<=anchor?1:0
+    const offset=work&&!attached&&insert<=anchor?1:0
+    if(work?.afterDesktop===line.id)messages.splice(anchor+1,0,work.content)
     messages.splice(anchor+1+offset,0,<article key={line.id} className="nx-turn ld-turn">
       <div className="nx-question"><div className="nx-human">{line.question}</div></div>
       <div className="nx-bot">{mark(23)}<div className="nx-reply">
-        <div className="nx-byline"><strong>Nexus 管家</strong>{line.tool&&<span>云电脑 · {line.tool}</span>}</div>
+        <div className="nx-byline"><strong>Nexus 管家</strong>
+          {(line.tool||line.task)&&<span className="ld-tool">云电脑{line.tool&&line.tool!=='云电脑'&&!line.task?' · '+line.tool:''}</span>}
+        </div>
+        {line.task&&<DesktopProgress task={line.task} reopen={!desktopShown&&!disabled&&(line.task.state==='running'||line===recent)?openDesktop:undefined}/>}
         <div role="status" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{line.reply}</div>
+        {line.draft&&openDesktopDraft&&work?.afterDesktop!==line.id&&<div className="nx-bottom">
+          <button type="button" className="nx-save" disabled={disabled} onClick={()=>openDesktopDraft(line)}>
+            {line.draft==='watch'?'打开跟进草稿':'打开分析草稿'}
+          </button>
+        </div>}
       </div></div>
     </article>)
   }
@@ -163,7 +203,7 @@ export function ChatHistory({
               {livePage?'告诉我想查看什么，或按页面上的链接名称让我打开。':'我的云电脑已展开。你可以在这里让我打开网页、处理文件或运行脚本。'}</div>
           </div>}
           {pending&&<ChatTurn turn={pending} key="active" disabled canSave={false} save={save}/>}
-          {!pending&&desktopShown&&chatting&&!work&&recent?.anchor===last?.key&&<div className="nx-prompts" aria-label="云电脑操作">
+          {!pending&&desktopShown&&chatting&&!work&&recent?.anchor===last?.key&&recent?.task?.state!=='running'&&<div className="nx-prompts" aria-label="云电脑操作">
             {(feedHere?['上一条','下一条','现在在播放吗']:livePage?['看看当前网页','当前有哪些链接','总结这个页面的内容']:
               ['看看文件','用 Python 生成一个 hello.txt 文件']).map(q=><button key={q} disabled={disabled} onClick={()=>fill(q)}>{q}</button>)}
           </div>}

@@ -1,4 +1,5 @@
 import {emptyNotices} from './fixtures/empty-notices.mjs'
+import {currentSource,openChatMenu,selectSource} from './chat-menu.mjs'
 // Exercise the production shell and all three destinations entirely in memory.
 // No service, model, workspace, external page or persistent browser profile.
 import assert from 'node:assert/strict'
@@ -73,7 +74,16 @@ const browser=await chromium.launch({channel:'chrome',headless:true}).catch(()=>
 async function open(touch=false){
   const host=await browser.newContext({locale:'zh-CN',serviceWorkers:'block',isMobile:touch,hasTouch:touch,
     viewport:touch?{width:360,height:740}:{width:1360,height:860}})
-  await host.addInitScript(()=>{window.EventSource=class extends EventTarget{close(){}}})
+  await host.addInitScript(()=>{
+    window.EventSource=class extends EventTarget{close(){}}
+    window.dictation={starts:0,stops:0}
+    class SpeechFixture{
+      start(){window.dictation.starts++;window.dictation.active=this}
+      abort(){window.dictation.stops++}
+    }
+    for(const name of ['SpeechRecognition','webkitSpeechRecognition'])
+      Object.defineProperty(window,name,{value:SpeechFixture})
+  })
   await host.route('**/*',handle)
   const page=await host.newPage()
   page.on('pageerror',e=>errors.push(e.message))
@@ -85,7 +95,7 @@ async function open(touch=false){
 async function fits(page,width,height){
   await page.setViewportSize({width,height})
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
-  const over=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('.nx-chat,.nx-box,.nx-toolbar,.nx-modes,.nx-controls,.nx-document,.nx-search,.nx-thread')].
+  const over=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('.nx-chat,.nx-box,.nx-toolbar,#nx-shortcuts,.nx-controls,.nx-document,.nx-search,.nx-thread')].
     filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.clientWidth,el.scrollWidth]))
   assert.deepEqual(over,[],'overflow at '+width+'x'+height+' '+JSON.stringify(over))
 }
@@ -102,12 +112,14 @@ try{
   // Missing runtime leaves the drafting paths usable. Nothing is posted by either hand-off.
   await msg.fill('请每天关注 https://example.org/ 的更新')
   assert(await btn('发送消息').isDisabled())
+  await openChatMenu(p)
   await btn('转为长期职责').click()
   await p.locator('#lv-goal').waitFor()
   assert.equal(await p.locator('#lv-minutes').inputValue(),'1440')
   assert.equal(await p.locator('#lv-urls').inputValue(),'https://example.org/')
   assert.equal(await p.locator('#lv-query').inputValue(),'')
   await back()
+  await openChatMenu(p)
   await btn('持续跟进').click()
   const watch=p.getByLabel('填写跟进目标')
   await watch.fill('字'.repeat(307))
@@ -125,6 +137,7 @@ try{
   assert.equal(await p.locator('#lv-minutes').inputValue(),'10080')
   assert.equal(await p.locator('#lv-urls').inputValue(),'')
   await back()
+  await openChatMenu(p)
   await btn('执行任务').click()
   await p.getByRole('button',{name:/汇总停机时长/}).click()
   await btn('转到执行中心').click()
@@ -137,10 +150,9 @@ try{
   chat.engine.state='ready'
   await back()
   await msg.fill('正在编写')
-  const source=p.getByLabel('选择资料来源')
-  await source.selectOption('general')
+  await selectSource(p,'general')
   await p.getByRole('button',{name:/跟进老客户/}).click()
-  assert.equal(await source.inputValue(),'general')
+  assert.equal(await currentSource(p),'general')
   await btn('撤销替换').click()
   assert.equal(await msg.inputValue(),'正在编写')
   await msg.press('Shift+Enter')
@@ -149,7 +161,7 @@ try{
   await msg.press('Enter')
   await msg.dispatchEvent('compositionend')
   assert.deepEqual(messages,[])
-  await source.selectOption('auto')
+  await selectSource(p,'auto')
   await msg.fill('请准备回访邮件')
   await msg.press('Enter')
   await btn('编辑').waitFor()
@@ -161,6 +173,7 @@ try{
   await p.getByLabel('编辑文稿').fill('请核对明天的批次。')
   await btn('完成编辑').click()
   await msg.fill('再整理一次')
+  await openChatMenu(p)
   await btn('转到执行中心').click()
   await btn('取消').click()
   await btn('保存到客户跟进').click()
@@ -199,6 +212,7 @@ try{
   assert.equal(await msg.inputValue(),'')
 
   // Full shell unmount on a temporary read error must be reversible only for the same owner.
+  await openChatMenu(p)
   await btn('持续跟进').click()
   await watch.fill('只在本设备恢复')
   await p.getByLabel('复查周期').selectOption('60')
@@ -262,6 +276,28 @@ try{
 
   const phone=await open(true)
   const mobile=phone.getByLabel('给管家发消息')
+  const dictation=name=>phone.getByRole('button',{name,exact:true})
+  const heard=text=>phone.evaluate(transcript=>window.dictation.active.onresult({
+    resultIndex:0,results:[{isFinal:true,0:{transcript}}]
+  }),text)
+  await mobile.fill('请整理')
+  await dictation('语音输入').click()
+  assert.match(await phone.getByRole('dialog').innerText(),/麦克风.*服务商.*草稿/s)
+  await dictation('取消').click()
+  assert.equal(await phone.evaluate(()=>window.dictation.starts),0)
+  await dictation('语音输入').click()
+  await dictation('开始听写').click()
+  await dictation('停止听写').waitFor()
+  await heard('最新记录')
+  await dictation('语音输入').waitFor()
+  assert.equal(await mobile.inputValue(),'请整理最新记录')
+  await dictation('语音输入').click()
+  await dictation('开始听写').click()
+  await dictation('停止听写').click()
+  await heard('过期的识别结果')
+  assert.equal(await mobile.inputValue(),'请整理最新记录')
+  assert.equal(await phone.evaluate(()=>window.dictation.stops),2)
+  assert.equal(messages.length,3,'语音只写草稿')
   await mobile.fill('留在手机上');await mobile.press('Enter')
   assert.equal(await mobile.inputValue(),'留在手机上\n')
   for(const [width,height] of [[320,570],[375,812],[390,410],[412,880]])await fits(phone,width,height)
@@ -285,21 +321,28 @@ try{
   await fits(cloud,320,570)
   await action('发送范围').click()
   const scopeInfo=cloud.getByRole('dialog')
-  assert.match(await scopeInfo.innerText(),/自动选择资料.*页面内容和工具结果.*无人值守的定时巡查不会调用 Codex.*执行中心须另选 Codex 并确认范围.*仍需批准/s)
+  assert.match(await scopeInfo.innerText(),/允许 Codex 引用记忆.*最多四条.*操作规划/s)
+  assert.doesNotMatch(await scopeInfo.innerText(),/不会读取个人记忆/)
+  assert.match(await scopeInfo.innerText(),/按需选择资料.*页面内容和工具结果.*无人值守的定时巡查不会调用 Codex.*执行中心须另选 Codex 并确认范围.*仍需批准/s)
   await scopeInfo.getByRole('button',{name:'关闭'}).click()
   chat.engine.state='ready'
   await action('重新检查').click()
   await status.getByText('联网就绪').waitFor()
   assert.equal(messages.length,3)
   assert.equal(await field.inputValue(),'检查草稿')
+  await openChatMenu(cloud)
   await action('持续跟进').click()
   assert.match(await scope.innerText(),/不会调用/)
+  await openChatMenu(cloud)
   await action('对话').click()
   await action('编辑').click()
   await cloud.getByLabel('编辑文稿').fill('未授权的业务修改')
   await action('完成编辑').click()
-  await cloud.getByLabel('选择资料来源').selectOption('general')
+  await selectSource(cloud,'general')
   assert.match(await scope.innerText(),/通用问答或文稿/)
+  await action('发送范围').click()
+  assert.match(await scopeInfo.innerText(),/允许 Codex 引用记忆.*普通问答.*最多四条/s)
+  await scopeInfo.getByRole('button',{name:'关闭'}).click()
   for(const [width,height] of [[320,570],[375,812],[390,410],[768,840],[1360,860]]){
     await fits(cloud,width,height)
     assert(await scope.isVisible())
@@ -315,8 +358,70 @@ try{
   await action('停止生成').click()
   hold.resolve();hold=undefined
   await cloud.getByText(/已停止生成。已发给 Codex/).waitFor()
+  assert.equal(await currentSource(cloud),'general','中断重试不可扩大资料权限')
   assert.equal(await field.inputValue(),'检查草稿')
   assert.equal(messages.length,4)
+  const inbox={rev:1,historyRev:1,asOf:new Date().toISOString(),items:[],quiet:false,timeZone:'UTC',
+    settings:{recall:true,collect:false,decisions:false,quiet:false,from:'22:00',to:'07:00'}}
+  await cloud.route(origin+'/v1/companion',route=>{
+    if(route.request().method()==='POST'){
+      const cmd=route.request().postDataJSON()
+      assert.equal(cmd.op,'configure')
+      assert.equal(cmd.rev,inbox.rev)
+      inbox.rev++
+      inbox.settings=cmd.settings
+    }
+    return route.fulfill({json:inbox})
+  })
+  await cloud.goto(origin+'/#/companion')
+  const primary=cloud.getByRole('checkbox',{name:'在新对话中引用记忆'})
+  const share=cloud.getByRole('checkbox',{name:'允许 Codex 引用记忆'})
+  await primary.waitFor()
+  assert.equal(await share.count(),0,'旧版或未配对的收件箱不能开启联网引用')
+  inbox.canShareRecall=true
+  await cloud.reload()
+  await share.waitFor()
+  assert.equal(await primary.isChecked(),true)
+  assert.equal(await share.isChecked(),false,'已有本机记忆授权不能自动扩展到 Codex')
+  await fits(cloud,320,570)
+  assert.match(await cloud.locator('.cm-settings').innerText(),/允许 Codex 引用记忆.*普通问答.*最多四条.*不授予工具权限/s)
+  const change=async(control,local,external)=>{
+    const done=cloud.waitForResponse(r=>r.url()===origin+'/v1/companion'&&r.request().method()==='POST')
+    await control.click()
+    await done
+    await cloud.locator('.cm-settings input:enabled').first().waitFor()
+    assert.equal(inbox.settings.recall,local)
+    assert.equal(!!inbox.settings.externalRecall,external)
+    assert.equal(await primary.isChecked(),local)
+    assert.equal(await share.isChecked(),external)
+  }
+  await change(primary,false,false)
+  await change(primary,true,false)
+  await change(primary,false,false)
+  await change(share,true,true)
+  await change(share,true,false)
+  await change(share,true,true)
+  await change(primary,false,false)
+  await cloud.close()
+  Object.assign(session,{localDesktop:true,desktopAgent:true})
+  const desktop=await open()
+  await desktop.getByLabel('给管家发消息').fill('给我一个建议')
+  const editor=desktop.locator('.nx-editor')
+  assert.doesNotMatch(await editor.innerText(),/启用看图|仅对话|自动选择资料|电脑模式|用已有职责办理/)
+  assert.equal(await editor.getByLabel('选择资料来源').count(),0)
+  await desktop.getByRole('button',{name:'发送范围',exact:true}).click()
+  const desktopScope=desktop.getByRole('dialog')
+  assert.match(await desktopScope.innerText(),/允许 Codex 引用记忆.*最多四条.*操作规划/s)
+  assert.match(await desktopScope.innerText(),/截图/)
+  await desktopScope.getByRole('button',{name:'关闭'}).click()
+  await openChatMenu(desktop)
+  await desktop.getByRole('button',{name:'用已有职责办理'}).waitFor()
+  await fits(desktop,320,570)
+  await desktop.keyboard.press('Escape')
+  assert.equal(await desktop.getByRole('button',{name:'快捷操作',exact:true}).getAttribute('aria-expanded'),'false')
+  await fits(desktop,320,570)
+  assert(await desktop.locator('#nx-codex-scope').isVisible())
+  assert.equal(messages.length,4,'修改设置和查看提示不发送问题')
   assert.deepEqual(errors,[])
   console.log('PASS  chat, drafts, transfers, reconnection, owner isolation, search, keyboard, scroll, revocation, phone and Codex scope/retry/stop')
 }finally{

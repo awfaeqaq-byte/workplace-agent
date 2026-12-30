@@ -5,7 +5,7 @@ import {companionGoal,isCompanionPending,maxReminderDelay,reminderExpiry,restore
   type CompanionCommand,type CompanionProgress,type CompanionView,type CompanionOrigin} from '../../shared/companion.ts'
 import {fail,notify,scoped,setScope,type Client,type Context} from '../store.ts'
 import {historyForRemoval,eraseMemoryTurns} from '../chat/history.ts'
-import {blank,collect,day,derive,digest,forget,fromDecision,fromTurn,inQuiet,iso,link,normal,safeLine,suggestedReminder,tidy,type Accepted,type Card,type Notebook} from './derive.ts'
+import {blank,collect,day,derive,digest,forget,fromDecision,fromTurn,inQuiet,iso,link,normal,safeLine,separateTasks,suggestedReminder,tidy,type Accepted,type Card,type Notebook} from './derive.ts'
 
 const scope=(s:Context)=>'companion-'+s.actor
 const chat=(s:Context)=>'conversation-'+s.actor
@@ -77,7 +77,11 @@ async function prepareDraft(c:Client,s:Context,item:Card,restart?:true):Promise<
 
 export function pinOf(s:Context,book:Notebook){
   const saved=book.entries.filter(e=>e.status==='saved').map(e=>[e.id,e.kind,e.text,e.expiresAt])
-  return book.settings.recall&&saved.length?digest(JSON.stringify([s.tenant,s.actor,book.version,saved])):''
+  if(!book.settings.recall||!saved.length)return ''
+  // Preserve existing local pins. Changing the external grant also rotates
+  // book.version on persist, so re-enabling never revives an older grant.
+  const scope=book.settings.externalRecall===true?['external']:[]
+  return digest(JSON.stringify([s.tenant,s.actor,book.version,saved,...scope]))
 }
 
 // Read only the user-authored goal, decision stamp and follow-up status. No web quotes,
@@ -182,7 +186,8 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
   const {book}=state
   switch(cmd.op){
     case 'configure': {
-      const cfg=cmd.settings
+      const cfg={...cmd.settings}
+      if(!cfg.recall)delete cfg.externalRecall
       if(!book.settings.decisions&&cfg.decisions)book.fromDecision=iso(now)
       if(!book.settings.collect&&cfg.collect)book.fromChat=iso(now)
       book.settings=cfg
@@ -249,8 +254,9 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
     fail(422,'请选择未来 '+maxDays+' 天以内的有效期。')
   // A new duty may match an existing summary, including one the owner
   // edited earlier. Confirming the current wording still addresses its own evidence.
-  const unchanged=item.kind==='decision'&&item.text===cmd.text
-  if(!unchanged&&book.entries.some(e=>e.id!==item.id&&e.kind===item.kind&&normal(e.text)===normal(cmd.text)))
+  const unchanged=item.text===cmd.text
+  if(book.entries.some(e=>e.id!==item.id&&e.kind===item.kind&&normal(e.text)===normal(cmd.text)&&
+    !(unchanged&&(item.kind==='decision'||separateTasks(item,e)))))
     fail(422,'已有同样的记录，请直接维护原条目。')
   item.text=cmd.text
   item.expiresAt=iso(expires)
@@ -261,7 +267,7 @@ function change(state:Snapshot,cmd:CompanionCommand,now:number,recent?:Thread){
   }
 }
 
-export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:Thread,at?:number){
+export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:Thread,at?:number,canShareRecall=false){
   return scoped(pool,s,scope(s),async c=>{
     const erase=cmd&&(cmd.op==='withdraw'||cmd.op==='forget'||cmd.op==='clear')&&cmd.history?.confirmed?cmd:undefined
     const history=await historyForRemoval(c,s,erase?.history?.rev)
@@ -273,6 +279,11 @@ export async function command(pool:Pool,s:Context,cmd?:CompanionCommand,recent?:
     const state=await snapshot(c,s,at,true,cmd?.op==='recent'||cmd?.op==='review'?cmd.op:undefined)
     const now=state.asOf
     if(cmd&&state.rev!==cmd.rev)fail(409,'收件箱刚刚有变化，请查看最新内容后再操作。')
+    // Compare under the notebook lock. Unrelated settings may preserve or
+    // revoke a grant, but only a paired owner can switch it on.
+    if(cmd?.op==='configure'&&cmd.settings.recall&&cmd.settings.externalRecall&&!canShareRecall&&
+      !(state.book.settings.recall&&state.book.settings.externalRecall))
+      fail(403,'请在已配对的本机个人工作区授权外部模型使用记忆。')
     const addedId=cmd?change(state,cmd,now,recent):undefined
     const draft=cmd?.op==='draft'?await prepareDraft(c,s,state.book.entries.find(e=>e.id===cmd.id)!,cmd.restart):undefined
     await persist(c,s,state)
@@ -324,7 +335,8 @@ export async function badge(pool:Pool,s:Context,at?:number){
 
 // The coordinator lists active owner keys only. Raw records are always read
 // inside scoped(), which rechecks the session and serializes role switches.
-export async function tickCompanion(pool:Pool,at?:number){
+export async function tickCompanion(pool:Pool,at?:number,signal?:AbortSignal,progress?:()=>void){
+  if(signal?.aborted)return
   const teams=(await pool.query("SELECT to_regclass('team_devices') IS NOT NULL AS ready")).rows[0].ready
   const owners=teams?`SELECT id AS tenant,actor,rev,NULL::uuid AS device FROM sessions WHERE actor<>'team'
     UNION ALL SELECT DISTINCT ON (tenant,actor) tenant,actor,rev,id AS device FROM team_devices
@@ -336,13 +348,33 @@ export async function tickCompanion(pool:Pool,at?:number){
       f.body->>'nextAt'<=$1 OR EXISTS(
         SELECT FROM jsonb_array_elements(f.body->'entries') e WHERE e->>'expiresAt'<=$1))
     ORDER BY f.updated_at LIMIT 32`,[iso(at??Date.now())])
+  let failed=false
   for(const s of due.rows){
+    if(signal?.aborted)return
     try{
       await scoped(pool,s,scope(s),async c=>{
         const state=await snapshot(c,s,at,true,'review')
-        if(state.book.nextAt&&Date.parse(state.book.nextAt)<=state.asOf)review(state,state.asOf)
+        if(signal?.aborted)return
+        const {lastAt,nextAt}=state.book
+        if(nextAt&&Date.parse(nextAt)<=state.asOf){
+          review(state,state.asOf)
+          // The row is locked. A heartbeat alone must not invalidate an open
+          // edit or wake every notification reader. Expiry and source changes
+          // still go through normal revision and memory pin handling.
+          if(JSON.stringify({...state.book,lastAt,nextAt})===state.prior){
+            await c.query('UPDATE flows SET body=$1,updated_at=clock_timestamp() WHERE scope=$2 AND rev=$3',
+              [state.book,scope(s),state.rev])
+            return
+          }
+        }
         await persist(c,s,state)
       })
-    }catch(e){if(![401,409].includes((e as {statusCode:number}).statusCode))throw e}
+      progress?.()
+    }catch(e){
+      // Owners are isolated transactions. Keep the failed row due for a
+      // retry, and still let other owners finish before reporting health.
+      if(![401,409].includes((e as {statusCode:number}).statusCode))failed=true
+    }
   }
+  if(failed)throw Error('部分个人收件箱尚未完成整理。')
 }

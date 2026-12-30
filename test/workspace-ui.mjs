@@ -1,4 +1,5 @@
 import {emptyNotices} from './fixtures/empty-notices.mjs'
+import {selectSource} from './chat-menu.mjs'
 // node test/workspace-ui.mjs -- no server, model, WSL or external HTTP required.
 // Build in memory. Use a real DeskBrowser for JPEGs, typing and navigation.
 // The two temporary browser contexts only receive locally fulfilled responses.
@@ -175,7 +176,7 @@ try{
   await btn('编辑').click()
   await p.getByLabel('编辑文稿').fill('仅在普通对话内使用的手工修改')
   await btn('完成编辑').click()
-  await p.getByLabel('选择资料来源').selectOption('meeting')
+  await selectSource(p,'meeting')
   assert.equal(requests.length,0)
   assert.equal(messages[0].computer,undefined)
   await btn('使用电脑').click()
@@ -383,22 +384,21 @@ try{
   assert.equal(await editor.count(),0)
   assert.ok(!docs.has('本地备注.txt'))
   // A direct browser request in a paired local chat opens the same desk as
-  // manual mode. Typing, negation and choosing “仅对话” must never navigate.
+  // manual mode. Typing, negation and restricting sources must never navigate.
   await btn('切回普通对话').click()
   chat.engine.state='error' // A temporary model error does not require retry for navigation.
   await p.reload()
   await message.waitFor()
   const beforeWeb=messages.length
   const startsBefore=requests.filter(([op])=>op==='start').length
-  const source=p.getByLabel('选择资料来源')
   const targetText='开网页搜bilibili'
   await message.fill('不要开网页搜bilibili')
   assert.equal(await p.locator('.nx-web-intent').count(),0)
-  await source.selectOption('general')
+  await selectSource(p,'general')
   await message.fill(targetText)
   assert.equal(await p.locator('.nx-web-intent').count(),0)
   assert.ok(await btn('发送消息').isDisabled())
-  await source.selectOption('auto')
+  await selectSource(p,'auto')
   await p.locator('.nx-web-intent').waitFor()
   assert.match(await p.locator('.nx-web-intent').innerText(),/www\.bilibili\.com/)
   await btn('改用百度搜索').click()
@@ -440,9 +440,9 @@ try{
   assert.match(await p.locator('.nx-web-intent').innerText(),/第 1 条.*Codex/)
   assert.match(await p.locator('#nx-codex-scope').innerText(),/标题.*可见.*Codex/)
   assert.ok(await btn('发送消息').isDisabled(),'summary needs a working model')
-  await btn('仅对话').click()
+  await selectSource(p,'general')
   assert.equal(await p.locator('.nx-web-intent').count(),0)
-  await source.selectOption('auto')
+  await selectSource(p,'auto')
   await message.fill('打开网页，搜bilibili，然后打开第一条并读取标题和正文')
   assert.match(await p.locator('.nx-web-intent').innerText(),/通过百度搜索.*第 1 条.*读取/)
   assert.equal(await btn('改用百度搜索').count(),0)

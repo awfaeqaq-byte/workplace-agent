@@ -1,12 +1,20 @@
 .modal.drawer:has(.rt-tasks) .modal-body{padding-top:0;flex:1}
 .rt-tasks{container-type:inline-size;min-width:0;line-height:1.5;color:var(--ink)}
 .rt-tasks button,.rt-tasks a{border-radius:9px}
-.rt-toolbar,.rt-toolbar button,.rt-meta,.rt-next,.rt-open,.rt-stop,.rt-empty{
+.rt-search,.rt-toolbar button,.rt-meta,.rt-next,.rt-open,.rt-stop,.rt-empty{
   display:flex;align-items:center;gap:6px
 }
-.rt-toolbar{position:sticky;top:0;z-index:1;background:#fff;padding:16px 0 13px;gap:12px}
+.rt-toolbar{position:sticky;top:0;z-index:1;background:#fff;padding:2px 0 8px;display:grid;gap:8px}
 .rt-toolbar button{justify-content:center;font-weight:600;color:#526b66;font-size:13px;min-height:36px}
-.rt-toolbar>button{width:36px}
+.rt-search{min-width:0;color:#57736b;border:1px solid #d6e3dd;border-radius:10px;padding:0 2px 0 11px;gap:8px}
+.rt-search:focus-within{border-color:var(--green);box-shadow:0 0 0 2px #006d5926}
+.rt-search input{appearance:none;flex:1;min-width:0;border:0;background:none;color:var(--ink);font-size:14px;padding:0;height:38px}
+.rt-search input:focus-visible{outline:none}
+.rt-search input::placeholder{color:#657b76}
+.rt-search input::-webkit-search-cancel-button{display:none}
+.rt-search button{width:36px}
+.rt-matches{font-size:13px;color:#506d66;padding:2px 4px}
+.rt-resume{color:var(--green);font-weight:600;font-size:13px}
 .rt-toolbar button:hover,.rt-link:not([aria-disabled]):hover{background:#f2f7f5}
 .rt-link[aria-disabled] .rt-open{visibility:hidden}
 .rt-filters{display:grid;flex:1;grid-template-columns:repeat(3,1fr);gap:3px;padding:3px;border-radius:11px;background:#f0f5f2}
@@ -38,7 +46,6 @@
 @container (max-width:355px){
   .rt-toolbar{gap:5px}
   .rt-toolbar button{font-size:12px;gap:3px}
-  .rt-toolbar>button{width:30px}
   .rt-filters{gap:1px;padding:2px}
   .rt-link{padding-inline:3px;gap:7px}
   .rt-source{display:none}
@@ -56,8 +63,6 @@
 .rt-caption{justify-content:space-between;gap:10px;margin:12px 0 6px;font-size:16px}
 .rt-caption .text-button{display:inline-flex;align-items:center;gap:3px;font-size:13px;min-height:34px}
 .rt-group{margin:14px 0 2px;background:#f2f7f4;color:#4e6861;font-size:12px;font-weight:600;padding:6px 10px;border-radius:6px}
-.rt-tasks .rt-toolbar{padding:0 0 8px}
-.rt-nav+.rt-toolbar{padding-top:2px}
 @container (max-width:355px){
   .rt-nav{gap:1px}
   .rt-nav button{gap:4px;font-size:13px;padding:10px 7px}

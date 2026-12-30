@@ -27,44 +27,72 @@ export function visibleGate():Gate|undefined{
 
 export class HandoffTimeout extends Error{
   readonly statusCode=409
-  constructor(){super('等待手动验证已超时，任务已停止。')}
+  image:boolean
+  constructor(image=false){
+    super(image?'等待看图授权超时，未发送截图。':'等待手动验证已超时，任务已停止。')
+    this.image=image
+  }
 }
+
+type Pause={info:DesktopHandoff;checking:boolean}&(
+  {step:'awaiting_login'|'awaiting_verification';checkpoint:Checkpoint;resume:(view:string)=>void}|
+  {step:'awaiting_image';view:string;resume:(allow:boolean)=>void})
 
 // Capability lives on this pending operation only. No gate details, screen,
 // URL or resume token are persisted in RuntimeTurns.
 export class BrowserHandoff{
-  private pending?:{info:DesktopHandoff;checkpoint:Checkpoint;resume:(view:string)=>void;checking:boolean}
+  private pending?:Pause
   get current(){return this.pending?.info}
-  get acceptingInput(){return !!this.pending&&!this.pending.checking}
+  get step(){return this.pending?.step}
+  get acceptingInput(){return !!this.pending&&this.pending.step!=='awaiting_image'&&!this.pending.checking}
 
-  async wait(checkpoint:Checkpoint,progress:Progress,signal:AbortSignal,timeout=120_000){
+  wait(checkpoint:Checkpoint,progress:Progress,signal:AbortSignal,timeout=120_000){
+    return this.pause<string>((info,resume)=>({info,resume,checkpoint,checking:false,
+      step:checkpoint.gate==='login'?'awaiting_login':'awaiting_verification'}),progress,signal,timeout)
+  }
+  waitForImage(view:string,progress:Progress,signal:AbortSignal,timeout=120_000){
+    return this.pause<boolean>((info,resume)=>({info,resume,view,checking:false,step:'awaiting_image'}),progress,signal,timeout)
+  }
+  private async pause<T>(create:(info:DesktopHandoff,resume:(value:T)=>void)=>Pause,progress:Progress,signal:AbortSignal,timeout:number){
     signal.throwIfAborted()
-    await progress(checkpoint.gate==='login'?'awaiting_login':'awaiting_verification')
+    const {promise,resolve,reject}=Promise.withResolvers<T>()
+    const hold=create({token:randomUUID(),expiresAt:0},resolve)
+    await progress(hold.step)
     signal.throwIfAborted()
-    const {promise,resolve,reject}=Promise.withResolvers<string>()
-    const info={token:randomUUID(),expiresAt:Date.now()+timeout}
-    this.pending={info,checkpoint,resume:resolve,checking:false}
-    const timer=setTimeout(()=>reject(new HandoffTimeout()),timeout)
+    if(this.pending)throw Error('上一步操作仍在等待确认。')
+    hold.info.expiresAt=Date.now()+timeout
+    this.pending=hold
+    const timer=setTimeout(()=>reject(new HandoffTimeout(hold.step==='awaiting_image')),timeout)
     const stop=()=>reject(signal.reason)
     signal.addEventListener('abort',stop,{once:true})
     try{return await promise}
     finally{
-      this.pending=undefined
+      if(this.pending===hold)this.pending=undefined
       clearTimeout(timer)
       signal.removeEventListener('abort',stop)
     }
   }
 
-  async resume(token:string,view:string,authorize:()=>Promise<void>){
+  resume(token:string,view:string,authorize:()=>Promise<void>){
+    return this.resolve(token,view,authorize)
+  }
+  imageConsent(token:string,view:string,allow:boolean,authorize:()=>Promise<void>){
+    return this.resolve(token,view,authorize,allow)
+  }
+  private async resolve(token:string,view:string,authorize:()=>Promise<void>,allow?:boolean){
     const hold=this.pending
     if(!hold||hold.checking||token!==hold.info.token||Date.now()>=hold.info.expiresAt)return false
+    // A login continuation must never stand in for a screenshot grant,
+    // even when both pauses happen on the same page in the same task.
+    if(hold.step==='awaiting_image'?hold.view!==view||typeof allow!=='boolean':allow!==undefined)return false
     hold.checking=true
     try{
-      if(!await hold.checkpoint.cleared(view))return false
+      if(hold.step!=='awaiting_image'&&!await hold.checkpoint.cleared(view))return false
       await authorize()
       if(hold!==this.pending||Date.now()>=hold.info.expiresAt)return false
       this.pending=undefined
-      hold.resume(view)
+      if(hold.step==='awaiting_image')hold.resume(allow===true)
+      else hold.resume(view)
       return true
     }finally{hold.checking=false}
   }

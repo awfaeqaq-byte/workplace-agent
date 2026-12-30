@@ -42,9 +42,14 @@ function set(p:Plan,status:Plan['status']){
   p.status=status
   p.updated=Date.now()
 }
+const canSend=(p:Plan)=>p.status==='waiting'||p.status==='sending'
+const canStop=(p:Plan)=>canSend(p)||p.status==='unconfirmed'
 export function stopFollowUp(b:Device,id:string){
   const p=b.followUps?.find(row=>row.id===id)
-  if(!p||p.status!=='waiting'&&p.status!=='stopped'&&p.status!=='unconfirmed')fail(409,'追问状态已变化，请刷新查看是否已经发出。')
+  if(!p||!canStop(p)&&p.status!=='stopped')fail(409,'追问状态已变化，请刷新查看是否已经发出。')
+  // Leave any reserved id intact. Stopping a retry cannot recall a POST
+  // that reached the relay before the connection was lost.
+  if(p.status==='stopped')return
   set(p,'stopped')
 }
 
@@ -56,8 +61,7 @@ function child(b:Device,p:Plan,box:Mail){
   return box.tickets.find(t=>t.id===p.nextId&&t.from===b.name&&t.to===p.peer&&t.question===peerFollowUps[p.topic]&&
     t.created>=p.after&&t.created<=box.now&&t.expires>box.now&&t.status!=='cancelled')
 }
-const canSend=(p:Plan)=>p.status==='waiting'||p.status==='sending'
-export const livePlan=(p:Plan)=>canSend(p)||p.status==='sent'||p.status==='unconfirmed'
+export const livePlan=(p:Plan)=>canStop(p)||p.status==='sent'
 export function reconcilePlans(b:Device,box:Mail){
   let dirty=false
   for(const p of b.followUps??[]){
@@ -96,9 +100,12 @@ export function nextFollowUp(b:Device,box:Mail){
 }
 
 export function followStatus(b:Device,p:Plan,box?:Mail):PeerAutonomyItem|undefined{
+  // Only a verified child is a linkable message. A reserved UUID alone
+  // must not hide the local stop control during delivery recovery.
+  const second=box&&p.nextId?child(b,p,box):undefined
   const item=(state:PeerAutonomyItem['state'],detail:string):PeerAutonomyItem=>
-    ({id:p.id,peer:p.peer,nextId:p.nextId,updated:p.updated,state,detail})
-  if(!box)return p.status==='waiting'?item('waiting','中继暂时离线，仍可取消自动追问'):undefined
+    ({id:p.id,peer:p.peer,nextId:second?.id,updated:p.updated,state,detail})
+  if(!box)return canStop(p)?item('waiting','中继暂时离线，仍可取消自动追问'):undefined
   const first=original(b,p,box)
   if(!first)return
   if(p.status==='rejected')return item('stopped','中继未接受追问，请稍后手动核对')
@@ -106,8 +113,7 @@ export function followStatus(b:Device,p:Plan,box?:Mail):PeerAutonomyItem|undefin
   if(!first.answer)return item('waiting','仅在对方要求明确统计范围时追问一次')
   if(first.answer!==peerClarification||p.status==='finished')return item('review','已收到答复，无需自动追问，请核对内容')
   if(!p.nextId)return item('waiting','对方要求明确范围，将按预览发送追问')
-  const second=child(b,p,box)
-  if(!second)return p.status==='sending'?item('thinking','正在核对追问是否送达'):item('stopped','追问已撤回或不可用')
+  if(!second)return p.status==='sending'?item('waiting','追问送达情况待确认，可取消后续重试。已送达的消息无法收回'):item('stopped','追问已撤回或不可用')
   if(!second.answer)return item('sent','已按约定追问一次，等待对方回复')
   return validReceipt(second.answer,p.topic)?item('done','已收到对应统计，请核对对方提供的数据'):
     item('review','已收到回复，未识别到所需统计，请本人核对')

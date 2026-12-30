@@ -72,7 +72,7 @@ async function run(){
     const btn=name=>p.getByRole('button',{name})
     const prepare=async()=>{
       await btn('查看可用应用').click()
-      const consent=p.getByRole('checkbox')
+      const consent=p.getByRole('checkbox',{name:/已获参会人许可/})
       await consent.waitFor()
       assert.equal(await consent.isDisabled(),true)
       await btn(/Zoom/).click()

@@ -12,4 +12,10 @@
 .mac-choices button span{flex:1}
 .mac-controls .actions-row{flex-wrap:wrap}
 .mac-controls strong{font-size:14px;color:var(--green)}
+.mac-meeting .mac-mic{min-width:0;padding:11px 13px;border-radius:10px;border:1px solid var(--rule);background:var(--surface)}
+.mac-meeting .mac-mic:has(input:checked){border-color:#8cb4a9;background:var(--accent-soft)}
+.mac-mic .meet-line{flex-wrap:wrap;gap:6px 12px}
+.mac-mic strong{font-size:14px}
+.mac-meeting .mac-mic .mc-channels{max-width:none}
+.mac-meeting .mac-mic .mc-check-sound{padding:9px 11px;border-radius:8px;background:#fff8e9;border:1px solid #f2dfb6}
 @media(max-width:560px){.mac-meeting{padding:12px}.mac-choices button{flex-basis:100%}.mac-meeting>.btn{width:100%}}

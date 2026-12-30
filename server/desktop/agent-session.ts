@@ -9,6 +9,8 @@ export class AgentSession{
   private timer?:NodeJS.Timeout
   private notes?:{thread:string;rev:number;items:{goal:string;result:string}[];until:number}
   private clearNotes?:NodeJS.Timeout
+  private question?:{rev:number;thread:string;view?:string;goal:string;question:string;until:number}
+  private clearQuestion?:NodeJS.Timeout
 
   clear(){
     clearTimeout(this.timer)
@@ -16,8 +18,28 @@ export class AgentSession{
   }
   close(){
     this.clear()
+    this.forgetQuestion()
     clearTimeout(this.clearNotes)
     this.notes=undefined
+  }
+  private forgetQuestion(){
+    clearTimeout(this.clearQuestion)
+    this.question=undefined
+  }
+  // An unanswered question belongs to the next decision on this document.
+  // It cannot become a successful receipt or augment the user's tool grants.
+  rememberQuestion(rev:number,thread:string|undefined,view:string|undefined,goal:string,question:string){
+    this.forgetQuestion()
+    if(!thread||!safe(goal)||!safe(question)||/@e\d+/u.test(goal+question)||goal.length>180||question.length>350)return
+    const keep=5*60_000
+    this.question={rev,thread,view,goal,question,until:Date.now()+keep}
+    this.clearQuestion=setTimeout(()=>this.forgetQuestion(),keep).unref()
+  }
+  takeQuestion(rev:number,thread?:string,view?:string){
+    const q=this.question
+    if(!q||q.rev!==rev||q.thread!==thread||q.view!==view||q.until<=Date.now())return
+    this.forgetQuestion()
+    return {goal:q.goal,question:q.question}
   }
   propose(plan:AgentPlan,rev:number,ticket:string,thread?:string){
     this.clear()

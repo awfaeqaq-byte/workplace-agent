@@ -14,21 +14,34 @@ export class RuntimeStreams{
   attach(channel:ServerResponse,context:Context,desktop:boolean,until=Infinity){
     if(channel.destroyed||channel.writableEnded)return
     this.channels.set(channel,{context,desktop,until})
-    channel.once('close',()=>this.channels.delete(channel))
+    const failed=()=>this.drop(channel)
+    channel.on('error',failed)
+    channel.once('close',()=>{
+      channel.off('error',failed)
+      this.channels.delete(channel)
+    })
     this.send(channel,'retry: 1800\n'+message('ready'))
+  }
+
+  // A single broken response must not interrupt delivery or revalidation
+  // for the rest of the subscribers on the shared database listener.
+  private drop(channel:ServerResponse){
+    this.channels.delete(channel)
+    if(!channel.destroyed)channel.destroy()
   }
 
   private send(channel:ServerResponse,payload:string){
     if(channel.destroyed||channel.writableEnded){this.channels.delete(channel);return}
-    if(!channel.write(payload)){
-      this.channels.delete(channel)
-      channel.destroy()
-    }
+    try{if(channel.write(payload))return}
+    catch{/* Drop the failed response just like a stalled one. */}
+    this.drop(channel)
   }
 
   private finish(channel:ServerResponse,event?:Event){
     this.channels.delete(channel)
-    if(!channel.destroyed&&!channel.writableEnded)channel.end(event?message(event):'')
+    if(channel.destroyed||channel.writableEnded)return
+    try{channel.end(event?message(event):'')}
+    catch{this.drop(channel)}
   }
 
   announce=(tenant:string,scope:string)=>{

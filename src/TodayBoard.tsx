@@ -4,15 +4,8 @@ import {areas,type Attention,type Snapshot} from '../shared/today.ts'
 import {openItems} from './overview.ts'
 import {ReviewLog} from './ReviewLog.tsx'
 
-export const time=(s:string)=>new Date(s).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit'})
-function when(s:string,at:string) {
-  const date=new Date(s)
-  const current=new Date(at)
-  if(date.toDateString()===current.toDateString())return '今天 '+time(s)
-  current.setDate(current.getDate()+1)
-  if(date.toDateString()===current.toDateString())return '明天 '+time(s)
-  return (date.getMonth()+1)+' 月 '+date.getDate()+' 日 '+time(s)
-}
+import {when} from './local-time.ts'
+export {time} from './local-time.ts'
 
 const icons={meeting:Video,live:Radar,studio:Workflow,bridge:FileCheck2,handoff:Users,companion:Inbox}
 function Card({item,at}:{item:Attention;at:string}) {

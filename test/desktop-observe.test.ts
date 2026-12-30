@@ -80,6 +80,61 @@ test('连续浏览 · 只使用明确的站内 GET 搜索，过滤隐藏项、�
   assert.deepEqual(hits.filter(h=>!h.endsWith('favicon.ico')),[site+'/',site+'/search?q='+encodeURIComponent('教培')])
 })
 
+test('连续浏览 · 在 B 站检索、修改关键词、打开主站视频和返回均用新页面，不带出表单数据',local,async t=>{
+  const {browser,current,page}=await setup(t,'<p>准备</p>')
+  const home='https://www.bilibili.com/',search='https://search.bilibili.com/all?keyword='
+  const signal=AbortSignal.timeout(18000)
+  const visits:string[]=[]
+  await page.route('**/*',route=>{
+    const request=route.request()
+    if(!request.isNavigationRequest())return route.abort()
+    visits.push(request.url())
+    const content='<input class="nav-search-input" value="private" placeholder="推荐热词">'+
+      '<input type="hidden" name="id" value="hidden">'
+    const body=request.url()===home?'<form action="'+search+'old&sid=private">'+content+'</form><p>首页</p>':
+      request.url().startsWith(search)?content+'<p>检索结果</p><a href="'+home+'video/BV42">详情</a>'+
+        '<a href="https://search.bilibili.com.example.org/other">外站</a>'+
+        '<a href="https://member.bilibili.com/something">账户</a>':'<h1>课程内容</h1>'
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html>'+body})
+  })
+  await browser.open(home,{reuse:true,signal,agent:true})
+  const first=await current()
+  await browser.travel(first,home,{search:'机器人'},signal)
+  const result=search+encodeURIComponent('机器人')
+  assert.equal(page.url(),result)
+  await browser.travel(await current(),result,{search:'机械臂 维修'},signal)
+  const refined=search+encodeURIComponent('机械臂 维修')
+  assert.equal(page.url(),refined)
+  const view=await current(),seen=await browser.observe(view)
+  assert.deepEqual(seen.links.map(link=>link.label),['详情'])
+  assert.equal((await browser.follow(view,seen.links[0].ref)).state,'opened')
+  assert.equal(page.url(),home+'video/BV42')
+  await browser.travel(await current(),page.url(),{back:refined},signal)
+  assert.notEqual(await current(),view)
+  await browser.travel(await current(),refined,{back:home},signal)
+  assert.notEqual(await current(),first)
+  assert.deepEqual(visits,[home,result,refined,home+'video/BV42',refined,home])
+})
+
+test('连续浏览 · 主动打开另一个指定站点后可返回，不泄露来源且不跟随未授权重定向',local,async t=>{
+  const {browser,current,page,view,hits}=await setup(t,'<p>准备</p>')
+  const options={agent:true,reuse:true,signal:AbortSignal.timeout(12000)}
+  const target='https://second.example.org/'
+  let referrer:string|undefined
+  await page.route(target,route=>{
+    referrer=route.request().headers()['referer']
+    return route.fulfill({contentType:'text/html',body:'<h1>Site two</h1>'})
+  })
+  await browser.open(target,options)
+  assert.equal(page.url(),target)
+  assert.equal(referrer,undefined)
+  await browser.open(site+'/',options)
+  assert.notEqual(await current(),view)
+  assert.deepEqual(await browser.observe(view),hidden('stale'))
+  await assert.rejects(browser.open(site+'/leave',options))
+  assert.ok(!hits.some(url=>url.includes('unrelated')))
+})
+
 for(const image of [undefined,true] as const)test('连续浏览 · '+(image?'看图':'文字')+'思考时弹出验证，及时取消旧决定，交还后重新读取',local,async t=>{
   const {browser,view,page,hits}=await setup(t,'<title>目录</title><h1>课程</h1><a href="/wrong">甲课程</a>')
   const signal=AbortSignal.timeout(12000)

@@ -1,6 +1,6 @@
 import type {ChildProcess} from 'node:child_process'
 import {alive,inherited,installed,launch,missing,model,terminate} from './engine-process.ts'
-import {complete,type Message,type Generation,type Address} from './engine-wire.ts'
+import {complete,untilAbort,StructuredAnswerError,type Message,type Generation,type Address} from './engine-wire.ts'
 
 type Status={state:'cold'|'starting'|'ready'|'generating'|'error'|'missing';model:string;detail:string}
 let state:Status['state']='cold'
@@ -66,16 +66,6 @@ export async function warm():Promise<void>{
   return starting
 }
 
-// Cancel one waiter, never the shared cold start or somebody else's stream.
-function untilAbort<T>(job:Promise<T>,signal:AbortSignal){
-  return new Promise<T>((resolve,reject)=>{
-    const cancel=()=>reject(new DOMException('对话已取消','AbortError'))
-    signal.addEventListener('abort',cancel,{once:true})
-    if(signal.aborted)cancel()
-    job.then(resolve,reject).finally(()=>signal.removeEventListener('abort',cancel))
-  })
-}
-
 export async function generate(messages:Message[],options:Generation):Promise<string>{
   options.signal.throwIfAborted()
   if(closing)await closing
@@ -83,6 +73,8 @@ export async function generate(messages:Message[],options:Generation):Promise<st
   const job=queue.then(async()=>{
     signal.throwIfAborted()
     await untilAbort(warm(),signal)
+    signal.throwIfAborted()
+    if(options.beforeSend)await untilAbort(options.beforeSend(),signal)
     signal.throwIfAborted()
     const addr=address
     if(!addr)throw Error('模型尚未就绪，请重试')
@@ -96,6 +88,7 @@ export async function generate(messages:Message[],options:Generation):Promise<st
     }catch(err){
       if(timeout.aborted)throw Error('模型生成超时，请缩短问题重试')
       if(signal.aborted)throw new DOMException('对话已取消','AbortError')
+      if(err instanceof StructuredAnswerError)throw err
       const reason=err instanceof Error?err.message:''
       if(!owner && reason.includes('连接中断')){
         address=null

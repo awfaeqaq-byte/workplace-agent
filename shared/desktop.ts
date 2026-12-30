@@ -13,6 +13,7 @@ export type FeedResult={
   changed:boolean
 }
 export type DesktopHandoff={token:string;expiresAt:number}
+export type DesktopDraft='watch'|'studio'
 export type DesktopJob={
   id:string;command:string;output:string;started:number;ended?:number
   code:number|null;reason:'running'|'exited'|'stopped'|'timeout'|'output_limit'|'failed'
@@ -22,13 +23,15 @@ export type DesktopState={
   files:{path:string;size:number}[];job:DesktopJob|null
   feedSupported?:boolean;feed?:FeedResult;screenSupported?:boolean
   desktopChoiceSupported?:boolean;observationSupported?:boolean;observation?:DesktopObservation;reply?:string
+  // A single live response may offer an editor. Never persist this on DesktopTask.
+  draft?:DesktopDraft
   taskSupported?:boolean;operationsSupported?:boolean;terminalTaskSupported?:boolean;task?:DesktopTask
   handoffSupported?:boolean;browsingSupported?:boolean;visionSupported?:boolean;codexVisionSupported?:boolean
 }
 export type DesktopPage={title:string;url:string;text:string}
 // Safe on reconnect. No page content, account identity, view handle or prompt.
 export type DesktopTask=TurnStatus<'read'|'open'|'analyze'|'choose'|'visit'|'feed'|'terminal'|'browse',
-  'awaiting_login'|'awaiting_verification'|'handoff_timeout'|'checking'|'searching'|'returning'|'scrolling'|'locating'|'summarized'|'incomplete'|
+  'awaiting_login'|'awaiting_verification'|'handoff_timeout'|'awaiting_image'|'image_timeout'|'checking'|'searching'|'returning'|'scrolling'|'locating'|'summarized'|'incomplete'|
   'executing'|'exited'|'command_failed'|'timeout'|'output_limit'|
   'navigating'|'navigated'|'checking_feed'|'switching_feed'|FeedResult['state']|
   'reading'|'thinking'|'opening'|DesktopObservation['state']|

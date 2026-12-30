@@ -97,19 +97,24 @@ function Settings({view,canChat,busy,submit,team}:{view:CompanionView;canChat:bo
   const [from,setFrom]=useState(s.from),[to,setTo]=useState(s.to)
   const [erase,setErase]=useState(false)
   async function update(part:Partial<CompanionSettings>){
-    await submit({op:'configure',settings:{...s,...part}},'权限和提醒已更新。')
+    const settings={...s,...part}
+    if(part.externalRecall)settings.recall=true
+    if(part.recall===false&&settings.externalRecall)settings.externalRecall=false
+    await submit({op:'configure',settings},'权限和提醒已更新。')
   }
-  function toggle(key:'collect'|'decisions'|'recall'|'quiet',label:string,detail:string){
+  function toggle(key:'collect'|'decisions'|'recall'|'externalRecall'|'quiet',label:string,detail:string){
     return <label className="cm-toggle">
-      <span><strong>{label}</strong><small>{detail}</small></span>
-      <input aria-label={label} type="checkbox" checked={s[key]} disabled={busy} onChange={e=>void update({[key]:e.target.checked})}/>
+      <span><strong>{label}</strong><small id={'cm-info-'+key}>{detail}</small></span>
+      <input aria-label={label} aria-describedby={'cm-info-'+key} type="checkbox" checked={!!s[key]} disabled={busy} onChange={e=>void update({[key]:e.target.checked})}/>
     </label>
   }
   return <aside className="panel cm-settings" id="cm-settings" tabIndex={-1} aria-label="整理范围与提醒">
     <h2><Settings2 size={18}/>整理范围</h2>
-    {canChat?toggle('collect','从新对话发现需求','只看你新发的普通消息，跳过电脑模式。'):<p className="live-fine">当前身份可手动添加线索，暂未开放管家对话。</p>}
+    {canChat?toggle('collect','从新对话发现需求','只看你新发的普通消息，跳过网页工作区的操作。'):<p className="live-fine">当前身份可手动添加线索，暂未开放管家对话。</p>}
     {toggle('decisions','从已接受事项发现需求','只读取开启后你确认跟进的职责目标。')}
-    {canChat&&toggle('recall','在新对话中引用记忆','只把已记住的内容用于本机普通问答。')}
+    {canChat&&toggle('recall','在新对话中引用记忆',s.externalRecall?'关闭后，Codex 也会停止引用记忆。':'本机普通问答可引用你已确认的相关记忆。')}
+    {canChat&&!team&&view.canShareRecall&&toggle('externalRecall','允许 Codex 引用记忆',
+      '仅在普通问答时联网发送最多四条你已确认的相关记忆。同时开启上方开关，不授予工具权限。')}
     <div className="cm-scope">
       <span><Clock3 size={14}/>{s.decisions?'每 5 分钟整理一次':s.collect?'新对话保存时整理':'自动整理未开启'}</span>
       {view.lastAt&&<small>上次整理 {time(view.lastAt)}</small>}

@@ -3,6 +3,8 @@ import {ArrowUpLeft,ArrowUpRight,ArrowRight,CheckCheck,ChevronRight,Clock3,FileT
   ListTodo,MessagesSquare,Network,Radio,RefreshCw,RotateCw,Table2,Video,X} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import {areas,type Snapshot} from '../shared/today.ts'
+import {checkArea,homeProgress} from './home-progress.ts'
+import {when} from './local-time.ts'
 import {onTaskChange} from './runtime-changes.ts'
 import {openItems,readOverview} from './overview.ts'
 import {mark} from './ChatTurn.tsx'
@@ -52,18 +54,9 @@ export function useHomeOverview(enabled:boolean,actor:Actor,revision:number){
       window.removeEventListener('studio-changed',update)
     }
   },[enabled,refresh])
-  const seen=new Set<string>()
   const focus=snapshot?openItems(snapshot.focus):[]
-  const upcoming=new Set(snapshot?.next.map(item=>item.href))
-  const entries=snapshot?[
-    ...focus.map(item=>({...item,status:'待处理'})),
-    ...snapshot.running.map(item=>({...item,status:'执行中'})),
-    ...snapshot.waiting.map(item=>({...item,status:'等待中'})),
-    ...snapshot.history.map(item=>({...item,status:upcoming.has(item.href)?'跟进中':item.area==='live'?'已核对':'有结果'})),
-    ...snapshot.next.map(item=>({...item,status:item.busy?'执行中':'跟进中',reason:item.kind,area:item.kind==='个人提醒'?'companion' as const:item.kind==='复算'?'studio' as const:'live' as const})),
-    ...(snapshot.paused??[]).map(item=>({...item,status:'已暂停'})),
-  ].filter(item=>!seen.has(item.href)&&seen.add(item.href)):[]
-  return {snapshot,failed,refresh,entries,attention:focus.length}
+  const {rows:entries,schedule}=snapshot?homeProgress(snapshot,focus):{rows:[],schedule:[]}
+  return {snapshot,failed,refresh,entries,schedule,attention:focus.length}
 }
 type Overview=ReturnType<typeof useHomeOverview>
 export type OpenWork=(item:HomeWork)=>void
@@ -115,7 +108,7 @@ const ideas=[
   [Table2,'按产线汇总停机分钟，看看哪条产线停机最久。'],
   [Video,'帮我整理会议纪要，找出负责人和截止时间。'],
   [ListTodo,'今天有哪些待办事项？'],
-  [Network,'帮我问一下 @harness，接口联调还有哪些阻塞项？'],
+  [Clock3,'现在有哪些任务在跑？'],
   [FileText,'昨晚你在后台查了什么？'],
   [Globe2,'打开哔哩哔哩，搜索工业机械臂。'],
   [Radio,'每天复查采购公告，发现中标结果时提醒我。'],
@@ -124,20 +117,37 @@ const ideas=[
 
 type ProgressProps={overview:Overview;open:OpenWork}
 export function ProgressList({overview,open,limit}:ProgressProps&{limit?:number}){
-  const {entries,failed,refresh,snapshot}=overview
+  const {entries,schedule,failed,refresh,snapshot}=overview
+  const [byTime,showTime]=useState(false)
   if(failed)return <div className="hm-error" role="alert">暂时无法读取进度。<button onClick={refresh}>重试</button></div>
   if(!snapshot)return <div className="hm-loading" role="status">正在核对本岗进度…</div>
   if(!entries.length)return <p className="hm-no-work">还没有待办或执行记录。开始跟进或分析数据后，可以在这里查看进度。</p>
-  return <ul className="hm-list">
-    {entries.slice(0,limit).map(item=>{
-      const work=workFromLink(item.href,item.title)
-      const Icon=item.status==='待处理'?ListTodo:item.status==='有结果'||item.status==='已核对'?CheckCheck:Clock3
-      const body=<><Icon size={17}/><span><b>{item.title}</b><small>{areas[item.area]} · {item.reason}</small></span>
-        <em>{item.status}</em>{work?<ChevronRight size={16}/>:<ArrowUpRight size={16}/>}</>
-      return <li key={item.href}>{work?<button type="button" onClick={()=>open(work)}>{body}</button>:
-        <a href={item.href}>{body}</a>}</li>
-    })}
-  </ul>
+  const calendar=byTime&&!limit&&schedule.length>0
+  const visible=calendar?schedule.map(check=>({...check,area:checkArea(check),reason:check.kind,
+    status:Date.parse(check.at)<=Date.parse(snapshot.at)?'已到时间':'已安排',upcoming:[check]})):entries.slice(0,limit)
+  return <>
+    {!limit&&schedule.length>0&&<div className="hm-tabs" role="group" aria-label="事项视图">
+      <button type="button" aria-pressed={!calendar} onClick={()=>showTime(false)}>全部事项 {entries.length}</button>
+      <button type="button" aria-pressed={calendar} onClick={()=>showTime(true)}>后续安排 {schedule.length}</button>
+    </div>}
+    <ul className="hm-list">
+      {visible.map((item,i)=>{
+        const work=workFromLink(item.href,item.title)
+        const Icon=item.status==='待处理'?ListTodo:item.status==='有结果'||item.status==='已核对'?CheckCheck:Clock3
+        const next=item.upcoming[0]
+        const label=next?.kind==='调查'?'下次调查':next?.kind==='复算'?'下次复算':next?.kind
+        const body=<><Icon size={17}/><span><b>{item.title}</b>
+          {!calendar&&item.reason!==next?.kind&&<small>{areas[item.area]} · {item.reason}</small>}
+          {next&&<time dateTime={next.at}>
+            {label} · {when(next.at,snapshot.at)}
+            {item.upcoming.length>1&&' · 另有 '+(item.upcoming.length-1)+' 项安排'}
+          </time>}</span>
+          <em>{item.status}</em>{work?<ChevronRight size={16}/>:<ArrowUpRight size={16}/>}</>
+        return <li key={calendar?item.href+':'+i:item.href}>{work?<button type="button" onClick={()=>open(work)}>{body}</button>:
+          <a href={item.href}>{body}</a>}</li>
+      })}
+    </ul>
+  </>
 }
 
 export function HomeStart({overview,open,fill,showPeers}:ProgressProps&{fill:(value:string)=>void;showPeers:boolean}){
@@ -145,11 +155,9 @@ export function HomeStart({overview,open,fill,showPeers}:ProgressProps&{fill:(va
   const show=overview.entries.length>0
   return <>
     <div className="hm-quick" role="group" aria-label="直接办理">
-      <button onClick={()=>open({kind:'watch',goal:''})}><Radio size={17}/>持续跟进</button>
+      <button onClick={()=>open({kind:'watch',goal:''})}><Radio size={17}/>主动调查</button>
       <button onClick={()=>open({kind:'meeting',goal:'参加会议'})}><Video size={17}/>参加会议</button>
-      <button onClick={()=>open({kind:'studio',goal:''})}><Table2 size={16}/>分析数据</button>
-      {showPeers&&<button onClick={()=>open({kind:'peers',goal:''})}><Network size={16}/>委托队友</button>}
-      <button onClick={()=>fill('帮我搜索工业机械臂的最新公开报价，列出来源和日期。')}><Globe2 size={16}/>联网查资料</button>
+      {showPeers&&<button onClick={()=>open({kind:'peers',goal:''})}><Network size={16}/>联系管家</button>}
     </div>
     <section className="hm-continue" aria-label={show?'最近事项':'对话示例'}>
       <div className="hm-row">
@@ -170,7 +178,7 @@ export function HomeStart({overview,open,fill,showPeers}:ProgressProps&{fill:(va
   </>
 }
 
-export type WorkItem=HomeWork&{key:string;anchor?:string;prompt?:string}
+export type WorkItem=HomeWork&{key:string;anchor?:string;prompt?:string;afterDesktop?:string}
 export function HomeActivity({item,actor,sessionRev,open,overview,onClose,onAsk,leaveRef,editing,desktop}:ProgressProps&{
   desktop?:ReactNode
   item:WorkItem;actor:Actor;sessionRev:number;onClose:()=>void;onAsk:(text:string)=>void

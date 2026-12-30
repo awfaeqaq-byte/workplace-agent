@@ -10,7 +10,8 @@ import {openRoom,closeRoom,duplicate,ingest,recordSpeech,recordFeishu,verifySpee
 import {feishuApp,feishuJoin,feishuMeetings,type FeishuFactory,type FeishuLine} from './feishu.ts'
 import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
 import {registerBriefs} from './brief.ts'
-import {registerMedia} from './media-http.ts'
+import {registerMedia,type HeardSpeech} from './media-http.ts'
+import type {MacAudioDriver} from './mac-audio.ts'
 import {appendPassages,expireInvitations,guestsChanged,registerGuests,type GuestWake} from './guests.ts'
 import {confirmFollowup,expireConfirmations} from './followup.ts'
 import {meetingProgress} from './progress.ts'
@@ -39,7 +40,8 @@ const nextTicket=(r:Room,now:number)=>{
 
 // The token only narrows existing access. It does not replace the session,
 // bypass role checks, or allow the sender to read other workplace details.
-export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,paired:(req:FastifyRequest)=>boolean=()=>false,feishuFactory?:FeishuFactory,wake?:GuestWake){
+export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:FastifyRequest)=>Promise<Context>,
+  paired:(req:FastifyRequest)=>boolean=()=>false,feishuFactory?:FeishuFactory,wake?:GuestWake,driver?:MacAudioDriver){
   const feishu=feishuMeetings(feishuFactory)
   const rooms=new Map<string,Room>(),busy=new Set<string>()
   const closing=new Set<string>(),revoking=new Set<string>()
@@ -69,7 +71,7 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
     if(req.headers['x-session-revision']!==String(s.rev))fail(409,'身份已变化，请刷新后重新邀请。')
     return s
   }
-  type Heard={op:'heard';id:string;eventId:string;line:TranscriptLine}|{op:'feishu';id:string;row:FeishuLine}
+  type Heard=HeardSpeech|{op:'feishu';id:string;row:FeishuLine}
   function listening(s:Context,id:string){
     sweep()
     const r=rooms.get(owner(s))
@@ -78,7 +80,7 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
     if(r.view.state!=='listening'||Date.parse(r.view.expires)<=Date.now())fail(409,'本场会议已结束。')
     return r.view
   }
-  const stopMedia=registerMedia(app,identity,listening,apply,paired)
+  const stopMedia=registerMedia(app,identity,listening,apply,paired,driver)
   app.get('/v1/meetings/progress',async(req,reply)=>{
     reply.header('cache-control','private, no-store')
     const s=await identity(req)
@@ -92,6 +94,12 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
     let leaving:ReturnType<typeof feishu.stop>
     const key=owner(s)
     const room=rooms.get(key)
+    const checkAudio=()=>{
+      if(command.op!=='heard')return
+      if(command.signal.aborted)fail(409,'本段未保留。')
+      listening(s,command.id)
+    }
+    checkAudio()
     if(command.op==='revoke'&&room?.view.id===command.id&&command.rev<=room.view.rev){
       if(room.view.state==='revoked')return {room:room.view}
       // Deny further audio and captions immediately, even while a prior
@@ -171,6 +179,7 @@ export async function registerMeetings(app:FastifyInstance,pool:Pool,auth:(req:F
       // Device termination can dispose a room while an action is returning
       // from its transaction. A stale copy must never recreate that room.
       if(rooms.get(key)!==original)fail(409,'本次会议已失效。')
+      checkAudio()
       rooms.set(key,current)
       if(command.op==='end'||command.op==='revoke'){
         guestsChanged(original?.sharing,undefined,wake)

@@ -29,9 +29,17 @@ export class MacFrames {
   private voiceFrom = 0
   private quiet = 0
   private elapsed = 0
+  private activity:'waiting'|'sound'|'quiet'='waiting'
   private stopped = false
   private receive:Receive
   constructor(receive:Receive) {this.receive=receive}
+
+  // One coarse status per heartbeat, without sending audio levels or content.
+  takeActivity(){
+    const state=this.activity
+    this.activity='waiting'
+    return state
+  }
 
   write(data:Buffer) {
     let offset=0
@@ -52,7 +60,9 @@ export class MacFrames {
     let power=0
     for(let i=0;i<frameBytes;i+=2)power+=block.readInt16LE(i)**2
     this.frames.push(block)
+    if(this.activity==='waiting')this.activity='quiet'
     if(power/1600 >= 160**2){
+      this.activity='sound'
       if(!this.voice)this.voiceFrom=this.elapsed-100
       this.voice++;this.quiet=0
     }

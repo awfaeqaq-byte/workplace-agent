@@ -1,7 +1,7 @@
 import type {ComparisonPair} from './web-comparison.ts'
 
 export const sources={
-  auto:'自动选择资料',general:'仅对话',sales:'客户跟进',meeting:'交期评审',pricing:'运价核算',
+  auto:'由管家判断',general:'不查网页和业务资料',sales:'客户跟进',meeting:'交期评审',pricing:'运价核算',
   market:'经营分析',oa:'账期协作',supply:'库存核验',bid:'投标跟踪',policy:'政策复核',discovery:'商机发现',
 } as const
 export type Source=keyof typeof sources

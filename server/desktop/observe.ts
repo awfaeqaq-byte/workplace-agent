@@ -2,6 +2,7 @@ import type {CDPSession,Page} from 'playwright'
 import type {LinkBox} from './vision.ts'
 import {captureRegions,guardCapture,visibleRegions,type Regions} from './visual-frame.ts'
 import {visibleGate} from './handoff.ts'
+import {sameDesktopSite} from './search.ts'
 import type {DesktopObservation} from '../../shared/desktop.ts'
 import {clipAtWord} from '../upstream/orca/browser.ts'
 import {walkAXNodes,type AXNode,type SnapshotEntry} from '../upstream/orca/snapshot-ax-tree-walk.ts'
@@ -18,6 +19,7 @@ const restricted=/登[录陆]|注册|退出|注销|授权|验证|支付|下单|�
 const rawUrl=/(?:[a-z][\w+.-]*:\/\/|www\.)[^\s<>"'，。！？、]+/gi
 const normalize=(s:string)=>s.normalize('NFC').replace(/\s+/g,' ').trim()
 const identity=(s:string)=>normalize(s).toLowerCase()
+const sameBox=(a:LinkBox,b:Omit<LinkBox,'ref'>)=>a.left===b.left&&a.top===b.top&&a.right===b.right&&a.bottom===b.bottom
 
 export function unseen(state:'stale'|'blocked'):DesktopObservation{
   return {state,host:'',title:'',text:'',links:[]}
@@ -102,7 +104,7 @@ async function sample(session:CDPSession,read:TextReader,visual?:{x:number;y:num
 
 // Clicking a result can run arbitrary handlers or open a second tab. Use
 // only the validated URL and guard each Document redirect before it is sent.
-async function navigate(page:Page,href:string,valid:(session:CDPSession)=>Promise<boolean>,allow:Validate,signal?:AbortSignal){
+export async function navigateObserved(page:Page,href:string,valid:(session:CDPSession)=>Promise<boolean>,allow:Validate,signal?:AbortSignal){
   const session=await page.context().newCDPSession(page)
   const cancel=()=>{void session.send('Page.stopLoading').catch(()=>{})}
   const timer=setTimeout(()=>{cancel();void session.detach().catch(()=>{})},16000).unref()
@@ -121,7 +123,10 @@ async function navigate(page:Page,href:string,valid:(session:CDPSession)=>Promis
     if(!await valid(session)||signal?.aborted)return false
     signal?.addEventListener('abort',cancel,{once:true})
     const response=await page.goto(href,{waitUntil:'domcontentloaded',timeout:12000})
-    if(!response?.ok()||allow(page.url()).href!==response.url())throw Error()
+    const landed=allow(page.url()).href
+    // Fragments stay in the renderer. The HTTP response does not include
+    // one, and moving within the current document has no HTTP response.
+    if(response?!response.ok()||landed.split('#',1)[0]!==response.url().split('#',1)[0]:landed!==href)throw Error()
     return true
   }finally{
     clearTimeout(timer)
@@ -146,27 +151,26 @@ export class DesktopObserver{
   destinationFor(view:string,ref:string){
     if(this.last?.view===view)return this.last.links.find(link=>link.ref===ref)?.href
   }
-  async visualLinks(page:Page,view:string,point?:{x:number;y:number}){
+  async hitLink(page:Page,view:string,expected:LinkBox,point:{x:number;y:number}){
     const last=this.last
-    if(last?.view!==view)throw Error()
+    const original=last?.links.find(link=>link.ref===expected.ref)
+    if(last?.view!==view||!original)return false
     const session=await page.context().newCDPSession(page)
     try{
-      const fresh=await sample(session,this.read,point??true)
-      if(this.sensitive(fresh.title+'\n'+fresh.text))throw Error()
-      const boxes:LinkBox[]=[]
-      for(const {node,href,label,box} of fresh.links){
-        if(!box)continue
-        const original=last.links.find(link=>node===link.node&&href===link.href&&normalize(label)===link.label)
-        if(original)boxes.push({...box,ref:original.ref})
-        if(boxes.length===24)break
-      }
-      return boxes
+      const fresh=await sample(session,this.read,point)
+      const hits=fresh.links.filter(link=>link.box)
+      if(hits.length!==1||this.last!==last||page.url()!==last.url.href||this.sensitive(fresh.title+'\n'+fresh.text))return false
+      const {node,href,label,box}=hits[0]
+      return !!box&&sameBox(expected,box)&&node===original.node&&normalize(label)===original.label&&
+        this.destination(last.url,href).href===original.href
     }finally{await session.detach().catch(()=>{})}
   }
 
-  async visualCapture(page:Page,view:string,refs:readonly string[],signal:AbortSignal){
+  async visualCapture(page:Page,view:string,requested:readonly string[]|'local',signal:AbortSignal){
     const last=this.last
-    if(last?.view!==view||refs.length>24||new Set(refs).size!==refs.length)throw Error()
+    if(last?.view!==view)throw Error()
+    const refs=requested==='local'?last.links.slice(0,24).map(link=>link.ref):requested
+    if(refs.length>24||new Set(refs).size!==refs.length)throw Error()
     const session=await page.context().newCDPSession(page)
     const timer=setTimeout(()=>{void session.detach().catch(()=>{})},5000).unref()
     const inspect=async()=>{
@@ -196,11 +200,14 @@ export class DesktopObserver{
     try{
       verify=await guardCapture(session)
       const before=await inspect()
-      if(!before||!before.targets.length&&!before.regions.content.length)return
+      if(!before||!before.targets.length&&(requested==='local'||!before.regions.content.length))return
       const {targets,regions}=before
+      // The local coordinate locator needs just the approved rectangles.
+      // Do not copy body text or paint reference badges on its image.
+      const plan=requested==='local'?{targets:[],content:targets}:{targets,content:regions.content}
       // A failed capture or short-lived ad invalidates the image. Always
       // check the original observation again before allowing text fallback.
-      const image=await captureRegions(session,{targets,content:regions.content},signal).catch(()=>undefined)
+      const image=await captureRegions(session,plan,signal).catch(()=>undefined)
       if(JSON.stringify(before)!==JSON.stringify(await inspect()))throw Error()
       const stable=await verify()
       verify=undefined
@@ -225,31 +232,53 @@ export class DesktopObserver{
       const fresh=await sample(session,this.read)
       return !this.sensitive(fresh.title+'\n'+fresh.text)&&await valid()&&page.url()===from
     }
-    if(!await navigate(page,target.href,ready,allow,signal))throw Error('页面已变化，未继续访问。')
+    if(!await navigateObserved(page,target.href,ready,allow,signal))throw Error('页面已变化，未继续访问。')
   }
 
   private destination(from:URL,raw:string){
     const url=this.validate(raw)
     if(url.hostname===from.hostname&&from.protocol==='https:'&&url.protocol==='http:')url.protocol='https:'
     const path=decodeURIComponent(url.pathname+url.search+url.hash)
-    if(url.origin!==from.origin||url.pathname===from.pathname&&url.search===from.search||
+    if(!sameDesktopSite(from.href,url.href)||url.origin===from.origin&&url.pathname===from.pathname&&url.search===from.search||
        restricted.test(path)||/\.(?:zip|rar|7z|exe|apk|msi|pkg|dmg|pdf|docx?|xlsx?|csv|tar|gz|bin)(?:$|[?#])/i.test(path))throw Error()
     return url
   }
 
-  private async capture(page:Page):Promise<Screen>{
+  private async capture(page:Page,signal?:AbortSignal):Promise<Screen>{
     const url=this.validate(page.url())
     const session=await page.context().newCDPSession(page)
     const timer=setTimeout(()=>{void session.detach().catch(()=>{})},5000).unref()
     try{
-      // Reject authentication and verification screens before reading the AX tree.
-      const content=await sample(session,this.read)
-      if(page.url()!==url.href||
-         this.sensitive(content.title+'\n'+content.text)||/登[录陆]|安全验证|\b(?:login|sign in|captcha)\b/i.test(content.title))throw Error()
+      const read=async()=>{
+        signal?.throwIfAborted()
+        const content=await sample(session,this.read)
+        if(signal?.aborted||page.url()!==url.href||
+           this.sensitive(content.title+'\n'+content.text)||/登[录陆]|安全验证|\b(?:login|sign in|captcha)\b/i.test(content.title))throw Error()
+        return content
+      }
+      // Screen for private pages first, then pair the AX tree with a fresh
+      // hit test. Hydration may replace an entire result list during the read.
+      let content=await read()
       await session.send('Accessibility.enable')
-      const {nodes}=await session.send('Accessibility.getFullAXTree')
+      let nodes:AXNode[]=[]
+      for(let attempt=0;attempt<2;attempt++){
+        const before=new Map(content.links.map(link=>[link.node,link]))
+        signal?.throwIfAborted()
+        nodes=(await session.send('Accessibility.getFullAXTree')).nodes as AXNode[]
+        content=await read()
+        const stable=content.links.filter(link=>{
+          const prior=before.get(link.node)
+          return prior?.href===link.href&&prior.label===link.label&&prior.image===link.image
+        })
+        if(stable.length===content.links.length)break
+        // One refresh is enough. Keep a stable list usable alongside a
+        // rotating banner, but do not issue refs for the changing items.
+        if(attempt===1)content.links=stable
+      }
       const entries:SnapshotEntry[]=[]
-      walkAXNodes(nodes as AXNode[],0,entries,()=>++this.next)
+      // Orca treats headings as leaves in its text outline. For this
+      // link-only index descend into headings, e.g. <h2><a>…</a></h2>.
+      walkAXNodes(nodes.map(node=>node.role?.value==='heading'?{...node,ignored:true}:node),0,entries,()=>++this.next)
       const byId=new Map(entries.filter(e=>e.role==='link'&&e.backendDOMNodeId).map(e=>[e.backendDOMNodeId,e]))
       const links:Link[]=[]
       for(const item of content.links){
@@ -290,7 +319,7 @@ export class DesktopObserver{
       if(ref!==undefined&&!saved)return unseen('stale')
       if(visual&&(!saved||saved.ref!==visual.ref))return unseen('stale')
       this.clear()
-      const before=await this.capture(page)
+      const before=await this.capture(page,signal)
       if(!await valid()||page.url()!==before.url.href)return unseen('stale')
       if(!saved&&target===undefined)return this.result(view,before,'seen')
       const key=identity(saved?.label??target??'')
@@ -306,18 +335,17 @@ export class DesktopObserver{
         const matches=fresh.links.filter(item=>identity(item.label)===key&&(!visual||item.node===link.node))
         if(visual){
           const box=matches[0]?.box,index=fresh.links.indexOf(matches[0])
-          if(!box||!fresh.regions?.candidates.some(c=>c.index===index)||
-            visual.left!==box.left||visual.top!==box.top||visual.right!==box.right||visual.bottom!==box.bottom)return false
+          if(!box||!sameBox(visual,box)||!fresh.regions?.candidates.some(c=>c.index===index))return false
         }
         return matches.length===1&&matches[0].node===link.node&&allow(matches[0].href).href===link.href&&
           page.url()===before.url.href&&!this.sensitive(fresh.title+'\n'+fresh.text)
       }
-      if(!await navigate(page,link.href,stillVisible,allow,signal))return unseen('stale')
+      if(!await navigateObserved(page,link.href,stillVisible,allow,signal))return unseen('stale')
       request.visited?.(page.url(),link.label)
       const nextView=await live()
       if(!nextView||nextView===view)return unseen('stale')
-      const after=await this.capture(page)
-      if(await live()!==nextView||after.url.origin!==before.url.origin||after.url.href!==page.url())return unseen('stale')
+      const after=await this.capture(page,signal)
+      if(await live()!==nextView||!sameDesktopSite(before.url.href,after.url.href)||after.url.href!==page.url())return unseen('stale')
       return this.result(nextView,after,'opened',link.label)
     }catch{
       return unseen(signal?.aborted||page.isClosed()?'stale':'blocked')

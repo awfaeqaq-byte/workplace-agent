@@ -1,6 +1,6 @@
-import {useEffect,useImperativeHandle,useRef,useState,type Ref} from 'react'
-import {AppWindow, Check, MonitorSpeaker, Pause, RefreshCw, Square} from 'lucide-react'
-import type {CaptureControl} from './MeetingCapture.tsx'
+import {useEffect,useImperativeHandle,useRef,useState,type ReactNode,type Ref} from 'react'
+import {AppWindow, Check, MicOff, MonitorSpeaker, Pause, RefreshCw, Square} from 'lucide-react'
+import type {CaptureControl,PrepareMic} from './MeetingCapture.tsx'
 import {acquireCapture} from './meeting-audio.ts'
 import {workspaceFetch, workspaceOwner} from './workspace-intent.ts'
 import './mac-meeting-audio.css'
@@ -9,18 +9,25 @@ type App = {name:string;pid:number;choice:string;speakerHints?:boolean}
 type Props = {
   ref:Ref<CaptureControl>;roomId:string;sessionRev:number;refresh:()=>void
   disabled?:boolean;onActive?:(active:boolean)=>void
+  prepareMic?:PrepareMic;children?:ReactNode
 }
 type Capture = {
   owner:object;abort:AbortController;lease:string;started:boolean;ready:boolean;count:number
   timer?:number;finishing?:Promise<boolean>
+  mic?:ReturnType<PrepareMic>;micTail?:Promise<boolean>;micCount:number
+  resolveEnd?:(ok:boolean)=>void
 }
 const path='/v1/chat/meeting-mac-audio'
 const issue=(e:unknown)=>e instanceof Error&&e.name==='Error'?e.message:'本机连接已中断，应用听会已停止。请核对最后一段。'
 
-export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,onActive}:Props){
+export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,onActive,prepareMic,children}:Props){
   const [apps,setApps]=useState<App[]>([])
   const [chosen,choose]=useState('')
   const [consent,allow]=useState(false)
+  const [withMic,includeMic]=useState(false)
+  const [mic,setMic]=useState<'off'|'pending'|'live'|'stopping'>('off')
+  const [micCount,setMicCount]=useState(0)
+  const [appSound,setAppSound]=useState('')
   const [speakerHints,setSpeakerHints]=useState(false)
   const [speakerStatus,setSpeakerStatus]=useState('')
   const [notice,note]=useState('')
@@ -51,12 +58,15 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
     if(f!==current.current)return
     current.current=undefined
     clearInterval(f.timer)
+    f.resolveEnd?.(false)
+    f.mic?.cancel()
     f.abort.abort()
     events.current.onActive?.(false)
     if(notify){
-      setPhase('idle');setApps([]);choose('');allow(false);note(message)
+      setPhase('idle');setApps([]);choose('');allow(false);warn('');note(message)
       setSpeakerHints(false);setSpeakerStatus('')
-      if(f.count)events.current.refresh()
+      includeMic(false);setMic('off')
+      if(f.count||f.micCount)events.current.refresh()
     }
   }
   function cancel(notify=true,message='已停止。未提交的最后一段已丢弃。'){
@@ -66,6 +76,33 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
     if(valid(f)&&f.started)void post('cancel',{lease:f.lease}).catch(()=>{})
     reset(f,message,notify)
   }
+  function micLost(f:Capture,reason:string){
+    if(!valid(f)||!f.mic||f.finishing||f.micTail)return
+    f.mic.cancel();f.mic=undefined
+    setMic('off')
+    warn('麦克风未在收音，当前只听应用。'+reason)
+  }
+  function startMic(f:Capture){
+    if(!f.mic)return
+    setMic('pending')
+    void f.mic.start().then(()=>{
+      if(valid(f)&&f.mic&&!f.micTail&&!f.finishing)setMic('live')
+    }).catch(e=>micLost(f,e instanceof Error?e.message:'请检查麦克风权限。'))
+  }
+  function stopMic(f:Capture){
+    if(f.micTail)return f.micTail
+    if(!f.mic)return Promise.resolve(true)
+    setMic('stopping')
+    f.micTail=f.mic.finish().then(ok=>{
+      if(valid(f)){
+        f.mic=undefined
+        setMic('off')
+        if(!ok)warn('麦克风尾段未处理完成，请核对本场转写。')
+      }
+      return ok
+    })
+    return f.micTail
+  }
   function finish():Promise<boolean>{
     const f=current.current
     if(!f)return Promise.resolve(true)
@@ -74,12 +111,19 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
     setPhase('finishing')
     f.finishing=(async()=>{
       try{
-        const {finished}=await (await post('finish',{lease:f.lease})).json()
-        if(finished!==true)throw Error('尾段没有完成转写，请先核对本场已有内容。')
-        reset(f,'本次已收录 '+f.count+' 段，请核对转写。')
+        // The native stream and finish response can arrive in either order.
+        // Hold the lease until both sources have submitted their last words.
+        const end=new Promise<boolean>(resolve=>{f.resolveEnd=resolve})
+        const [result,appDone,micDone]=await Promise.all([
+          post('finish',{lease:f.lease}).then(r=>r.json()),end,stopMic(f)
+        ])
+        if(!valid(f))return false
+        if(!appDone||result.finished!==true||!micDone)throw Error('尾段没有完成转写，请先核对本场已有内容。')
+        reset(f,'本次已收录 '+(f.count+f.micCount)+' 段'+(withMic?'（应用 '+f.count+' 段，麦克风 '+f.micCount+' 段）':'')+'，请核对转写。')
         return true
       }catch(e){
-        cancel(true,'');warn(issue(e));return false
+        if(valid(f)){cancel(true,'');warn(issue(e))}
+        return false
       }
     })()
     return f.finishing
@@ -107,7 +151,7 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
     listing.current?.abort()
     const controller=new AbortController()
     listing.current=controller
-    warn('');note('');allow(false);choose('');setApps([]);setPhase('listing')
+    warn('');note('');allow(false);choose('');includeMic(false);setApps([]);setPhase('listing')
     setSpeakerHints(false);setSpeakerStatus('')
     try{
       const {apps}=await (await post('list',{},AbortSignal.any([controller.signal,AbortSignal.timeout(10000)]))).json()
@@ -120,10 +164,14 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
 
   async function begin(){
     if(disabled||!app||!consent||current.current)return
-    const f:Capture={owner:workspaceOwner(),abort:new AbortController(),lease:crypto.randomUUID(),started:false,ready:false,count:0}
+    const f:Capture={owner:workspaceOwner(),abort:new AbortController(),lease:crypto.randomUUID(),started:false,ready:false,count:0,
+      micCount:0}
     current.current=f
-    setPhase('starting');note('');warn('');seen(0);events.current.onActive?.(true)
+    setPhase('starting');note('');warn('');seen(0);setMicCount(0);setAppSound('');events.current.onActive?.(true)
     try{
+      if(withMic&&prepareMic)f.mic=prepareMic(reason=>micLost(f,reason),n=>{
+        if(valid(f)){f.micCount=n;setMicCount(n)}
+      })
       await acquireCapture(roomId,f.abort.signal)
       if(!valid(f))return
       f.started=true
@@ -145,7 +193,7 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
           .finally(()=>{pinging=false})
       }
       f.timer=window.setInterval(()=>{
-        if(Date.now()-lastPulse>12000)cancel(true,'本机连接超时，已停止应用听会。')
+        if(current.current===f&&Date.now()-lastPulse>12000)cancel(true,'本机连接超时，已停止应用听会。')
       },3000)
       while(valid(f)){
         const part=await reader.read()
@@ -158,10 +206,19 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
         for(const row of lines){
           if(!row)continue
           const event=JSON.parse(row)
-          if(event.state==='pulse'){lastPulse=Date.now();renew();continue}
-          if(event.state==='finished'){reset(f,'本次已收录 '+event.count+' 段，请核对转写。');return}
+          if(event.state==='pulse'){
+            lastPulse=Date.now();renew()
+            if(f.ready&&event.detail)setAppSound(event.detail==='sound'?'收到声音':event.detail==='quiet'?'当前安静':'等待音频数据')
+            continue
+          }
+          if(event.state==='finished'){
+            clearInterval(f.timer)
+            f.count=event.count;seen(f.count);f.resolveEnd?.(true)
+            if(!f.finishing)reset(f,'应用听会已结束，请核对转写。')
+            return
+          }
           if(event.state==='stopped'){reset(f,event.detail||'已停止采集。');return}
-          if(event.state==='listening'){f.ready=true;setPhase('live')}
+          if(event.state==='listening'&&!f.ready){f.ready=true;setPhase('live');startMic(f)}
           if(event.state==='speaker'&&speakerHints)setSpeakerStatus(event.detail)
           if(event.state==='heard'){f.count=event.count;seen(event.count);events.current.refresh()}
         }
@@ -176,14 +233,21 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
         <RefreshCw size={14}/>{phase==='listing'?'正在查找…':apps.length?'刷新应用':'查看可用应用'}
       </button>}
     </div>
-    {!active?<><p>先在腾讯会议、飞书或 Zoom 入会。只听所选应用播放的声音，包括它的提示音，不采集麦克风或屏幕。</p>
+    {!active?<><p>先在腾讯会议、飞书或 Zoom 入会。默认只听所选应用播放的声音，包括提示音。要同时记录自己的发言，请在选中应用后勾选麦克风。</p>
       {apps.length>0&&<>
         <div className="mac-choices" role="group" aria-label="选择一个会议应用">
           {apps.map(a=><button key={a.choice} type="button" disabled={disabled} aria-pressed={chosen===a.choice}
-            onClick={()=>{choose(a.choice);allow(false);setSpeakerHints(false)}}>
+            onClick={()=>{choose(a.choice);allow(false);includeMic(false);setSpeakerHints(false)}}>
             <AppWindow size={17}/><span>{a.name}<small>PID {a.pid}</small></span>{a.choice===chosen&&<Check size={16}/>}
           </button>)}
         </div>
+        {app&&prepareMic&&<label className="mr-check mac-mic">
+          <input type="checkbox" checked={withMic} disabled={disabled} onChange={e=>{includeMic(e.target.checked);allow(false)}}/>
+          <span>同时收录我的麦克风（可选）
+            <small>应用和麦克风分开转写，汇入同一份纪要。建议戴耳机，避免重复收音。</small>
+            <small>在{app.name}里静音后，Nexus 仍能听到你。可在这里单独关闭麦克风。</small>
+          </span>
+        </label>}
         {app?.speakerHints&&<label className="mr-check">
           <input type="checkbox" checked={speakerHints} disabled={disabled} onChange={e=>{setSpeakerHints(e.target.checked);allow(false)}}/>
           <span>用腾讯会议「正在讲话」标注发言人
@@ -191,20 +255,28 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
           </span>
         </label>}
         <label className="mr-check"><input type="checkbox" checked={consent} disabled={!app||disabled} onChange={e=>allow(e.target.checked)}/>
-          <span>已获参会人许可，允许本次转写{app?'「'+app.name+'」':'所选应用'}的声音。
+          <span>已获参会人许可，允许本次转写{app?'「'+app.name+'」':'所选应用'}{withMic?'和麦克风':''}的声音。
             <small>{speakerHints?'也允许本场读取发言昵称。读不到时只转写声音。':'本机离线处理，不推断发言人。'}请在 Mac 上再次确认。</small>
           </span>
         </label>
         <button className="btn primary" type="button" disabled={!consent||!app||disabled} onClick={()=>void begin()}>确认应用并开始</button>
       </>}
     </>:<div className="mac-controls">
-      <span role="status"><strong>{phase==='starting'?'等待 Mac 确认':phase==='finishing'?'正在处理尾段':'正在听会'} · {app?.name}</strong>
-        <small>PID {app?.pid} · 已转写 {count} 段。请保持本页打开。</small>
+      <span role="status"><strong>{phase==='starting'?'等待 Mac 确认':phase==='finishing'?'正在处理尾段':'正在听会'} · {app?.name}{phase==='live'&&appSound?' · '+appSound:''}</strong>
+        <small>应用已转写 {count} 段{withMic?' · 麦克风已转写 '+micCount+' 段':''}。请保持本页打开。</small>
         {speakerHints&&phase==='live'&&<small>{speakerStatus||'正在检查能否读取发言人…'}</small>}</span>
       <div className="actions-row">
         {phase==='live'&&<button type="button" className="btn" onClick={()=>void finish()}><Square size={14}/>停止并保留尾段</button>}
         <button type="button" className="text-button" onClick={()=>cancel()}><Pause size={14}/>{phase==='starting'?'取消听会':'立即暂停'}</button>
       </div>
+    </div>}
+    {active&&withMic&&phase==='live'&&<div className="mac-mic">
+      <div className="meet-line">
+        <strong role="status">{mic==='pending'?'等待浏览器授权麦克风':mic==='live'?'麦克风正在收音':mic==='stopping'?'正在处理麦克风尾段':'麦克风已关闭 · 只听应用'}</strong>
+        {(mic==='live'||mic==='pending')&&<button type="button" className="text-button" onClick={()=>{if(current.current)void stopMic(current.current)}}>
+          <MicOff size={14}/>停止收录麦克风</button>}
+      </div>
+      {mic==='live'&&<>{children}<small>会议客户端静音不会关闭这里的麦克风。</small></>}
     </div>}
     {notice&&<small role="status">{notice}</small>}
     {error&&<p role="alert" className="meet-warning">{error}</p>}

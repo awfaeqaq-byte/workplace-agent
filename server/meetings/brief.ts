@@ -38,7 +38,12 @@ function supportedPhrase(text:string,source:string,owner?:string){
   return !/(?:不|没|未|禁止|暂缓|暂停|拒绝|放弃|取消|不能|无需|不得|不会|不可|不要|没有)(?:再|继续|允许|使用|同意|直接)?$/.test(before)
 }
 function reconcile(entry:z.infer<typeof item>,source:MinuteItem[],day:string,body:string){
-  if(entry.kind!=='action'&&entry.kind!=='decision')return
+  if(entry.kind!=='action'&&entry.kind!=='decision'){
+    // A mention in a discussion, question or proposal is not an assignment.
+    delete entry.owner
+    delete entry.deadline
+    return
+  }
   // An early quotation may be verbatim and still be obsolete. Match the
   // whole statement history, including any corrections the model omitted.
   const cited=source.filter(x=>x.refs.some(n=>entry.refs.includes(n)))
@@ -47,7 +52,7 @@ function reconcile(entry:z.infer<typeof item>,source:MinuteItem[],day:string,bod
   const current=candidates[0]
   if(candidates.length===1&&current.refs.every(n=>entry.refs.includes(n))&&supportedPhrase(entry.text,current.text,entry.owner)){
     if(entry.kind==='decision'){
-      entry.text=current.text
+      Object.assign(entry,current)
       delete entry.owner
       delete entry.deadline
       return
@@ -58,8 +63,10 @@ function reconcile(entry:z.infer<typeof item>,source:MinuteItem[],day:string,bod
       const when=condensed(value).replace(/前$/,'')
       return !!when&&!!current.deadline&&condensed(current.deadline).includes(when)
     })
-    if(!uncertain&&entry.owner&&entry.owner===current.owner&&consistent){
-      entry.text=current.text
+    if(!uncertain&&current.owner&&(!entry.owner||entry.owner===current.owner)&&consistent){
+      // Keep the complete verified time (a model can quote just "下午五点"),
+      // revision and sentence ids together. Never mix fields across clauses.
+      Object.assign(entry,current)
       return
     }
   }

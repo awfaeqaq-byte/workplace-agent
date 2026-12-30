@@ -76,6 +76,7 @@ export function meetingIntent(input:string):MeetingIntent|null{
   if(/(?:现场|麦克风).{0,8}(?:听会|会议|开会|参会)/.test(prompt))return {mode:'listen',preferred:'mic'}
   if(/(?:Mac\s*应用|会议客户端|应用声音).{0,12}(?:听会|会议|入会|参会)/i.test(prompt))return {mode:'listen',preferred:'mac'}
   if(/共享(?:会议|网页|标签页)(?:声音|音频)|网页听会/.test(prompt))return {mode:'listen',preferred:'tab'}
+  if(/(?:参加|加入|进入|接入|打开|跟随|旁听|听一下|听这|听下).{0,12}腾讯会议|^腾讯会议$|腾讯会议.{0,8}(?:听会|参会|入会)/.test(prompt))return {mode:'listen',platform:'腾讯会议'}
   if(/^(?:麻烦|请|帮我|给我|我们|现在|一起|来|让我们)*(?:开(?:个|一场|一个)?会|会议管家|打开会议管家)[吧啊呀啦！!。]*$/.test(prompt))return {mode:'listen'}
   if(/(?:参加|加入|拉进|拉入|进入|出席|打开|接入|旁听|跟听|听一下|听这|听下|听一听|开个|开启|发起|开一场).{0,18}(?:会议|个会|场会|这次会|本次会|这个会|早会|周会|晨会|例会|飞书会议|钉钉会议|zoom|meet|teams)|(?:入会|开会了|开始开会|开始听会|听会|代我开会|拉你进会|请你参会|管家参会|帮我参会)/i.test(prompt))return {mode:'listen'}
   if(/^(?:会议纪要|会议总结|会后总结|会议转写)|(?:总结|生成|整理|导入|分析|撰写|出一份|写|提取|记录|转写).{0,20}(?:会议|这次会|本次会|例会|周会|会后|会上的|录音|纪要)|(?:会议|例会|周会|本次会).{0,8}(?:总结|转成纪要|提取待办|整理待办)/.test(prompt))return {mode:'minutes'}

@@ -11,6 +11,8 @@ export type Mission = {
   key:string; title:string; goal?:string; proposedAt:string; expiresAt:string; origin:string; basis:string[]
   state:'suggested'|'tracking'|'dismissed'|'closed'|'expired'
   followAt?:string; reminded?:boolean; receipt?:string; changedAt:string
+  // Only while the read for this particular followAt is outstanding.
+  followRecovery?:ReviewRecovery
 }
 export type AlertCycle={id:string;sequence:number;active:boolean}
 export type Notebook = {

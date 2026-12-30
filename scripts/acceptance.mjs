@@ -24,17 +24,18 @@ const tasks=[
     '--test-coverage-exclude=**/node_modules/**','--test-coverage-exclude=test/**','--test-coverage-lines=80',...files]],
   ['replay',['scripts/replay.mjs','all']],
   ...[
+    'chatux-recovery','screenui-interactions','entry-quickfind','peerux-browser','taskux-browser','meetingux-recovery-browser',
     'browser','workbench-browser','workbench-routing','review-feed-browser','briefing-browser','briefing-entry-browser','chat-ui','workspace-ui','agent-frame-browser','local-web-review','live-agency-local','codex-live-check','codex-studio-audit','codex-studio-browser','codex-privacy-audit',
     'codex-deployment-audit','codex-load-audit','codex-recovery-audit','codex-reconnect-audit','codex-live-reconnect','codex-team-audit','codex-ops-audit','codex-watch-audit',
     'codex-research-audit','codex-research-crm-browser','codex-research-crm-region-browser','codex-research-policy-pages','codex-research-bid','companion-browser','companion-duty-browser','companion-evidence-browser','team-browser','agency-live-browser',
     'live-work-source-browser','studio-start','draft-files','workbook-browser','sheet-drafts','live-calendar-browser','meeting-followup-browser','meeting-progress-browser','meeting-calendar-browser',
     'studio-references','studio-followup','studio-live-review','live-discovery-quotes-browser','live-equipment-browser','equipment-quote-browser','equipment-repair-browser','live-inspection-browser','meeting-minutes-corrections',
     ...(process.platform==='win32'?[]:['codex-preview','chat-web-entry','agency-codex-browser']),
-    'meeting-room-browser','meeting-preparation-browser','meeting-subtitles-browser','meeting-triage-browser','meeting-minutes-browser','meeting-minutes-migration','meeting-minutes-followup','meeting-recovery-browser','meeting-guests-browser','meeting-leave-browser','team-handoff-browser','live-policy-browser',
+    'meeting-room-browser','meeting-preparation-browser','mac-dual-browser','meeting-subtitles-browser','meeting-triage-browser','meeting-minutes-browser','meeting-minutes-migration','meeting-minutes-followup','meeting-recovery-browser','meeting-guests-browser','meeting-leave-browser','team-handoff-browser','live-policy-browser',
     'computer-form','computer-report','computer-workspace','bridge-web','service-http','service-check','service-workers','service-lifecycle','runtime-database-recovery',
     'runtime-dispatch-load','runtime-health-browser','runtime-changes-browser','runtime-overview-browser','runtime-details-browser','runtime-receipt-browser','runtime-calculation-browser','runtime-invitation-browser','continuity-browser','home-browser',
     'home-meeting-browser','notices-browser','notices-volume-browser','peer-chat','peer-pair','peer-autonomy-browser','peer-reconnect-browser','peer-contacts-browser','peer-enrollment',
-    ...(process.platform==='darwin'?['agency-desktop-entry','desktop-dialogue','desktop-browse','desktop-gpt-vision','desktop-model-choice','desktop-agent-options','desktop-feed','desktop-screen','desktop-tasks','desktop-workbench']:[]),
+    ...(process.platform==='darwin'?['agency-desktop-entry','desktop-dialogue','desktop-browse','desktop-gpt-vision','desktop-model-choice','codex-companion-browser','desktop-agent-options','desktop-feed','desktop-screen','desktop-tasks','desktop-workbench']:[]),
     'live-scheduler-crash','live-scheduler-wall-clock','live-source-wall-clock','live-source-browser','live-feed-wall-clock','kernel-watch-wall-clock'
   ].map(id=>[id,['test/'+id+'.mjs']])
 ]

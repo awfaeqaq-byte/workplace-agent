@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {measure} from '../../shared/monitor.mjs'
+import {netTradeIn} from '../../shared/equipment-quote-terms.ts'
 import {checkSpecs} from './research-spec.ts'
 import type {LiveJob,LiveRun} from '../../shared/live.ts'
 import type {ResearchGrant,ResearchReport,ResearchSource} from '../../shared/research.ts'
@@ -126,7 +127,10 @@ function structured(text:string,model:string){
 
 export function reviewSource(grant:ResearchGrant,run:LiveRun,source:number,target:Target):ResearchSource{
   const doc=run.evidence[source-1]
-  const lines=[doc.title,...doc.excerpt.split(/[\n。！？；]+/)].map(s=>s.trim()).filter(s=>s&&!looksInjected(s))
+  // Keep a question mark with its sentence. The headline helps identify
+  // the source and counterevidence, but cannot supply the price by itself.
+  const body=doc.excerpt.split(/[\n。！；]+|(?<=[?？])/).map(s=>s.trim()).filter(s=>s&&!looksInjected(s))
+  const lines=doc.title&&!looksInjected(doc.title)?[doc.title,...body]:body
   const relevantLines=lines.filter(s=>relevant(grant,s)||!!target&&containsSubject(s,target.model,true))
   const score=(s:string)=>rank(grant,s)+(s===doc.title?0:Math.min(5,s.length/10))+
     (/\d[.,\d]*\s*(?:元|公斤|毫米|台|%|kg|mm)|同比|已发布|已更新|生效|有效期/i.test(s)?4:0)
@@ -139,10 +143,11 @@ export function reviewSource(grant:ResearchGrant,run:LiveRun,source:number,targe
   if(grant.topic==='equipment'&&(monetary.test(doc.excerpt)||monetary.test(doc.title))){
     if(!target)return lead('没有与本机分组对应的明确型号，未计入试算。')
     const rows=structured(doc.excerpt,target.model)
-    const local=rows.length?rows:relevantLines.filter(s=>containsSubject(s,target.model,true)&&monetary.test(s))
+    const local=rows.length?rows:body.filter(s=>containsSubject(s,target.model,true)&&monetary.test(s))
     const line=local[0]
-    if(!line)return lead('型号不完全一致，未计入试算。')
+    if(!line)return lead('正文缺少同型号报价，未计入试算。')
     if(local.length!==1||line.length>245||objection.test(line)||looksInjected(line))return lead('有多个候选或口径不确定，请核实详情。')
+    if(netTradeIn(line)||netTradeIn(doc.title))return lead('报价涉及以旧换新或残值抵扣，请先核实抵扣前的新机单价。')
     const raw=run.evidence[0].excerpt
     const specs=measure(raw).metrics.filter(m=>m.groupBy===target.groupBy&&m.label===target.group+' · '+m.field)
     const issue=checkSpecs(specs,line,raw)

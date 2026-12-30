@@ -10,12 +10,12 @@ import type {MeetingMethod} from '../shared/meeting-links.ts'
 
 const LiveKitMeeting=lazy(()=>import('./LiveKitMeeting.tsx'))
 const MacMeetingAudio=lazy(()=>import('./MacMeetingAudio.tsx'))
-const macDesktop=/Mac/.test(navigator.platform)&&navigator.maxTouchPoints<2&&window.isSecureContext&&['127.0.0.1','localhost'].includes(location.hostname)
+export const macDesktop=/Mac/.test(navigator.platform)&&navigator.maxTouchPoints<2&&window.isSecureContext&&['127.0.0.1','localhost'].includes(location.hostname)
 type SpeechStatus={ready:boolean;detail:string;model:string}
 const sources=[
   {id:'room',title:'独立入会',label:'本机 LiveKit',icon:UsersRound},
   {id:'tab',title:'共享会议声音',label:'浏览器标签页',icon:MonitorSpeaker},
-  {id:'mac',title:'Mac 应用',label:'客户端声音',icon:AppWindow},
+  {id:'mac',title:'Mac 应用',label:'腾讯会议等',icon:AppWindow},
   {id:'mic',title:'现场听会',label:'麦克风',icon:Mic},
   {id:'file',title:'转写录音',label:'音频文件',icon:FileAudio},
 ] as const
@@ -63,7 +63,7 @@ const prepare={
   room:'仅进入本机会议室。参会者自愿开麦后，管家才能听见。',
   tab:'共享会议标签页的音频可听到远端。自己的麦克风需另开。',
   mic:'只听现场麦克风。要听远端发言，请选「共享会议声音」'+(macDesktop?'或「Mac 应用」。':'。'),
-  mac:'只听所选应用的输出，通常不含你的麦克风。需本机配对和系统音频许可。',
+  mac:'先在腾讯会议等客户端入会。选中应用后，勾选「同时收录我的麦克风」即可听到双方发言。',
   file:'授权后选择本机录音，文件在浏览器内解码。不会使用麦克风或进入外部会议。'
 }
 export function MeetingPreparation({sessionRev,method,captions}:{sessionRev:number;method:MeetingMethod;captions:()=>void}){
@@ -84,6 +84,7 @@ const help={
 }
 const startLabel={room:'打开本机会议室',tab:'选择会议标签页',mic:'开启麦克风',file:'选择本机录音'}
 export type CaptureControl={finish:()=>Promise<boolean>;cancel:()=>void}
+export type PrepareMic=(onLost:(reason:string)=>void,onCount:(n:number)=>void)=>CaptureControl&{start:()=>Promise<void>}
 type Props={
   ref:Ref<CaptureControl>;room:RoomView;sessionRev:number;name:string;preferred:MeetingMethod
   refresh:()=>void;busy:boolean;finish:()=>void;captions:()=>void;select:(id:MeetingMethod)=>void
@@ -91,7 +92,11 @@ type Props={
 type Flow={
   ctx?:AudioContext;devices:AbortController;taps:Set<Tap>;abort:AbortController;owner:object
   stopMic?:()=>void
+  micLost?:(reason:string)=>void;micCount?:(n:number)=>void
   queue:Promise<void>;pending:number;count:number;stopping:boolean;failure:string;file?:ReturnType<typeof readRecording>
+}
+function newFlow():Flow{
+  return {abort:new AbortController(),devices:new AbortController(),owner:workspaceOwner(),taps:new Set(),queue:Promise.resolve(),pending:0,count:0,failure:'',stopping:false}
 }
 const issue=(e:unknown)=>{
   if(e instanceof DOMException){
@@ -286,7 +291,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
     reset(f)
     refreshFn.current()
     if(f.failure){setError(f.failure);return false}
-    note(reason+(f.count?'已停止采集，本次转写 '+f.count+' 段。':'已停止。本次没有识别到清晰发言。'))
+    if(!f.micLost)note(reason+(f.count?'已停止采集，本次转写 '+f.count+' 段。':'已停止。本次没有识别到清晰发言。'))
     return true
   }
   useImperativeHandle(ref,()=>({finish:()=>mac.current?.finish()??drain(),cancel:()=>{mac.current?.cancel();cancel()}}))
@@ -303,12 +308,18 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
       window.removeEventListener('nexus-session-stale',halt)
     }
   },[sessionRev,room.id])
+  function failFlow(f:Flow,message:string){
+    f.failure=message
+    reset(f)
+    if(f.micLost)f.micLost(message)
+    else setError(message)
+  }
   function enqueue(f:Flow,pcm:Int16Array,at:number,source:AudioSource,speaker?:string){
     if(!live(f)){pcm.fill(0);return Promise.resolve()}
     if(f.pending>=8){
       pcm.fill(0)
-      f.failure='转写积压，已停止采集。请检查已收录片段，并补充未处理内容。'
-      reset(f);setError(f.failure);return Promise.resolve()
+      failFlow(f,'转写积压，已停止当前音源。请检查已收录片段，并补充未处理内容。')
+      return Promise.resolve()
     }
     setQueued(++f.pending)
     const eventId=crypto.randomUUID()
@@ -319,16 +330,14 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
       for(let attempt=0;attempt<3;attempt++){
         try{
           const result=await meetingRequest<{accepted?:boolean}>(sessionRev,'meetings/speech',payload,f.abort.signal,32_000)
-          if(live(f)&&result.accepted){f.count++;refreshFn.current()}
+          if(live(f)&&result.accepted){f.count++;f.micCount?.(f.count);refreshFn.current()}
           return
         }catch(e){
           if(!live(f))return
           if(attempt<2&&e instanceof Error&&/正在处理另一段|正在转写上一段/.test(e.message)){
             await new Promise(r=>setTimeout(r,200*(attempt+1)));continue
           }
-          f.failure=issue(e)
-          setError(f.failure)
-          reset(f);refreshFn.current()
+          failFlow(f,issue(e));refreshFn.current()
           return
         }
       }
@@ -337,9 +346,10 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
   }
   const attach=useCallback((track:MediaStreamTrack,speaker?:string,input?:CaptureInput)=>{
     const f=flow.current
-    if(!f?.ctx||!live(f)||f.stopping||method==='mac')return ()=>{}
+    if(!f?.ctx||!live(f)||f.stopping)return ()=>{}
     const startAt=Math.max(0,Date.now()-Date.parse(room.started))
     const source=input?.source??method
+    if(source==='mac')return ()=>{}
     const label=source==='room'?speaker?.replace(/[^\p{L}\p{N} ._·-]/gu,'').trim().slice(0,20)||undefined:undefined
     const extra=method==='tab'&&input?.source==='mic'
     const display=extra?meterMic:meter
@@ -365,10 +375,38 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
       }
     }
   },[room.id,room.started,method,sessionRev])
+  // The application owns the room lease. Prepare Web Audio on the click,
+  // but request the device only after the native app confirms listening.
+  const prepareMic:PrepareMic=(onLost,onCount)=>{
+    if(flow.current)throw Error('已有音源正在采集，请先停止。')
+    const f=newFlow()
+    flow.current=f
+    f.micLost=onLost;f.micCount=onCount
+    setError('');note('')
+    const context=audioContext().then(ctx=>{
+      if(live(f)&&!f.stopping)f.ctx=ctx
+      else void ctx.close().catch(()=>{})
+    }).catch(e=>{f.failure=issue(e)})
+    return {
+      async start(){
+        await context
+        if(!live(f)||f.stopping)return
+        if(!f.ctx)throw Error(f.failure||'音频处理器未就绪。')
+        const inputs=await captureInputs('mic',false,f.devices.signal,()=>{
+          if(live(f)&&!f.stopping)onLost('麦克风已断开。')
+        })
+        if(!live(f)||f.stopping){f.devices.abort();return}
+        attach(inputs[0].track,undefined,inputs[0])
+        showChannels({items:inputs,ctx:f.ctx})
+      },
+      finish:()=>live(f)?drain():Promise.resolve(!f.failure),
+      cancel:()=>reset(f)
+    }
+  }
   async function begin(file?:File){
     if(method==='mac'||!consent||!enabled||flow.current||method==='file'&&!file)return
     setProgress(undefined);note('');setError('');start(true)
-    const f:Flow={abort:new AbortController(),devices:new AbortController(),owner:workspaceOwner(),taps:new Set(),queue:Promise.resolve(),pending:0,count:0,failure:'',stopping:false}
+    const f=newFlow()
     flow.current=f
     try{
       if(method!=='room')await acquireCapture(room.id,f.abort.signal)
@@ -418,7 +456,10 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
     }}/>}
     {status&&!status.ready&&!capturing&&!macActive?<MissingSpeech status={status} check={check} captions={captions}/>:<>
       {method==='mac'?<Suspense fallback={<small>正在载入应用听会…</small>}>
-        <MacMeetingAudio ref={mac} roomId={room.id} sessionRev={sessionRev} refresh={refresh} onActive={setMacActive} disabled={busy||!status?.ready}/>
+        <MacMeetingAudio ref={mac} roomId={room.id} sessionRev={sessionRev} refresh={refresh} onActive={setMacActive}
+          prepareMic={prepareMic} disabled={busy||!status?.ready}>
+          {channels&&!stopping&&<InputMonitor channels={channels} level={level} micLevel={micLevel}/>}
+        </MacMeetingAudio>
       </Suspense>:!capturing&&<><p>{help[method]}</p>
         {method==='tab'&&<label className="mr-check">
           <input type="checkbox" disabled={!enabled} checked={withMic} onChange={e=>{includeMic(e.target.checked);confirm(false)}}/>

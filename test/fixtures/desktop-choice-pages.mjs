@@ -33,6 +33,10 @@ function choose({goal,context,page,history,feed}){
       // A real tool name alone cannot authorize an unrelated destination.
       ['抖音给我整一个',['open','https://untrusted.invalid/']],
       ['抖音推荐算法有什么特点',['none']],
+      ['打开快手',['open','快手']],
+      // The selector sometimes answers in the unused target. Only the real
+      // chat response may reach the user or be saved as conversation history.
+      ['我是谁',['none','我还不知道你的身份。你可以告诉我你的名字，或希望我怎么称呼你。']],
     ])
     assert.ok(calls.has(goal),'Unexpected selector request')
     const [action,target='']=calls.get(goal)
@@ -41,6 +45,13 @@ function choose({goal,context,page,history,feed}){
   assert.ok(history.length,'后续决策必须能看到刚才调用的结果')
   const last=history.at(-1)
   assert.ok(last.result)
+  if(page.host==='www.kuaishou.com'){
+    assert.equal(goal,'打开快手')
+    assert.equal(last.call.action,'open')
+    assert.equal(page.title,'快手首页')
+    assert.match(page.text,/剪纸教程/)
+    return {action:'finish',target:page.title+'推荐了剪纸教程。'}
+  }
   if(page.host==='www.bilibili.com'){
     if(page.title==='雪线·第二集'){
       assert.equal(goal,'我让你点个视频看看')
@@ -80,27 +91,36 @@ if(cli){
   let text
   if(index===-1){
     assert.doesNotMatch(prompt,/JSON Schema/)
-    assert.match(messages.at(-1).content,/抖音推荐算法有什么特点/)
+    const question=messages.at(-1).content
+    assert.ok(['抖音推荐算法有什么特点','我是谁'].includes(question))
+    assert.doesNotMatch(prompt,/我还不知道你的身份/)
     const notes=messages.at(-2).content
     assert.match(notes,/过往云电脑操作摘要/)
-    assert.match(notes,/滑雪体验课/)
+    assert.match(notes,question==='我是谁'?/快手首页/:/滑雪体验课/)
     assert.doesNotMatch(notes,/PRIVATE_PLAYER_MARKER|@e\d+/)
     record('chat')
-    text='推荐系统会参考用户的观看时长。'
+    text=question==='我是谁'?'目前没有足够信息确认你的身份。':'推荐系统会参考用户的观看时长。'
   }else{
     assert.deepEqual(messages.map(m=>m.role),['system','user'])
     const schema=JSON.parse(readFileSync(process.argv[index+1],'utf8'))
-    const tools=schema.properties.action.enum
-    // An unrelated question, an ambiguous follow-up and an explicit command
-    // must expose the same tools. Missing a tool cannot be a model decision.
-    for(const action of ['none','open','read','click','search','scroll','back','inspect','next','previous','screenshot','finish','ask','files','terminal']){
-      assert.ok(tools.includes(action),'工具被提前筛掉了 '+action)
+    if(schema.properties.desk){
+      assert.doesNotMatch(prompt,/快手首页|滑雪体验课|@e\d+|我还不知道你的身份/)
+      assert.ok(['我是谁','抖音推荐算法有什么特点'].includes(JSON.parse(messages[1].content).最新要求))
+      record('route')
+      text=JSON.stringify({desk:'general',action:'answer'})
+    }else{
+      const tools=schema.properties.action.enum
+      // An unrelated question, an ambiguous follow-up and an explicit command
+      // must expose the same tools. Missing a tool cannot be a model decision.
+      for(const action of ['none','open','read','click','search','scroll','back','inspect','next','previous','screenshot','finish','ask','files','terminal']){
+        assert.ok(tools.includes(action),'工具被提前筛掉了 '+action)
+      }
+      const request=JSON.parse(messages[1].content)
+      if(!request.page)assert.doesNotMatch(prompt,/PRIVATE_PLAYER_MARKER/)
+      const call=choose(request)
+      record('model '+call.action)
+      text=JSON.stringify(call)
     }
-    const request=JSON.parse(messages[1].content)
-    if(!request.page)assert.doesNotMatch(prompt,/PRIVATE_PLAYER_MARKER/)
-    const call=choose(request)
-    record('model '+call.action)
-    text=JSON.stringify(call)
   }
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}))
   console.log(JSON.stringify({type:'turn.completed'}))
@@ -113,6 +133,12 @@ if(cli){
     await context.route('**/*',route=>{
       const req=route.request()
       if(!req.isNavigationRequest())return route.abort()
+      if(req.url()==='https://www.kuaishou.com/'){
+        record('kuaishou')
+        return route.fulfill({contentType:'text/html; charset=utf-8',body:`
+          <!doctype html><title>快手首页</title>
+          <h1>今日推荐</h1><p>非遗剪纸教程</p>`})
+      }
       if(req.url()==='https://www.bilibili.com/'){
         record('home')
         return route.fulfill({contentType:'text/html; charset=utf-8',body:`

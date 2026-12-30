@@ -76,12 +76,17 @@ html {scroll-padding-block-start:82px}
 .nx-palette-entry input[type=text] {padding:9px 0;width:100%;flex:1;outline:0;border:0;font-size:17px;border-radius:0;color:var(--ink)}
 .nx-palette-entry:focus-within {border-bottom-color:#74a897}
 .nx-palette-caption {display:flex;align-items:center;gap:7px;padding:14px 21px 5px;color:var(--muted);font-size:12px}
+.nx-palette-caption [role=status] {display:flex;align-items:center;gap:7px}
+.nx-palette-caption:has(button) {padding-block:7px 3px}
+.nx-palette-caption button {margin-left:auto;flex-shrink:0;padding:4px 10px;border:1px solid var(--rule);border-radius:8px;font-size:13px;color:var(--green)}
+.nx-palette-caption button:hover,.nx-palette-caption button[aria-pressed=true] {background:var(--accent-soft);border-color:#9bc2b6}
 .nx-palette-list {min-height:0;overflow:auto;padding:4px 9px 10px;scroll-padding-top:4px;overscroll-behavior:contain}
 .nx-palette-list [role=option] {display:flex;align-items:center;cursor:pointer;gap:11px;padding:10px 12px;border-radius:9px;min-height:46px;color:var(--muted)}
 .nx-palette-list [role=option]:hover {background:var(--surface-soft)}
 .nx-palette-list [role=option][aria-selected=true] {background:var(--accent-soft);color:var(--green)}
 .nx-palette-list [role=option] span {display:flex;gap:5px 12px;align-items:baseline;flex-wrap:wrap;min-width:0;flex:1}
 .nx-palette-list [role=option] strong,.nx-palette-list [role=option] small {font-weight:550;color:var(--ink);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.nx-palette-list [role=option] .nx-peer-name {white-space:normal;overflow-wrap:anywhere}
 .nx-palette-list [role=option] small {font-weight:400;font-size:12px;color:var(--muted)}
 .nx-palette-empty {padding:24px 21px 40px}
 .nx-palette-empty p {color:var(--muted);font-size:13px;margin-top:6px}
@@ -133,6 +138,9 @@ html {scroll-padding-block-start:82px}
   .nx-palette footer {display:none}
   .nx-palette-list [role=option] span {gap:2px 10px}
   .nx-palette-entry {padding:7px 10px 7px 16px}
+  .nx-palette-entry .icon,.nx-palette-caption button {min-width:40px;min-height:40px}
+  .nx-palette-caption {padding-inline:16px}
+  .nx-palette-entry input[type=text] {font-size:16px}
   html {scroll-padding-block-start:68px}
 }
 @media(max-width:370px) {

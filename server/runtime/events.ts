@@ -50,8 +50,10 @@ export async function listenForChanges(pool:Pool,health:RuntimeHealth,
         if(signal.aborted)break
         connection.on('error',lost)
         connection.on('end',lost)
-        connection.on('notification',receive)
         const check=async(sql:string)=>{
+          // An idle wait may have resolved just before shutdown. An abort
+          // listener added after that point would never cancel this query.
+          if(signal.aborted)return
           // A silent connection may never emit an error. Destroy it on timeout.
           const timer=setTimeout(lost,8_000).unref()
           const abort=Promise.withResolvers<void>()
@@ -62,15 +64,22 @@ export async function listenForChanges(pool:Pool,health:RuntimeHealth,
         }
         await check('LISTEN nexus_changes')
         if(!signal.aborted){
-          health.record('events',true)
-          backoff=retryMs
-          first.resolve()
+          // A NOTIFY can share a read with the LISTEN reply. Retire all
+          // pre-gap sessions first. Reconnecting clients read current state.
           if(gap)resync()
+          connection.on('notification',receive)
+          health.record('events',true)
+          first.resolve()
         }
         while(!signal.aborted){
           await wait(pingMs,undefined,{signal,ref:false})
           await check('SELECT 1')
-          if(!signal.aborted)health.record('events',true)
+          if(!signal.aborted){
+            // A flapping subscription would otherwise force every browser
+            // to reconnect at the shortest interval after each handshake.
+            backoff=retryMs
+            health.record('events',true)
+          }
         }
       }catch{lost()}
       finally{

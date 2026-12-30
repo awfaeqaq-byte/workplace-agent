@@ -41,17 +41,19 @@ export async function readConfig(){
   }catch{console.warn('[bridge] 企业端配置无效，仅启用回调接收。')}
 }
 const uncertain=(note:string):Ack=>({status:'unknown',receipt:'',note})
-export async function request(service:Connector,action:BusinessAction,method:'POST'|'GET'):Promise<Ack>{
+export async function request(service:Connector,action:BusinessAction,method:'POST'|'GET',stop?:AbortSignal):Promise<Ack>{
   const {id,kind,target,digest:fingerprint,message}=action
   const path=method==='GET'?'/actions/'+id:kind==='ticket_note'?'/tickets/'+target+'/notes':'/customers/'+target+'/follow-ups'
   try{
     // Fetch may replay a request on HTTP 421 even with redirect:'error'.
     // The HTTP client here issues exactly one request and follows no redirects.
+    stop?.throwIfAborted()
+    const timeout=AbortSignal.timeout(service.timeoutMs)
     const bytesToSend=method==='POST'?Buffer.from(JSON.stringify({id,kind,target,message,digest:fingerprint})):undefined
     const send=service.root.startsWith('https:')?httpsRequest:httpRequest
     const res=await new Promise<IncomingMessage>((resolve,reject)=>{
       const req=send(service.root+path,{
-        method,signal:AbortSignal.timeout(service.timeoutMs),
+        method,signal:stop?AbortSignal.any([stop,timeout]):timeout,
         headers:{authorization:'Bearer '+service.secret,accept:'application/json',
           ...(bytesToSend?{'content-type':'application/json','content-length':bytesToSend.length,'idempotency-key':id}:{})}
       },resolve)
@@ -73,5 +75,5 @@ export async function request(service:Connector,action:BusinessAction,method:'PO
       return uncertain('回执的动作、对象、正文摘要或凭证不匹配。')
     return {status:ack.status,receipt:ack.receipt??'',note:ack.status==='confirmed'?'动作号、对象和内容摘要一致。':
       ack.status==='pending'?'仅已受理，等待最终回执。':'服务方明确拒绝。'}
-  }catch{return uncertain('超时、服务不可达或回执无效，待核对。')}
+  }catch{return uncertain(stop?.aborted?'本轮后台查询已中断，恢复后仍按原号核对。':'超时、服务不可达或回执无效，待核对。')}
 }

@@ -93,13 +93,20 @@ export function visibleRegions(text:string,links:{box?:Rect;label:string}[],anch
 // changed text/attributes. Also expire if the CDP session goes away mid-shot.
 function watchDocument(){
   let dirty=false
-  const observer=new MutationObserver(()=>{dirty=true})
+  const invalidate=()=>{dirty=true}
+  const observer=new MutationObserver(invalidate)
   observer.observe(document,{subtree:true,childList:true,attributes:true,characterData:true})
-  const timeout=setTimeout(()=>{dirty=true;observer.disconnect()},5000)
+  // Scroll offsets can change and return to the same values without a DOM
+  // mutation. Capture phase includes non-bubbling scrolls on nested lists.
+  const events=new AbortController()
+  for(const event of ['scroll','resize','visibilitychange','pagehide'])
+    window.addEventListener(event,invalidate,{capture:true,passive:true,signal:events.signal})
+  const stop=()=>{observer.disconnect();events.abort()}
+  const timeout=setTimeout(()=>{dirty=true;stop()},5000)
   return ()=>{
     clearTimeout(timeout)
     dirty||=!!observer.takeRecords().length
-    observer.disconnect()
+    stop()
     return !dirty
   }
 }

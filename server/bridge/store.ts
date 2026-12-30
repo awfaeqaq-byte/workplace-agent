@@ -15,6 +15,7 @@ export async function initBridge(pool:Pool){
         event text NOT NULL,version int NOT NULL,state text NOT NULL,claimed_rev int NOT NULL,
         at timestamptz NOT NULL DEFAULT clock_timestamp(),processed boolean NOT NULL DEFAULT false,
         PRIMARY KEY(job,target,event),UNIQUE(job,target,version));
+      CREATE INDEX IF NOT EXISTS bridge_pending ON bridge_events(job,target,version DESC) WHERE NOT processed;
       CREATE TABLE IF NOT EXISTS bridge_out(
         id uuid PRIMARY KEY,tenant text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,scope text NOT NULL,
         job uuid REFERENCES live_jobs(id) ON DELETE SET NULL,case_id uuid,source_rev int NOT NULL,
@@ -76,9 +77,10 @@ export async function initBridge(pool:Pool){
     `)
   })
 }
-export async function audit(c:Client,ref:string,detail:string){
+export async function audit(c:Client,ref:string|string[],detail:string){
   await c.query(`INSERT INTO bridge_audit(tenant,scope,ref,detail)
-    VALUES(current_setting('nexus.tenant'),current_setting('nexus.scope'),$1,$2)`,[ref,detail])
+    SELECT current_setting('nexus.tenant'),current_setting('nexus.scope'),id,$2 FROM unnest($1::text[]) AS refs(id)`,
+    [Array.isArray(ref)?ref:[ref],detail])
 }
 export async function lock(c:Client,id:string){
   const {rows:[row]}=await c.query<{body:LiveJob}>('SELECT body FROM live_jobs WHERE id=$1 FOR UPDATE',[id])

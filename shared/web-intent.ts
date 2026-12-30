@@ -110,16 +110,57 @@ const redNote=/^(?:在|到|去|上|用|使用|进入|访问|打?开)?\s*(?:小�
 const baiduSearch=/^(?:使用|用|在|通过|打?开)?\s*百度(?:上|里)?\s*(?=[,，]?\s*(?:搜|检索))/
 const search=/^(?:上网|联网|在线|在网上|网上)?\s*(?:搜索|搜搜|搜|检索)(?:一下|一搜|下)?\s*[:：]?\s*/i
 const open=/^(?:打?开|访问|进入|前往|浏览|点开)(?:一下)?\s*[:：]?\s*/
-const homepages:[RegExp,string][]=[
-  [/^(?:抖音|douyin)(?:\s*(?:官网|首页|主页|网页版|推荐页?))?$/i,'https://www.douyin.com/'],
-  [/^(?:小红书|xiaohongshu)(?:\s*(?:官网|首页|主页))?$/i,'https://www.xiaohongshu.com/'],
-  [/^(?:b\s*站|哔哩哔哩|bilibili)(?:\s*(?:官网|首页|主页))?$/i,'https://www.bilibili.com/'],
-  [/^(?:百度|baidu)$/i,'https://www.baidu.com/'],
-  [/^(?:必应|bing)$/i,'https://www.bing.com/'],
-  [/^(?:维基百科|wikipedia)$/i,'https://zh.wikipedia.org/'],
+// Use one directory for exact navigation and for checking a proposed tool
+// destination. A name embedded in another domain is not a platform mention.
+function homepage(url:string,alias:RegExp,suffix='官网|首页|主页'){
+  const name=new RegExp('^(?:'+alias.source+')'+(suffix?'(?:\\s*(?:'+suffix+'))?':'')+'$','iu')
+  const mention=new RegExp('(?<![./@-])(?:'+alias.source+')(?![./@-])','iu')
+  const host=new URL(url).hostname
+  const matchesHost=(value:string|undefined)=>value===host||value===host.replace(/^www\./,'')
+  return {url,name,mention,matchesHost}
+}
+const homepages=[
+  homepage('https://www.douyin.com/',/抖音|\b(?:douyin|dy)\b/iu,'官网|首页|主页|网页版|推荐页?'),
+  homepage('https://www.kuaishou.com/',/快手|\bkuaishou\b/iu,'官网|首页|主页|网页版'),
+  homepage('https://www.xiaohongshu.com/',/小红书|\bxiaohongshu\b/iu),
+  homepage('https://www.bilibili.com/',/b\s*站|哔哩哔哩|\bbilibili\b/iu),
+  homepage('https://www.baidu.com/',/百度|\bbaidu\b/iu,''),
+  homepage('https://www.bing.com/',/必应|\bbing\b/iu,''),
+  homepage('https://zh.wikipedia.org/',/维基百科|\bwikipedia\b/iu,''),
 ]
 export function isKnownHomepage(url:string):boolean{
-  return homepages.some(([,link])=>link===url)
+  return homepages.some(site=>site.url===url)
+}
+function namedHomepage(target:string){
+  return homepages.find(site=>site.name.test(target))?.url
+}
+// Only validate a proposed destination. In “在百度搜索快手”, the query
+// cannot grant permission to open or send keywords to a second platform.
+export function destinationText(goal:string){
+  // Keep URLs intact even if their hostname or path includes "search".
+  for(const match of goal.matchAll(/(?:https?:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}(?=\/))[^\s，。？！,!「」“”]+|(搜(?!狐|狗)|检索|查找|查询|\bsearch\b(?!\.))/giu)){
+    if(match[1])return goal.slice(0,match.index).trim()
+  }
+  return goal.trim()
+}
+function siteScope(goal:string){
+  const scope=destinationText(goal).replace(polite,'').replace(/^(?:在|到|用|通过|使用|打?开|访问|进入|前往|浏览)\s*/u,'')
+  if(/:\/|[a-z0-9-]\.[a-z]/i.test(scope)){
+    const address=/^(?:https:\/\/)?([a-z0-9.-]+)\/?$/i.exec(scope)?.[1].toLowerCase()
+    return {sites:homepages.filter(site=>site.matchesHost(address)),address,restricted:true}
+  }
+  const sites=homepages.filter(site=>site.mention.test(scope))
+  return {sites,restricted:sites.length>0}
+}
+export function matchesSearchSite(goal:string,host:string|undefined){
+  const {sites,restricted,address}=siteScope(goal)
+  return !restricted||!!host&&host===address||sites.some(site=>site.matchesHost(host))
+}
+export function proposedHomepage(goal:string,target:string){
+  // Match the entire HTTPS root before URL parsing can discard credentials,
+  // default ports, empty query strings or dot segments.
+  const host=/^https:\/\/([a-z0-9.-]+)\/?$/i.exec(target)?.[1].toLowerCase()
+  return siteScope(goal).sites.find(site=>site.name.test(target)||site.matchesHost(host))?.url
 }
 const unsafe=/[\p{Cc}\p{Cf}]|(?:凭据|隐私|机密|内部|内网|客户|合同|工作区|手机号|邮箱|身份证|银行卡|验证码|口令|密码|令牌|密钥)|\d{8,}|(?:cookie|bearer|passw(?:or)?d|token|secret|api[_ -]?key|private[_ -]?key)/iu
 const additionalAction=/然后|接着|同时|再(?:去|帮|给|点|把|将|告诉|做|看)|并|以及|截图|打开|点开|点击|播放|下载|保存|写入|登录|注册|发送|发给|转发|翻译|总结|概括|归纳|读取|这句话|取消|停止|别|不许|以后|每天|定时|提醒|搜一下|搜索|检索/
@@ -155,7 +196,7 @@ function siteRequest(text:string){
   const direct=request.match(feedAction)
   const visit=request.match(/^(?:去|上|到)(.+?)(?:看一?看|刷(?:一?下|一?刷|几个视频)|逛一?逛)[吧呀啊]?[。！？!?]?$/u)
   const name=visit?.[1]??direct?.[1].replace(siteEnding,'')??(via?.[0].startsWith('打开')?request.replace(siteEnding,''):'')
-  if(name)return homepages.find(([pattern])=>pattern.test(name))?.[1]
+  if(name)return namedHomepage(name)
 }
 
 export function publicSiteRequest(text:string):string|undefined{
@@ -163,8 +204,8 @@ export function publicSiteRequest(text:string):string|undefined{
 }
 
 function destination(value:string){
-  const known=homepages.find(([name])=>name.test(value))
-  if(known)return known[1]
+  const known=namedHomepage(value)
+  if(known)return known
   // Match a whole address, never a URL buried in other instructions. DNS,
   // redirects and final network permissions remain the workspace's job.
   if(!/^(?:https?:\/\/|(?:[a-z0-9-]+\.)+(?:com|org|net|cn|edu|gov|hk|io|dev|app|ai|info|me|co|uk|jp|fr|de|us|tv|wiki)(?=\/|$))/i.test(value)||
@@ -202,8 +243,8 @@ export function webIntent(text:string):WebIntent|null{
     if(bilibili||xhs)return nativeSearch(bilibili?'B 站':'小红书',target)
     // An exact known site name is a navigational query. Expose the resolved
     // domain before sending and keep an explicit engine request literal.
-    const match=!engine&&homepages.find(([name])=>name.test(target))
-    return match?{kind:'open',target:match[1],siteName:target}:{kind:'search',target}
+    const match=!engine&&namedHomepage(target)
+    return match?{kind:'open',target:match,siteName:target}:{kind:'search',target}
   }
   const navigate=action.match(open)
   if(!navigate&&!via?.[1]?.endsWith('开'))return null

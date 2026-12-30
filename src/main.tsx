@@ -14,7 +14,7 @@ import type { ChatView } from '../shared/chat.ts'
 import {readChat} from './chat-client.ts'
 import './base.css'
 import './shell.css'
-import {PeerContacts,type PeerTarget} from './PeerContacts.tsx'
+import {PeerContacts,type PeerDirectory,type PeerTarget} from './PeerContacts.tsx'
 const PeerConversation=lazy(async()=>({default:(await import('./PeerConversation.tsx')).PeerConversation}))
 const refreshContacts=()=>window.dispatchEvent(new Event('nexus-peers-changed'))
 import { QuickFind } from './QuickFind.tsx'
@@ -142,12 +142,13 @@ type SideProps = {
   compact:boolean
   toggle:()=>void
   contacts?:boolean
+  onDirectory?:(directory?:PeerDirectory)=>void
   contact?:PeerTarget
   chooseContact:(target:PeerTarget)=>void
   closeContact:()=>void
   changeIdentity:()=>void
 }
-function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,toggle,contacts,contact,chooseContact,closeContact,changeIdentity}:SideProps){
+function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,toggle,contacts,onDirectory,contact,chooseContact,closeContact,changeIdentity}:SideProps){
   const homeHref=chatHref&&!team?'#/home':'#/today'
   function goHome(event:ReactMouseEvent<HTMLAnchorElement>){
     if(page==='home'&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){
@@ -215,7 +216,7 @@ function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,togg
                 </a>
               })}
               {index===0&&contacts&&revision&&chatHref&&!team&&<PeerContacts revision={revision} compact={compact&&!open} active={contact} choose={chooseContact}
-                close={()=>{if(contact)closeContact();close()}} changeIdentity={changeIdentity}/>}
+                close={()=>{if(contact)closeContact();close()}} changeIdentity={changeIdentity} onDirectory={onDirectory}/>}
             </div>)}
             {!team&&<details className="demo-fold" open={Object.hasOwn(pages,page)?true:undefined}>
               <summary title="场景演练"><BriefcaseBusiness size={17}/><span>场景演练</span><ChevronDown size={15}/></summary>
@@ -262,6 +263,7 @@ function App(){
   const [packet,setPacket]=useState<{name:string;owner:string;sessionRev:number;rev:number;data:any}|null>(null)
   const [mobile,setMobile]=useState(false)
   const [finding,setFinding]=useState(false)
+  const [directory,setDirectory]=useState<PeerDirectory>()
   const [compact,setCompact]=useState(()=>{
     try{return localStorage.getItem(railPreference)==='1'}catch{return false}
   })
@@ -271,19 +273,24 @@ function App(){
   }
   const closeMobile=useCallback(()=>setMobile(false),[])
   const findTrigger=useRef<FindTrigger|undefined>(undefined)
-  const closeFind=useCallback((reason?:'revisit')=>{
+  const closeFind=useCallback((reason?:'revisit'|'contact')=>{
     const entry=findTrigger.current
     findTrigger.current=undefined
     setFinding(false)
+    if(reason==='revisit'){
+      selectContact(undefined)
+      if(!location.hash||location.hash==='#/home')window.dispatchEvent(new Event('nexus-return-home'))
+    }
     requestAnimationFrame(()=>{
-      if(entry?.element.isConnected&&entry.hash===location.hash&&!document.querySelector('dialog[open],[aria-modal="true"]')){
-        if(reason==='revisit'){
+      if(entry?.hash===location.hash&&!document.querySelector('dialog[open],[aria-modal="true"]')){
+        if(reason){
           // A jump to the top should also restart keyboard navigation there.
           window.scrollTo({top:0})
           document.querySelector<HTMLElement>('.frame > main')?.focus({preventScroll:true})
           return
         }
         const {element,range}=entry
+        if(!element.isConnected)return
         element.focus({preventScroll:true})
         if(range&&isTextField(element)&&element.selectionStart!==null)element.setSelectionRange(...range)
       }
@@ -478,7 +485,7 @@ function App(){
   if(session?.team===null)return <main className="main"><Suspense fallback={<Loading/>}><Team sessionRev={0} actor="guest" team={null}/></Suspense></main>
   const jumps:Jump[]=finding?sections.flatMap(group=>group.routes)
     .filter(key=>visibleRoute(key,!!chatHref,!!session?.team))
-    .map(key=>key==='peers'?{href:peerHref,title:personal.peers.title,note:personal.peers.desk,words:'小组 互联 互通 加入 邀请码 邀请队友 中继 委托 自动答复'}:
+    .map(key=>key==='peers'?{href:peerHref,title:personal.peers.title,note:personal.peers.desk,words:'小组 联系人 联系管家 管家代号 互联 互通 加入 邀请码 邀请队友 中继 委托 自动答复'}:
       key==='today'&&chatHref&&!session?.team?{...pageJump(key,destinations[key].title,destinations[key].desk),href:'#/home'}:
       pageJump(key,destinations[key].title,destinations[key].desk)):[]
   if(finding&&chatHref&&!session?.team)jumps.push(pageJump('today','工作概览','全部进度与历史'))
@@ -490,6 +497,7 @@ function App(){
   if(finding&&!session?.team)jumps.push(...Object.entries(pages).map(([key,p])=>pageJump(key,p.title,'场景演练 · '+p.desk)))
   return <><div className={'app'+(compact?' rail-compact':'')} inert={disconnected} key={sessionKey(session)}>
     <Sidebar contacts={session?.peerContacts} contact={contact} closeContact={closeContact} chooseContact={chooseContact}
+      onDirectory={finding?setDirectory:undefined}
       changeIdentity={()=>{closeMobile();requestAnimationFrame(()=>identity.current?.click())}}
       team={session?.team} revision={['guest','status'].includes(actor)?undefined:session?.rev} page={page} open={mobile} close={closeMobile} find={find} compact={compact} toggle={toggle} guide={()=>setGuide(true)} chatHref={chatHref}/>
     <div className="frame" inert={mobile}>
@@ -527,7 +535,8 @@ function App(){
         {!real&&!chatting&&<footer className="bottom"><ShieldCheck size={14}/>合成业务数据，未连接真实企业系统<span>·</span>所有操作只在本机演示</footer>}
       </main>
     </div>
-    {finding&&session&&!disconnected&&<QuickFind pages={jumps} actor={actor} revision={session.rev} close={closeFind}/>}
+    {finding&&session&&!disconnected&&<QuickFind pages={jumps} actor={actor} revision={session.rev} close={closeFind}
+      directory={directory} chooseContact={chooseContact}/>}
     {guide&&<Guide close={closeGuide}/>}
     {confirm&&<Confirm title={'重置'+title+'？'} copy="当前场景将恢复为初始样本，其他工作区不受影响。" ok="重置场景" onConfirm={()=>{setConfirm(false);void perform({},true)}} close={()=>setConfirm(false)}/>}
     {toast&&<div role="status" className="toast">{toast}<button onClick={()=>setToast('')} aria-label="关闭消息"><X size={14}/></button></div>}

@@ -107,10 +107,15 @@ export function publications(raw:string,source?:string):News[]{
 export function online(text:string,source:string):News[]{
   try{return publications(text,source)}catch{/* A prose page is not a table. */}
   const result:News[]=[]
-  const field=(line:string,label:string)=>line.match(new RegExp('(?:^|[，,；;\\s])(?:'+label+')[：:=]\\s*([^，,；;。\\n]{1,75})'))?.[1]?.trim()??''
+  // Repeated labels and aliases must agree, irrespective of their order.
+  function field(line:string,label:string){
+    const tag=new RegExp('(?:^|[，,；;\\s])(?:'+label+')\\s*[：:=]([^，,；;。\\n]*)','g')
+    const values=[...line.matchAll(tag)].map(m=>m[1].trim())
+    return values.length&&values.every(v=>valid(v)&&key(v)===key(values[0]))?values[0]:''
+  }
   for(const [n,line] of text.split(/[。\n]+/).entries()){
     if(looksInjected(line)||line.length>450)continue
-    const ids=[...line.matchAll(/(?:项目编号|项目号|招标编号)[：:= ]+([\p{L}\d./_-]{2,44})/gu)]
+    const ids=[...line.matchAll(/(?:项目编号|项目号|招标编号)[：:= ]+([^，,；;\s]*)/gu)]
     if(ids.length!==1||!id.test(ids[0][1]))continue
     const tags=/(?:^|[，,；;\s])(?:状态|公告类型)\s*[：:=]/g
     const context=readStatus(line.replace(tags,'，'))

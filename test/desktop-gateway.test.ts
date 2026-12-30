@@ -22,9 +22,11 @@ if(process.argv[2]==='login')process.exit(0)
 const prompt=fs.readFileSync(0,'utf8')
 if(/fixture-private|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/.test(prompt)||process.argv.includes('--image'))process.exit(2)
 const messages=JSON.parse(prompt.trim().split('\n').at(-1))
-const {goal,page,history,feed}=JSON.parse(messages.at(-1).content)
-const action=page?'finish':goal==='你再看看'?'inspect':goal==='刷个抖音看看'?'open':'none'
-if(page&&(page.text!=='当前可见文字'||history.at(-1).call.action!=='inspect'||feed.state!=='playing'))process.exit(2)
+const {goal,page,history,feed,context}=JSON.parse(messages.at(-1).content)
+const visual=goal==='哪门课是蓝色的'
+const action=page?'finish':visual?'screenshot':goal==='你再看看'?'inspect':goal==='刷个抖音看看'?'open':'none'
+if(visual&&(context.image||context.promptImage===!!page))process.exit(2)
+if(page&&(page.text!=='当前可见文字'||history.at(-1).call.action!==(visual?'screenshot':'inspect')||feed.state!=='playing'))process.exit(2)
 const target=action==='finish'?'页面显示课程。':action==='open'?'抖音':''
 function finish(){
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({action,target})}}))
@@ -75,7 +77,8 @@ test('云电脑工具选择 · 决策不执行，提议绑定当前会话和画�
     paired=false
     assert.equal((await post(site)).status,403)
     paired=true
-    for(const bad of [{...site,image:true},{...site,feed:true},{...site,goal:'口令:fixture'},{...site,url:'https://example.org/'},{...site,goal:'x'.repeat(2001)},{...site,goal:'a\u0000b'}]){
+    for(const bad of [{...site,image:true},{...site,promptImage:true},{...site,promptImage:true,image:true,thread:randomUUID()},
+      {...site,feed:true},{...site,goal:'口令:fixture'},{...site,url:'https://example.org/'},{...site,goal:'x'.repeat(2001)},{...site,goal:'a\u0000b'}]){
       assert.equal((await post(bad)).status,400)
     }
     assert.deepEqual(await ok({...site,goal:'x'.repeat(1998)+'\ny'}),{choice:null})
@@ -213,10 +216,42 @@ test('云电脑工具选择 · 决策不执行，提议绑定当前会话和画�
     assert.doesNotMatch(JSON.stringify(await ok({op:'tasks'})),/fixture-private|当前可见文字|页面显示课程|你再看看/)
     assert.equal(acted.mock.callCount(),3)
     assert.equal(read.mock.callCount(),3)
+    await t.test('拒绝截图后只继续原任务，跨页面、跨任务和重复授权均无效',async child=>{
+      const capture=child.mock.method(proto,'visualFrame',async()=>assert.fail('未授权截图'))
+      const choose={op:'choose',promptImage:true,thread:randomUUID(),goal:'哪门课是蓝色的',view:current}
+      const id=randomUUID()
+      const run={...request,operationId:id,ticket:result.ticket,proposal:await proposal(choose,'screenshot',current)}
+      const pending=post(run)
+      let token=''
+      for(let i=0;i<80&&!token;i++){
+        const r=await post({op:'task',id})
+        if(r.ok){
+          const receipt=await r.json()
+          if(receipt.task.step==='awaiting_image')token=receipt.handoff?.token
+        }
+        if(!token)await wait(20)
+      }
+      assert.ok(token)
+      assert.equal(capture.mock.callCount(),0)
+      const consent={op:'imageConsent',view:current,id,token,allow:true}
+      for(const override of [{id:randomUUID()},{token:randomUUID()},{view:randomUUID()},{op:'resume',allow:undefined}]){
+        assert.equal((await post({...consent,...override})).status,409)
+      }
+      assert.equal((await post({...consent,allow:1})).status,400)
+      assert.equal((await post({op:'input',view:current,input:{kind:'click',x:0.1,y:0.2}})).status,409)
+      assert.deepEqual(await ok({...consent,allow:false}),{ok:true})
+      assert.equal((await post(consent)).status,409)
+      const receipt=await (await pending).json()
+      assert.equal(receipt.task.state,'done')
+      assert.equal(capture.mock.callCount(),0)
+      assert.equal((await ok(run)).replayed,true)
+      assert.equal(acted.mock.callCount(),4)
+      assert.ok(!JSON.stringify(await ok({op:'tasks'})).includes(token))
+    })
     const changed=await hold()
     await manager.expire(context)
     assert.equal((await changed.pending).status,409)
-    assert.equal(acted.mock.callCount(),3)
+    assert.equal(acted.mock.callCount(),4)
   }finally{await app.close();await db.stop()}
 })
 

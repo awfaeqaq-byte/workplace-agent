@@ -1,3 +1,4 @@
+import {openChatMenu} from './chat-menu.mjs'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
@@ -29,15 +30,15 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,btn,roo
     if(!['state','tasks','task','frame'].includes(body.op))calls.push(body)
   })
   await pairHome()
+  await p.getByText('联网就绪',{exact:true}).waitFor()
   assert.match((await api('agency')).model?.title??'',/Codex/)
   const editor=p.getByLabel('给管家发消息',{exact:true})
-  const preview=p.locator('.nx-desktop-choice')
   const choose=btn('用已有职责办理')
   const dialog=p.getByRole('dialog',{name:'用哪项职责的资料？'})
   const option=dialog.getByRole('button',{name:title,exact:true})
   const responseFor=op=>p.waitForResponse(r=>r.url()===desktop&&r.request().postDataJSON().op===op)
   async function send(goal,action,expected){
-    await preview.waitFor()
+    assert.equal(await p.locator('.nx-desktop-choice').count(),0)
     assert.equal(await editor.inputValue(),goal)
     const [selection,result]=await Promise.all([responseFor('choose'),responseFor('agent'),editor.press('Enter')])
     const first=await selection.json(),output=await result.json()
@@ -50,6 +51,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,btn,roo
   }
   async function review(goal){
     const count=calls.length,reads=lookups.length
+    await openChatMenu(p)
     await choose.click()
     await option.waitFor()
     assert.equal(await dialog.locator('.ag-quote').innerText(),goal)
@@ -65,7 +67,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,btn,roo
   const frame=await p.waitForRequest(r=>r.url()===desktop&&r.postDataJSON().op==='frame'&&!!r.postDataJSON().view)
   assert.equal(lookups.length,0,'浏览网页不需要查询企业职责')
   await editor.fill('都有啥')
-  await preview.waitFor()
+  assert.equal(await p.locator('.nx-desktop-choice').count(),0)
   await review('都有啥')
   await dialog.getByRole('button',{name:'关闭',exact:true}).click()
   await dialog.waitFor({state:'hidden'})
@@ -76,8 +78,8 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,btn,roo
 
   const duty='请核对这批设备是否已有签收凭据'
   await editor.fill(duty)
-  await preview.waitFor()
-  await btn('启用看图').click()
+  assert.equal(await p.locator('.nx-desktop-choice').count(),0)
+  assert.equal(await btn('启用看图').count(),0)
   await review(duty)
   await option.click()
   await p.waitForURL(root+'/#/live?job='+createdId)

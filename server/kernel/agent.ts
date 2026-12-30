@@ -1,7 +1,7 @@
 import type {Run,Intent,TraceEntry,Skill,Material} from '../../shared/kernel.ts'
 import {reviewExcerpt} from '../../shared/kernel.ts'
 import type {Ask} from './models.ts'
-import {normalizeCode,observedColumns,sourceData,trialCode} from './sandbox.ts'
+import {missingColumns,normalizeCode,observedColumns,sampleData,sourceData,trialCode} from './sandbox.ts'
 import {computationExcerpt,correctionFor,primaryText,reviewText} from './guard.ts'
 import {describeData,recipe} from './recipe.ts'
 import {sensitive} from '../chat/content.ts'
@@ -90,7 +90,7 @@ export async function runAgent({input,material,signal,step:record,ask,skill,net}
     if(computed.length>60000)throw Error('结果太长，请先按组汇总。')
     patch.computed=computed
     patch.code=code
-    patch.columns=(mode==='custom'||automatic)&&!skill?await observedColumns(code,parsed,signal):columns
+    patch.columns=(mode==='custom'||automatic)&&!skill?await observedColumns(code,parsed,signal,examples):columns
     patch.checks=result.cases
     didCompute=true
     const note='两次计算一致。'+(result.cases?result.cases+' 个样例均符合预期。':'本次未提供独立样例，计算口径仍需核对。')
@@ -103,8 +103,8 @@ export async function runAgent({input,material,signal,step:record,ask,skill,net}
     for(let attempt=0;attempt<3;attempt++){
       signal.throwIfAborted()
       const user=JSON.stringify({task:goal,headers:parsed.headers,sample:take(parsed.rows.length?JSON.stringify(parsed.rows.slice(0,5)):parsed.text,1200),fieldAccess:parsed.headers.slice(0,18).map(h=>'row['+JSON.stringify(h)+']'),
-        examples:input.examples?.map(e=>{
-          const sample=sourceData(e.input)
+        examples:input.examples?.map((e,index)=>{
+          const sample=sampleData(e,index)
           return {input:take(sample.rows.length?JSON.stringify(sample.rows):sample.text,500),expected:take(e.expected,500)}
         }),
         ...(failure?{previous:take(previous,1500),fix:failure}:{})})
@@ -167,7 +167,8 @@ export async function runAgent({input,material,signal,step:record,ask,skill,net}
     }else if(op==='apply'){
       if(skill){
         if(!skill.enabled||skill.id!==input.skill?.id||skill.rev!==input.skill.rev)throw Error('所选工具已停用或版本有变化。')
-        if(skill.columns.some(h=>!parsed.headers.includes(h)))throw Error('新资料中缺少原工具使用的字段，请核对表头。')
+        const missing=missingColumns(skill.columns,parsed.headers)
+        if(missing)throw Error('新资料'+missing)
         patch.skill=skill.title
       }
       await step({tool:op,title:skill?'运行「'+skill.title+'」':'试跑自写程序',status:'ok',detail:skill?'版本 '+skill.version.slice(0,12):'仅传入本次选定的资料。'})

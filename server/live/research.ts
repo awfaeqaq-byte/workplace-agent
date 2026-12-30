@@ -229,6 +229,11 @@ export async function runResearch(job:LiveJob,report:LiveRun,signal:AbortSignal,
   await search(further(grant,r,first,true),true)
   while(room()&&queue.size)await readBest()
   signal.throwIfAborted()
+  // Redirects and alternate addresses can spend the reserved request even
+  // when the last candidate opened successfully and the queue is empty.
+  if(!timeout.aborted&&!r.steps.some(s=>s.action==='verify'))r.steps.push({
+    action:'verify',target:'反证核查',reason:'复查更正与反向线索。',
+    outcome:'failed',detail:'本轮额度已用完，未能执行反证检索。'})
   if(queue.size&&[...queue.values()].some(c=>c.challenge))counterChecked=false
   if(timeout.aborted||queue.size&&!room())r.steps.push({action:'verify',target:'结束本轮',reason:'限制单轮资源占用。',
     outcome:timeout.aborted||!counterChecked?'failed':'ok',detail:timeout.aborted?'已达到总时限。':'本轮额度已用完，尚有 '+queue.size+' 个候选未读。'})

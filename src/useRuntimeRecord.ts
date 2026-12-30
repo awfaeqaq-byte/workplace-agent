@@ -73,7 +73,9 @@ export function useRuntimeRecord<T,C extends Identity>(spec:RecordSpec<T>,id:str
       if(active.current===flight)active.current=null
       if(valid()){
         if(cmd)setBusy(false)
-        if(verify||flight.obsolete)void request()
+        // A hidden write still needs verification on return. A read
+        // superseded by a change already has a follow-up queued.
+        if(verify||flight.writing&&flight.obsolete)void request()
       }
     }
   },[id,owner,sessionRev,spec])
@@ -88,7 +90,10 @@ export function useRuntimeRecord<T,C extends Identity>(spec:RecordSpec<T>,id:str
     }
     const refresh=()=>{if(document.hidden)hide();else void read()}
     refresh()
-    const unsubscribe=onTaskChange('work',refresh,()=>!!active.current)
+    const unsubscribe=onTaskChange('work',refresh,()=>!!active.current,()=>{
+      const flight=active.current
+      if(flight&&!flight.writing)flight.obsolete=true
+    })
     const timer=setInterval(()=>{if(!document.hidden)void read()},15_000)
     document.addEventListener('visibilitychange',refresh)
     window.addEventListener('nexus-session-stale',hide)

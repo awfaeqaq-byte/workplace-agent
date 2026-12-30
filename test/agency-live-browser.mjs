@@ -1,6 +1,7 @@
 // npm run build && node test/agency-live-browser.mjs
 // Exercise a real team workspace, with isolated DB, fixed model and no real delivery.
 import assert from 'node:assert/strict'
+import {openChatMenu} from './chat-menu.mjs'
 import {randomUUID} from 'node:crypto'
 import {mkdtempDisposable,mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -90,6 +91,7 @@ try{
   page.setDefaultTimeout(45000)
   await page.goto(base+'/#/assistant')
   await page.getByRole('textbox',{name:'给管家发消息'}).fill(duty)
+  await openChatMenu(page)
   await page.getByRole('button',{name:'用已有职责办理'}).click()
   await page.getByRole('dialog').getByRole('button',{name:title}).click()
   const scope=page.getByRole('region',{name:'交给个人助理'})

@@ -1,5 +1,6 @@
 // A real workspace, no microphones, cloud model or browser navigation to public sites.
 import assert from 'node:assert/strict'
+import {openChatMenu} from './chat-menu.mjs'
 import {withTestWorkbench} from './meeting-server.mjs'
 
 await withTestWorkbench(async({p,root,btn,api})=>{
@@ -49,7 +50,9 @@ await withTestWorkbench(async({p,root,btn,api})=>{
   await p.getByRole('button',{name:/从录音整理纪要/}).click()
   assert.equal(await field.inputValue(),'帮我把录音转成会议纪要')
   await p.getByRole('button',{name:/跟进设备报价/}).click()
+  await openChatMenu(p)
   await btn('转为长期职责').waitFor()
+  await p.keyboard.press('Escape')
   await fits()
   await p.getByRole('button',{name:/打开公开网页/}).click()
   await btn('转到网页核阅').waitFor()

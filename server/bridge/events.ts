@@ -77,19 +77,24 @@ export async function acceptEvent(pool:Pool,req:FastifyRequest){
 // the investigation so it cannot be copied to an external search provider.
 export async function finishBridgeEvents(c:Client,job:LiveJob,run?:LiveRun){
   if(!(await c.query("SELECT to_regclass('public.bridge_events') AS events")).rows[0]?.events)return false
-  const {rows:[latest]}=await c.query<Incoming&{claimed_rev:number}>(
-    'SELECT event,version,target,state,claimed_rev FROM bridge_events WHERE job=$1 AND NOT processed ORDER BY at DESC LIMIT 1',[job.id])
-  if(!latest)return false
-  if(latest.claimed_rev>=job.rev)return true
+  // The job lock serializes acceptance and delivery. Its revision, not the
+  // wall clock, tells us whether any callback arrived during this run.
+  // A token can be reissued for another target before the queue drains.
+  const {rows}=await c.query<Incoming&{last_rev:number}>(`
+    SELECT DISTINCT ON (target) event,version,target,state,max(claimed_rev) OVER () AS last_rev
+    FROM bridge_events WHERE job=$1 AND NOT processed ORDER BY target,version DESC`,[job.id])
+  if(!rows.length)return false
+  if(rows[0].last_rev>=job.rev)return true
   if(!run)return false
   const result=await c.query('UPDATE bridge_events SET processed=true WHERE job=$1 AND NOT processed',[job.id])
-  const text='企业系统报告 '+latest.target+' '+eventLabels[latest.state]+'（版本 '+latest.version+'），请核对实际凭证。'
-  run.trace.unshift('因企业回调提前复查，合并 '+result.rowCount+' 条通知，以最新版本为准。')
-  run.findings.unshift(text)
+  const findings=rows.map(item=>'企业系统报告 '+item.target+' '+eventLabels[item.state]+'（版本 '+item.version+'），请核对实际凭证。')
+  run.trace.unshift('因企业回调提前复查，合并 '+result.rowCount+' 条通知，按业务编号分别取最新版本。')
+  run.findings=findings.concat(run.findings)
   if(!run.signal&&!run.attention){
-    run.signal='bridge:'+hash(latest.target+'|'+latest.event)
+    const text=rows.length===1?findings[0]:'企业系统报告 '+rows.length+' 个业务对象有更新，请逐项核对实际凭证。'
+    run.signal='bridge:'+hash(rows.map(item=>item.target+'|'+item.event).join(','))
     run.attention={at:run.at,text}
   }
-  await audit(c,latest.event,'调查已复查，业务结果仍需核实')
+  await audit(c,rows.map(item=>item.event),'调查已复查，业务结果仍需核实')
   return false
 }

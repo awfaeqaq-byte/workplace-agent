@@ -6,6 +6,13 @@
   display:block;flex:none;width:min(100%,calc(100cqh * var(--ratio,2)));height:auto;
   touch-action:none;user-select:none;cursor:default;outline:none
 }
+.ld-screen:has(canvas[data-natural]){
+  align-items:flex-start;justify-content:flex-start;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin
+}
+.ld-screen canvas[data-natural]:not([hidden]){
+  width:auto;margin:auto;touch-action:pan-x pan-y
+}
+.ld-screen:has(canvas[data-natural]):focus-within{outline:2px solid #008262;outline-offset:-2px}
 .ld-screen:focus-within canvas{outline:2px solid #008262;outline-offset:-2px}
 .ld-screen input.ld-screen-ime:not([hidden]){
   position:absolute;inset:50% auto auto 50%;opacity:0;pointer-events:none;max-width:1px;max-height:1px;
@@ -16,3 +23,9 @@
   font-size:13px;color:#516962;max-width:100%;text-align:center
 }
 .ld-root .ld-screen-note button{background:#fff;border:1px solid #c6d9d1;padding:5px 9px}
+.ld-screen-review{
+  position:absolute;bottom:42px;left:50%;transform:translateX(-50%);width:max-content;max-width:94%;
+  display:flex;align-items:center;color:#743c14;background:#fff4de;border:1px solid #eacc98;border-radius:7px;
+  font-size:12px;line-height:1.5;padding:2px 3px 2px 9px;text-align:center
+}
+.ld-root .ld-screen-review button{padding:6px;color:inherit}

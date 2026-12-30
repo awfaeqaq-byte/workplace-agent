@@ -1,14 +1,17 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {z} from 'zod'
 import type {LiveCommand,LiveJob,LiveRun,Mission} from '../../shared/live.ts'
-import {identify} from '../../shared/meeting-desk.ts'
+import {identify,promiseText} from '../../shared/meeting-desk.ts'
 import {meetingClaim,privateMeetingScope,reminderRoles} from '../../shared/meeting-minutes.ts'
 import {sensitive} from '../chat/content.ts'
 import {fail,type Client,type Context} from '../store.ts'
 
-// Recognition may add a full stop. Preserve names, questions and the rest
-// of the source verbatim when deciding whether a promise already exists.
-export const promiseText=(quote:string)=>quote.replace(/。$/,'')
+export {promiseText}
+
+function quotedItems(quotes:string[],notes:string){
+  const day=notes.split('\n',2)[1].slice(-10)
+  return identify(quotes.map(q=>q.replace('　','：')).join('\n'),day)
+}
 
 // Automatic reminders keep the first and most recent quote. A manual
 // review may also include the intervening revisions. A paused duty can
@@ -21,8 +24,7 @@ function laterEvidence(previous:string,next:string,notes:string){
     if(promiseText(quote)===prior[matched])matched++
   }
   if(matched!==prior.length)return false
-  const day=notes.split('\n',2)[1].slice(-10)
-  const [item]=identify(current.map(q=>q.replace('　','：')).join('\n'),day)
+  const [item]=quotedItems(current,notes)
   return item?.kind==='revised'&&item.quotes.length===current.length
 }
 
@@ -104,6 +106,11 @@ export function markConfirmedMeeting(s:Context,job:Marked,request?:string,now=Da
   if(!pending&&!job.notes.includes(approval))return // unverified or legacy text
   if(!pending||pending.until<=now||pending.content!==evidence(job))fail(422,expired)
   if(!privateMeetingScope(job))fail(422,'会议核对只支持原话和固定间隔提醒。请移除其他来源、日历计划，或另建调查。')
+  // The selected excerpts may themselves include a withdrawal even when
+  // there is no previous automatic job to catch it in the duplicate check.
+  const claim=meetingClaim(job.notes)
+  if(!claim||quotedItems(claim.evidence.split('\n'),job.notes).some(item=>item.kind==='cancelled'))
+    fail(422,'这项承诺已撤回或取消。请核对新的安排后重新登记。')
   if(job.reviewAt&&Date.parse(job.reviewAt)<=now)fail(422,'核查时间已过，请改到未来或清空时间后再登记。')
   // Allow a retry when the original transaction failed to commit. A fresh
   // request must not revive a deleted or revoked duty using the old approval.

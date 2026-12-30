@@ -51,11 +51,24 @@ export async function withTestWorkbench(check,{codex=false,desktopFixture=false,
     await writeFile(stub,desktopFixture?`#!${process.execPath}\nimport(${JSON.stringify(fixture.href)})\n`:`#!${process.execPath}
 if(process.argv[2]==='login')process.exit(0)
 const prompt=require('node:fs').readFileSync(0,'utf8')
+// Two exact first-turn choices for the Home and task-history tests. These
+// turns only propose drafts. Reject any unexpected page or image attachment.
+if(process.argv.includes('--output-schema')&&process.argv.includes('read-only')&&prompt.includes('你是 Nexus 云电脑管家')){
+  const input=JSON.parse(JSON.parse(prompt.split('\\n').at(-1)).at(-1).content)
+  const action=input.goal==='帮我盯一下二号线机械臂的运行情况，结合最新报价评估是否值得更换。'?'watch':
+    input.goal==='按产线汇总停机分钟，看看哪条产线停机最久。'?'studio':undefined
+  if(action){
+    if(input.page||input.history||process.argv.includes('--image'))process.exit(4)
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({action,target:''})}}))
+    console.log(JSON.stringify({type:'turn.completed'}))
+    process.exit(0)
+  }
+}
 if(prompt.includes('给我一句问候，说明你的云电脑能做什么')&&!prompt.includes('JSON Schema')&&
   (!prompt.includes('你有自己的云电脑')||prompt.includes('价格.csv')||prompt.includes('echo started')))process.exit(3)
 const desk=prompt.includes('用 Python 计算价格.csv 的合计，生成汇总.txt')&&prompt.includes('单次操作')&&prompt.includes('JSON Schema')
 if(!desk&&!prompt.includes('给我一句问候')||!process.argv.includes('read-only'))process.exit(2)
-console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:desk?JSON.stringify({"action":"run","summary":"计算价格合计，保存到汇总.txt。","value":"python3 - <<'PY'\\nfrom pathlib import Path\\nn=sum(map(int,Path('价格.csv').read_text().splitlines()))\\nwith open('汇总.txt','x') as f: f.write(str(n))\\nprint('合计',n)\\nPY"}):prompt.includes('JSON Schema')?JSON.stringify({action:'none',target:''}):'祝你今天工作顺利。'}}))
+console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:desk?JSON.stringify({"action":"run","summary":"计算价格合计，保存到汇总.txt。","value":"python3 - <<'PY'\\nfrom pathlib import Path\\nn=sum(map(int,Path('价格.csv').read_text().splitlines()))\\nwith open('汇总.txt','x') as f: f.write(str(n))\\nprint('合计',n)\\nPY"}):prompt.includes('识别用户最新一句工作的资料来源')?JSON.stringify({desk:'general',action:'answer'}):prompt.includes('JSON Schema')?JSON.stringify({action:'none',target:''}):'祝你今天工作顺利。'}}))
 console.log(JSON.stringify({type:'turn.completed'}))
 `,{mode:0o700,flag:'wx'})
     Object.assign(env,{NEXUS_CODEX_CHAT:'1',NEXUS_CODEX_BIN:stub})

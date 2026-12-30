@@ -1,6 +1,7 @@
 // Isolated Chromium and fresh PostgreSQL. No production cookies or calendar,
 // no model calls and no external research. The clock itself is not mocked.
 import assert from 'node:assert/strict'
+import {openChatMenu} from './chat-menu.mjs'
 import {withTestWorkbench} from './meeting-server.mjs'
 
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
@@ -85,9 +86,11 @@ await withTestWorkbench(async({root,p,api,btn,clip,settled})=>{
   await go('assistant')
   const chat=p.getByLabel('给管家发消息')
   await chat.fill(weekly)
+  await openChatMenu(p)
   await btn('转为长期职责').click()
   await verifyCalendar({...custom,timeZone:'Asia/Shanghai'})
   await go('assistant')
+  await openChatMenu(p)
   await btn('持续跟进').click()
   await p.getByLabel('填写跟进目标').fill(weekly)
   await p.getByText('每周三 15:00 · Asia/Shanghai',{exact:true}).last().waitFor()

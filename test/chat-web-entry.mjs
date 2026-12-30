@@ -1,5 +1,6 @@
 // Starts only disposable local services. Codex fixture supports login status only.
 import {access,mkdir,mkdtempDisposable,writeFile,readFile} from 'node:fs/promises'
+import {currentSource,openChatMenu,selectSource} from './chat-menu.mjs'
 import {createServer} from 'node:net'
 import {once} from 'node:events'
 import {spawn} from 'node:child_process'
@@ -207,9 +208,9 @@ await isolated(true,async({p,pair,btn,field,go,fit,install,posts,fileOnly,startF
   assert.equal(await field.inputValue(),'用百度搜 bilibili')
   assert.match(await intent.innerText(),/通过百度搜索/)
   await field.fill(text)
-  await btn('仅对话').click()
+  await selectSource(p,'general')
   assert.equal(await intent.count(),0)
-  await p.getByLabel('选择资料来源').selectOption('auto')
+  await selectSource(p,'auto')
   await direct()
   assert(!posts.includes('/v1/workspace/start'))
   assert.equal(sent(posts),0)
@@ -281,16 +282,17 @@ await isolated(true,async({p,pair,btn,field,go,fit,install,posts,fileOnly,startF
   assert.equal(sent(posts),1)
   await fit('offline',320)
   await btn('切回普通对话').click()
-  await btn('仅对话').click()
+  await selectSource(p,'general')
   assert.ok(await send.isEnabled(),'plain chat remains independent of the workspace')
   assert.equal(await p.locator('.nx-alert').count(),0)
   assert.equal(await field.inputValue(),text)
-  await p.getByLabel('选择资料来源').selectOption('auto')
+  await selectSource(p,'auto')
   assert.ok(await send.isDisabled())
   stateFail(0)
   await direct()
   // When a separate desktop is available, this opens the web workspace.
   const entry=await btn('云电脑').count()?'网页工作区':'使用电脑'
+  if(entry==='网页工作区')await openChatMenu(p)
   await btn(entry).click()
   await p.setViewportSize({width:1350,height:880})
   await btn('接管').waitFor()
@@ -436,11 +438,11 @@ await isolated(true,async({p,pair,btn,field,go,fit,install,posts})=>{
     const data=[...(browser?[{type:'browser'}]:[]),{type:'done',view:chat}]
     return route.fulfill({contentType:'application/x-ndjson',body:data.map(e=>JSON.stringify(e)).join('\n')})
   })
-  await p.getByLabel('选择资料来源').selectOption('general')
+  await selectSource(p,'general')
   await btn('发送消息').click()
   await p.getByText('本轮没有访问网站。',{exact:true}).waitFor()
   assert.equal(requests[0].autoBrowser,undefined)
-  await p.getByLabel('选择资料来源').selectOption('auto')
+  assert.equal(await currentSource(p),'auto','手动限制只应影响本次提问')
   await field.fill('你好')
   await btn('发送消息').click()
   await p.getByText('本轮没有访问网站。',{exact:true}).nth(1).waitFor()
@@ -450,7 +452,7 @@ await isolated(true,async({p,pair,btn,field,go,fit,install,posts})=>{
   await btn('发送消息').click()
   await btn('接管').waitFor()
   assert.equal(new URL(p.url()).hash,'#/assistant')
-  assert.equal(await p.getByLabel('选择资料来源').inputValue(),'auto')
+  assert.equal(await currentSource(p),'auto')
   await p.setViewportSize({width:390,height:780})
   await p.getByText('需要登录后查看结果。',{exact:true}).waitFor()
   assert.ok(requests[2].autoBrowser?.client)

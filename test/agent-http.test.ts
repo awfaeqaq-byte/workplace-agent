@@ -173,7 +173,9 @@ test('工作区 · 实际浏览器、会话隔离、接管、只读任务、停�
     await capture()
     await state('input',{...click,frame:currentFrame,input:{type:'move',x:20,y:20}})
     await state('input',{...click,frame:currentFrame})
-    for(let i=0;i<40&&!clicks.length;i++)await wait(25)
+    // The route handler sees the request before Chromium commits the page.
+    // Verify the actual destination before handing back and starting the next navigation.
+    await queuePage.waitForURL('https://example.com/target3',{waitUntil:'domcontentloaded',timeout:4000})
     assert.deepEqual(clicks,['/target3'])
     const next=await state('control',{id,epoch:held.epoch,op:'release'})
     assert.equal((await api('task',{...stamp,goal})).statusCode,409)

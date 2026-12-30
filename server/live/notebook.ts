@@ -3,7 +3,7 @@ import type {LiveCommand,LiveJob,LiveRun,Notebook} from '../../shared/live.ts'
 import {fail} from '../store.ts'
 import {requirePolicyProof,retireProofs} from './policy-proof.ts'
 import {changeMeetingDeadline,rememberMeeting} from '../meetings/followup.ts'
-import {completeReview,deferReview,earlyReview,hasReviewEvidence,pendingReview} from './review-recovery.ts'
+import {completeReview,deferReview,earlyReview,hasReviewEvidence,nextRecovery,pendingFollow,pendingReview} from './review-recovery.ts'
 import {nextPeriodAt} from '../../shared/live-calendar.ts'
 
 const day=86400000
@@ -80,6 +80,7 @@ export function decideCase(job:LiveJob,cmd:Extract<LiveCommand,{op:'case'}>,now=
     delete item.receipt
   }
   item.changedAt=iso(now)
+  delete item.followRecovery
   changeMeetingDeadline(job,item,action)
   if(job.reviewRecovery&&job.reviewRecovery.reviewAt!==job.reviewAt)delete job.reviewRecovery
   if(job.runs[0]?.signal===item.origin&&!job.runs[0]?.reviewAt)delete job.runs[0].attention
@@ -123,7 +124,7 @@ function dueText(job:LiveJob){
   const open=job.book?.cases.filter(c=>c.state==='tracking'&&c.followAt&&c.reminded)??[]
   const review=job.reviewAt&&job.reviewedAt===job.reviewAt?'已到约定复查时间，仍需确认进度。':''
   return review+(open.length?open.length+' 件跟进到期，尚未登记完成凭证。'+open[0].title:'')+
-    (pendingReview(job)?' 本轮读取失败，请人工核对。':'')
+    (pendingReview(job)||open.some(pendingFollow)?' 本轮读取失败，请人工核对。':'')
 }
 export function refreshPending(job:LiveJob){
   const previous=job.pendingDue
@@ -135,23 +136,37 @@ export function refreshPending(job:LiveJob){
   if(text)job.pendingDue={at:previous.at,text}
   else delete job.pendingDue
 }
-function markDue(job:LiveJob,at:string,review:boolean){
-  const now=Date.parse(at)
-  const due=job.book?.cases.filter(c=>c.state==='tracking'&&c.followAt&&!c.reminded&&Date.parse(c.followAt)<=now)??[]
-  for(const item of due)item.reminded=true
+// Each accepted case has its own alarm, even on a duty with no reviewAt.
+// Acknowledging it does not certify that the read succeeded. A later fresh
+// read can satisfy several pending alarms without issuing a second notice.
+function markDue(job:LiveJob,at:string,review:boolean,finishedAt:number,cycle?:number,run?:LiveRun){
+  const started=Date.parse(at)
+  let due=0,recovered=0
+  for(const item of job.book?.cases??[]){
+    if(item.state!=='tracking'||!item.followAt||!(Date.parse(item.followAt)<=started))continue
+    const retry=pendingFollow(item)
+    if(item.reminded&&!retry)continue
+    if(!item.reminded){item.reminded=true;due++}
+    if(run&&hasReviewEvidence(job,run,item.followAt)){
+      if(retry){delete item.followRecovery;recovered++}
+    }else{
+      cycle??=nextPeriodAt(job,finishedAt)
+      item.followRecovery=nextRecovery(job,item.followAt,retry,finishedAt,cycle)
+    }
+  }
   if(review&&job.reviewAt)job.reviewedAt=job.reviewAt
-  if(!due.length&&!review)return 0
-  job.pendingDue={at,text:dueText(job)}
-  return due.length
+  if(due||review)job.pendingDue={at,text:dueText(job)}
+  else if(recovered)refreshPending(job)
+  if(recovered)run?.trace.push('已补查 '+recovered+' 件到期跟进的资料，保留首次提醒时间，仍需本人核对凭证。')
+  return due
 }
 export function rememberFailure(job:LiveJob,startedAt:number,now=startedAt,cycle=nextPeriodAt(job,now)){
   const review=!!job.reviewAt&&job.reviewedAt!==job.reviewAt&&Date.parse(job.reviewAt)<=startedAt
-  const count=markDue(job,iso(startedAt),review)
+  const count=markDue(job,iso(startedAt),review,now,cycle)
   if(review||pendingReview(job))deferReview(job,now,cycle)
   if(review||count){
     const alert=job.pendingDue!
-    if(pendingReview(job))alert.text=dueText(job)
-    else alert.text+=' 本轮读取失败，请人工核对。'
+    alert.text=dueText(job)
     record(notebook(job),alert.at,alert.text)
   }
 }
@@ -177,7 +192,8 @@ export function rememberRun(job:LiveJob,run:LiveRun,finishedAt=Date.parse(run.at
   }
   const key=run.signal
   const review=!!run.reviewAt&&run.reviewAt===job.reviewAt&&job.reviewedAt!==job.reviewAt
-  const due=markDue(job,run.at,review)
+  const previousDue=job.pendingDue
+  const due=markDue(job,run.at,review,finishedAt,cycle,run)
   for(const c of b.cases){
     if(c.state==='suggested'&&(Date.parse(c.expiresAt)<=now||c.origin!==key&&(c.origin===run.replaces||!run.warnings.length))){
       c.state='expired';c.changedAt=run.at
@@ -216,15 +232,20 @@ export function rememberRun(job:LiveJob,run:LiveRun,finishedAt=Date.parse(run.at
     refreshPending(job)
   }else if(completeReview(job,run))refreshPending(job)
   else if(pendingReview(job))deferReview(job,finishedAt,cycle??nextPeriodAt(job,finishedAt))
-  if(job.pendingDue&&run.attention?.at===run.at&&!review){
-    job.pendingDue={at:run.at,text:run.attention.text+' '+dueText(job)}
+  // Unchanged reports can inherit the prior alert. Keep only the job's
+  // current version so closing a recovered item cannot revive an old error.
+  if(previousDue&&run.attention?.at===previousDue.at&&run.attention.text===previousDue.text)delete run.attention
+  const independent=!review&&run.attention?.at===run.at?run.attention:undefined
+  if(job.pendingDue&&independent){
+    job.pendingDue={at:run.at,text:independent.text+' '+dueText(job)}
   }
   if(due){
     run.summary=dueText(job)+' '+run.summary
     run.trace.push('复查已接受的事项，保留待办直至本人确认完成凭证。')
   }
-  if(due||review)run.attention=job.pendingDue
+  // Retain an independent finding when its coalesced reminder is closed.
+  if((due||review)&&!independent)run.attention=job.pendingDue
   run.receipt=run.attention?.at===run.at?'notice':b.checks===1?'initial':'quiet'
-  if(run.receipt!=='quiet')record(b,run.at,run.attention?.text||run.summary)
+  if(run.receipt!=='quiet')record(b,run.at,(due||review?job.pendingDue:run.attention)?.text||run.summary)
   else b.silent++
 }

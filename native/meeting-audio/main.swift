@@ -135,6 +135,40 @@ final class PCMConverter {
     }
 }
 
+// A live conference can send silent PCM for minutes. Keep counting those samples
+// for speaker alignment. Only missing data can trip the stream watchdog.
+struct TapActivity {
+    enum State { case listening, quiet, stalled }
+    private var lastBuffer: TimeInterval
+    private var lastSignal: TimeInterval
+    private var outputBytes = 0
+    var positionMS: Int { outputBytes / 32 } // 16 kHz mono PCM16
+
+    init(start: TimeInterval) {
+        lastBuffer = start
+        lastSignal = start
+    }
+    mutating func receive(_ pcm: Data, at now: TimeInterval) {
+        guard pcm.count >= 2 else { return }
+        lastBuffer = now
+        outputBytes += pcm.count
+        // Use the same PCM16 RMS floor as MacFrames for the panel only.
+        let audible = pcm.withUnsafeBytes { bytes in
+            var energy: Int64 = 0
+            for i in stride(from: 0, to: bytes.count - 1, by: 2) {
+                let sample = Int64(bytes.loadUnaligned(fromByteOffset: i, as: Int16.self))
+                energy += sample * sample
+            }
+            return energy >= Int64(bytes.count / 2) * 160 * 160
+        }
+        if audible { lastSignal = now }
+    }
+    func state(at now: TimeInterval) -> State {
+        if now - lastBuffer > 10 { return .stalled }
+        return now - lastSignal >= 15 ? .quiet : .listening
+    }
+}
+
 // Send only the selected tap to the parent pipe. Never write recordings to disk.
 final class ProcessTap {
     private var tap = AudioObjectID(kAudioObjectUnknown)
@@ -145,16 +179,14 @@ final class ProcessTap {
     private let writer = DispatchQueue(label: "nexus.meeting.pipe", qos: .userInitiated)
     private let slots = DispatchSemaphore(value: 16)
     private let lock = NSLock()
-    private var lastBuffer = Date(), lastSound = Date()
-    private var heard = false
-    private var outputBytes = 0
+    private var activity = TapActivity(start: 0)
     var positionMS: Int {
         lock.lock(); defer { lock.unlock() }
-        return outputBytes / 32 // 16 kHz mono PCM16
+        return activity.positionMS
     }
-    var stalled: Bool {
+    var state: TapActivity.State {
         lock.lock(); defer { lock.unlock() }
-        return Date().timeIntervalSince(lastBuffer) > 10 || Date().timeIntervalSince(lastSound) > (heard ? 75 : 15)
+        return activity.state(at: ProcessInfo.processInfo.systemUptime)
     }
     func start(_ objects: [AudioObjectID], failed: @escaping () -> Void) throws {
         guard validIDs(objects) else { throw Problem.silent }
@@ -182,13 +214,15 @@ final class ProcessTap {
         try checked(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, audio) { [weak self] _, input, _, _, _ in
             guard let self else { return }
             guard let buffer = AVAudioPCMBuffer(pcmFormat: converter.format, bufferListNoCopy: input, deallocator: nil),
-                  let data = try? converter.convert(buffer), slots.wait(timeout: .now()) == .success else {
+                  let data = try? converter.convert(buffer) else {
+                DispatchQueue.main.async(execute: failed); return
+            }
+            guard !data.isEmpty else { return }
+            guard slots.wait(timeout: .now()) == .success else {
                 DispatchQueue.main.async(execute: failed); return
             }
             lock.lock()
-            outputBytes += data.count
-            lastBuffer = Date()
-            if data.contains(where: { $0 != 0 }) { lastSound = lastBuffer; heard = true }
+            activity.receive(data, at: ProcessInfo.processInfo.systemUptime)
             lock.unlock()
             writer.async { [slots] in
                 defer { slots.signal() }
@@ -197,7 +231,7 @@ final class ProcessTap {
             }
         })
         guard let io else { throw Problem.failed }
-        lock.lock(); lastBuffer = Date(); lastSound = lastBuffer; lock.unlock()
+        lock.lock(); activity = TapActivity(start: ProcessInfo.processInfo.systemUptime); lock.unlock()
         try checked(AudioDeviceStart(aggregate, io), .denied)
     }
     func close(flush: Bool) {
@@ -293,14 +327,20 @@ final class Listener: NSObject {
     private func verify() {
         if Date().timeIntervalSince(lastPing) > 8 { close(.expired) }
         if !active { return }
-        if tap.stalled { close(.silent) }
+        let state = tap.state
+        if state == .stalled { close(.silent) }
         if (try? target.audioIDs()) != ids ||
             (try? property(systemID,kAudioHardwarePropertyDefaultOutputDevice,AudioObjectID(0))) != output {
             close(.changed)
         }
+        updatePanel(state)
     }
 
     private var label: String { (allowed[target.bundle] ?? "") + " · PID " + String(target.pid) }
+    private func updatePanel(_ state: TapActivity.State) {
+        let title = (state == .quiet ? "● Nexus 听会中 · 暂无声音 · " : "● Nexus 正在听会 · ") + label
+        if panel?.title != title { panel?.title = title }
+    }
     private func start() throws {
         ids = try target.audioIDs()
         output = try property(systemID, kAudioHardwarePropertyDefaultOutputDevice, AudioObjectID(0))
@@ -309,7 +349,7 @@ final class Listener: NSObject {
         try tap.start(ids) { [weak self] in self?.close(.failed) }
         lastPing = Date()
         active = true
-        panel?.title = "● Nexus 正在听会 · " + label
+        updatePanel(.listening)
         report("listening")
         if speakerHints {
             speaker = TencentSpeaker(target) { [tap] in tap.positionMS }
@@ -332,7 +372,7 @@ final class Listener: NSObject {
         app.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "允许 Nexus 听取 " + label + " 的声音吗？"
-        alert.informativeText = "仅处理本次选定应用及其同签名音频进程的输出，包括应用内其他声音。不会采集麦克风或其他应用。请先取得参会人同意。"
+        alert.informativeText = "本组件只听所选应用及其同签名音频进程的输出，包括提示音。若在 Nexus 页面勾选了麦克风，浏览器会另外收音，会议静音不会关闭它。请先取得参会人同意。"
         if speakerHints {
             alert.informativeText += "\n本场还将通过辅助功能读取腾讯会议「正在讲话」中的昵称，作为待核对的发言人。若无权限，只转写声音。"
         }
@@ -347,6 +387,25 @@ final class Listener: NSObject {
         app.run()
         close(.cancelled)
     }
+}
+
+func testTapActivity(signal: Data) throws {
+    var activity = TapActivity(start: 0)
+    activity.receive(Data(), at: 9)
+    guard activity.state(at: 11) == .stalled, activity.positionMS == 0 else { throw Problem.failed }
+
+    activity = TapActivity(start: 0)
+    let silence = Data(count: 32000)
+    for second in 1...90 {
+        activity.receive(silence, at: Double(second))
+        guard activity.state(at: Double(second)) == (second < 15 ? .listening : .quiet) else { throw Problem.failed }
+    }
+    activity.receive(signal, at: 90.1)
+    guard activity.state(at: 90.1) == .listening else { throw Problem.failed }
+    for second in 91...180 { activity.receive(silence, at: Double(second)) }
+    guard activity.state(at: 180) == .quiet, activity.positionMS == 180000 + signal.count / 32 else { throw Problem.failed }
+    activity.receive(signal, at: 180.1)
+    guard activity.state(at: 180.1) == .listening, activity.state(at: 191) == .stalled else { throw Problem.failed }
 }
 
 func selfTest() throws {
@@ -370,6 +429,7 @@ func selfTest() throws {
     guard (3000...3300).contains(data.count), data.count % 2 == 0, data.contains(where: { $0 != 0 }) else {
         throw Problem.failed
     }
+    try testTapActivity(signal: data)
     print("ok 16000 mono pcm16")
 }
 

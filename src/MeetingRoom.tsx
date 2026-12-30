@@ -10,7 +10,7 @@ import type {LiveState,LiveJob} from '../shared/live.ts'
 import {dayAt,roomLimits,wall,type RoomCommand,type RoomNote,type RoomResponse,type RoomView} from '../shared/meeting-room.ts'
 import {formatTranscript,meetingLink,type MeetingIntent,type MinuteRecord,type TranscriptLine} from '../shared/meeting-minutes.ts'
 import {acquireCapture} from './meeting-audio.ts'
-import {MeetingCapture,MeetingMethods,MeetingPreparation,TranscriptFeed,type CaptureControl} from './MeetingCapture.tsx'
+import {macDesktop,MeetingCapture,MeetingMethods,MeetingPreparation,TranscriptFeed,type CaptureControl} from './MeetingCapture.tsx'
 import type {MeetingMethod} from '../shared/meeting-links.ts'
 import {MeetingGuests,useMeetingGuests} from './MeetingGuests.tsx'
 import {ownLocalJob} from '../shared/meeting-guests.ts'
@@ -79,7 +79,11 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   const guests=useMeetingGuests(sessionRev,room)
   const [share,setShare]=useState(false)
   const [open,setOpen]=useState(entry?.mode==='listen')
-  const [preferred,method]=useState<MeetingMethod>(entry?.url?'tab':entry?.preferred??'room')
+  const [preferred,method]=useState<MeetingMethod>(()=>{
+    if(entry?.platform==='腾讯会议')return macDesktop?'mac':'tab'
+    if(entry?.url||entry?.preferred==='mac'&&!macDesktop)return 'tab'
+    return entry?.preferred??'room'
+  })
   const [onlyText,showText]=useState(false)
   const [feishu,chooseFeishu]=useState(entry?.platform==='飞书')
   const [connection,configure]=useState<FeishuJoin>()
@@ -304,13 +308,13 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
         <button className="text-button" onClick={focusSource} disabled={importing}>直接核对原文</button>
       </div>:<MeetingPreparation sessionRev={sessionRev} method={preferred} captions={selectText}/>}
     </div>}
-    {open&&!textMode&&(preferred==='tab'||active&&preferred==='room')&&<div className="mc-link">
+    {open&&!textMode&&(preferred==='tab'||preferred==='mac'&&(!active||url)||active&&preferred==='room')&&<div className="mc-link">
       <label>线上会议链接（可选）
         <input type="url" aria-label="会议链接" placeholder="粘贴腾讯会议、飞书、Meet、Teams、Zoom 等入会链接" value={url} autoComplete="off" maxLength={2048} onChange={e=>setUrl(e.target.value)}/>
       </label>
       {direct&&<a href={direct.url} className="btn" target="_blank" referrerPolicy="no-referrer" rel="noopener noreferrer">打开{direct.platform}<ExternalLink size={14}/></a>}
-      {url&&!direct?<small>未识别受支持的 HTTPS 会议链接。你可以自己打开会议，再选「共享会议声音」。</small>:
-        <small>在新标签页自行入会，再选「共享会议声音」。链接不会写入聊天或纪要。</small>}
+      {url&&!direct?<small>未识别受支持的 HTTPS 会议链接。也可以直接在会议应用或网页入会。</small>:
+        <small>{preferred==='mac'?'已在客户端入会可留空。链接只用于打开邀请，不会自动入会。':'在新标签页自行入会，再选「共享会议声音」。'}链接不会写入聊天或纪要。</small>}
     </div>}
     {open&&!active&&<>
       {room&&<div className="meet-insight">

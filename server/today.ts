@@ -22,9 +22,11 @@ export async function today(pool:Pool,s:Context,noticeVersions?:Map<string,strin
     const paused:Attention[]=[]
     const entries=await c.query<{
       id:string;title:string;status:string;checked:string|null;next:string|null;due:string|null;flag:string|null;cases:Mission[]
-      checks:number;silent:number;changed:boolean;created:string;lost:string|null;bindingLost:boolean
+      checks:number;silent:number;changed:boolean;created:string;lost:string|null;bindingLost:boolean;current:boolean
     }>(`SELECT id,body->>'goal' title,body->>'status' status,body#>>'{runs,0,at}' checked,body->>'nextAt' next,
       body#>>'{pendingDue,at}' due,body#>>'{runs,0,attention,at}' flag,body#>'{book,cases}' cases,
+      ((body#>>'{runs,0,sourceEpoch}') IS NOT DISTINCT FROM (body->>'sourceEpoch') AND
+       coalesce(body#>>'{runs,0,goal}',body->>'goal')=body->>'goal') AS current,
       coalesce((body#>>'{book,checks}')::int,0) checks,coalesce((body#>>'{book,silent}')::int,0) silent,
       coalesce(jsonb_array_length(body#>'{runs,0,changes}'),0)>0 changed, body->>'createdAt' created,
       body->>'bindingLostAt' lost,body->>'bindingLost'='true' AS "bindingLost"
@@ -44,17 +46,26 @@ export async function today(pool:Pool,s:Context,noticeVersions?:Map<string,strin
       metrics.checks+=r.checks;metrics.silent+=r.silent;metrics.live++
       const busy=r.status==='running'||r.status==='queued'
       const cases=r.cases??[]
-      const pending=cases.filter(m=>m.state==='suggested'&&m.expiresAt>at)
+      // An old run can outlive a change of goal or file binding. Its alert
+      // may also be a carried-forward suggestion whose acceptance has expired.
+      // Explicitly accepted follow-ups remain due until the owner resolves them.
+      const eligible=(m:Mission)=>m.expiresAt>at&&(!m.goal||m.goal===r.title)
+      const pending=r.current?cases.filter(m=>m.state==='suggested'&&eligible(m)):[]
+      const stale=cases.some(m=>m.proposedAt===r.flag&&(m.state==='expired'||m.state==='suggested'&&!eligible(m)))
+      const flag=r.current&&!stale?r.flag:null
       const overdue=cases.filter(m=>m.state==='tracking'&&m.followAt&&m.followAt<=at)
       if(r.next||busy)next.push({kind:'调查',href,busy,title:r.title,at:r.next??at})
       for(const m of cases)if(m.state==='tracking'&&m.followAt&&m.followAt>at)next.push({kind:'到期核实',href,busy:false,title:m.title,at:m.followAt})
       const reason=r.status==='failed'?'调查未完成，请检查来源':r.due||overdue.length?'约定期限已到，待核实':
-        pending.length?pending.length+' 项后续建议待确认':r.flag?'有新提醒，请核对依据':''
-      const data={id:r.id,area:'live' as const,title:r.title,href,at:r.due??r.flag??r.checked??r.created}
-      if(busy)running.push({...data,at:r.checked??r.created,reason:r.status==='queued'?'已排队，等候调查':'管家正在核对来源',level:'info'})
+        pending.length?pending.length+' 项后续建议待确认':flag?'有新提醒，请核对依据':''
+      const checked=r.current?r.checked:null
+      const caseAt=r.status==='failed'?undefined:overdue.length?overdue.map(m=>m.followAt!).sort().at(-1):
+        pending.map(m=>m.proposedAt).sort().at(-1)
+      const data={id:r.id,area:'live' as const,title:r.title,href,at:r.due??caseAt??flag??checked??r.created}
+      if(busy)running.push({...data,at:checked??r.created,reason:r.status==='queued'?'已排队，等候调查':'管家正在核对来源',level:'info'})
       if(reason){
         const level=r.due||overdue.length||r.status==='failed'?'verify':'reply'
-        const readStamp=level==='reply'&&!pending.length&&r.flag?r.flag:undefined
+        const readStamp=level==='reply'&&!pending.length&&flag?flag:undefined
         // Keep an internal event identity separate from the last polling time.
         // Never include case keys or the new notification state in /v1/today.
         if(noticeVersions&&r.status!=='failed'&&(r.due||overdue.length||pending.length)){
@@ -64,10 +75,10 @@ export async function today(pool:Pool,s:Context,noticeVersions?:Map<string,strin
         }
         focus.push({...data,reason,level,readStamp})
       }
-      if(r.checked){
-        const detail=r.flag===r.checked?'本轮有新提醒':r.changed?'发现新的变化':
+      if(checked){
+        const detail=r.flag===checked?'本轮有新提醒':r.changed?'发现新的变化':
           r.checks>1?'未新增提醒，已静默复查':'已完成首次检查'
-        history.push({...data,at:r.checked,reason:detail,level:'info'})
+        history.push({...data,at:checked,reason:detail,level:'info'})
       }
     }
     const tickets=await c.query<{id:string;status:string;sender:Actor;recipient:Actor;updated:Date}>(`SELECT id,status,sender,recipient,updated
@@ -131,13 +142,15 @@ export async function today(pool:Pool,s:Context,noticeVersions?:Map<string,strin
     }
     await setScope(c,s.tenant,'computer-'+s.actor)
     metrics.files=+(await c.query('SELECT count(*) FROM work_files')).rows[0].count
-    const {book}=await snapshot(c,s,date.getTime())
-    view.quiet=inQuiet(book.settings,date)
-    const count=book.entries.filter(e=>isCompanionPending(e,date.getTime())).length
-    if(count&&!view.quiet)focus.push({id:'companion',title:count+' 条个人建议等待核对',reason:'只有确认后才会记住',href:'#/companion',
-      area:'companion',at:book.lastAt??at,level:'reply'})
+    // The inbox lock may have crossed a quiet boundary or a deadline. A
+    // routine scan must not bring an old suggestion back to the top.
+    const {book,asOf}=await snapshot(c,s)
+    view.quiet=inQuiet(book.settings,new Date(asOf))
+    const pending=book.entries.filter(e=>isCompanionPending(e,asOf))
+    if(pending.length&&!view.quiet)focus.push({id:'companion',title:pending.length+' 条个人建议等待核对',reason:'只有确认后才会记住',href:'#/companion',
+      area:'companion',at:pending.map(e=>e.remindAt??e.createdAt).sort().at(-1)!,level:'reply'})
     const schedule=new Map<string,number>()
-    for(const entry of book.entries)if(isCompanionScheduled(entry,date.getTime())){
+    for(const entry of book.entries)if(isCompanionScheduled(entry,asOf)){
       const time=entry.remindAt
       schedule.set(time,(schedule.get(time)??0)+1)
     }

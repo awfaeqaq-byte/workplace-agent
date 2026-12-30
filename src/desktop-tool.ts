@@ -2,10 +2,10 @@ import {agentActions,validAgentGoal,type AgentAction,type AgentChoice} from '../
 
 // The server advertises one catalog. Send the user's request and the
 // visible session, without inferring a site or classifying the utterance.
-export function offerDesktop(goal:string,view:string,thread:string,image=false){
+export function offerDesktop(goal:string,view:string,thread:string,image:boolean|'prompt'=false){
   if(!validAgentGoal(goal))return
-  const context={thread,...(view?{view}:{}),...(image?{image:true as const}:{})}
-  return {goal,context,preview:'云电脑 · Codex 按需使用工具，'+(image?'仅本轮可看网页截图':'不传截图')}
+  const context={thread,...(view?{view}:{}),...(image==='prompt'?{promptImage:true as const}:image?{image:true as const}:{})}
+  return {goal,context}
 }
 export type DesktopOffer=NonNullable<ReturnType<typeof offerDesktop>>
 

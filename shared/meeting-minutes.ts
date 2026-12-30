@@ -41,12 +41,30 @@ export function offsetLabel(ms:number){
   const sec=Math.max(0,Math.floor(ms/1000))
   return (sec>=3600?two(Math.floor(sec/3600))+':':'')+two(Math.floor(sec/60)%60)+':'+two(sec%60)
 }
-export const formatTranscript=(lines:TranscriptLine[])=>lines.map(l=>{
-  if(l.source==='caption'&&!l.reviewed)return l.text
-  const name=l.source==='mac'&&l.speaker?'发言人待核（'+l.speaker+'）':
-    l.source==='room'||l.source==='feishu'?l.speaker:undefined
-  return '['+offsetLabel(l.at)+'] '+(name?name+'：':'')+l.text
-}).join('\n')
+export function speakerLabel(speaker?:string){
+  return !speaker||speaker.startsWith('发言人待核（')?speaker:'发言人 '+speaker
+}
+export function formatTranscript(lines:TranscriptLine[]){
+  const dual=lines.some(l=>l.source==='mac')&&lines.some(l=>l.source==='mic')
+  // Separate decoders can deliver the shorter utterance first. Sort only
+  // contiguous capture runs in the rendered copy, never live edit indices.
+  const audio=(l:TranscriptLine)=>l.source==='mic'||l.source==='mac'
+  const ordered=dual?lines.slice():lines
+  if(dual)for(let i=0;i<ordered.length;){
+    if(!audio(ordered[i])){i++;continue}
+    const from=i
+    while(i<ordered.length&&audio(ordered[i]))i++
+    const run=ordered.slice(from,i).sort((a,b)=>a.at-b.at)
+    for(const [j,line] of run.entries())ordered[from+j]=line
+  }
+  return ordered.map(l=>{
+    if(l.source==='caption'&&!l.reviewed)return l.text
+    const name=l.source==='mac'&&l.speaker?'发言人待核（'+l.speaker+'）':
+      l.source==='room'||l.source==='feishu'?l.speaker:undefined
+    const origin=dual&&audio(l)?l.source==='mic'?'【麦克风】':'【会议应用】':''
+    return '['+offsetLabel(l.at)+'] '+origin+(name?name+'：':'')+l.text
+  }).join('\n')
+}
 
 const unsure=/可能|暂定|还没|没(?:有)?决定|尚未|未决定|未确定|有待|待定|还需|暂不|先别|不确定|建议|提议|希望|计划|拟定|预计|如果|除非|前提|假设|比如|据说|听说|据称|也许|是否|能否|需不需要|能不能|待确认|待核实|待审批|待回复|明确后|通过后|不代表|吗|[?？“”「」"]/
 const decided=/决定|决议|达成一致|确认采用|确认通过|拍板|一致同意|正式通过|最终确定|最终选定|敲定|结论[：:]/
@@ -231,7 +249,7 @@ export function minutesMarkdown(brief:MinuteBrief,raw:string,day:string,notes=''
     if(!items.length)continue
     md.push('','## '+label,'')
     for(const item of items){
-      const meta=[item.revision&&revisionNames[item.revision],item.owner||(item.speaker&&'发言人 '+item.speaker),item.deadline].filter(Boolean).join(' · ')
+      const meta=[item.revision&&revisionNames[item.revision],item.owner||speakerLabel(item.speaker),item.deadline].filter(Boolean).join(' · ')
       md.push('- '+(meta?'〔'+quote(meta)+'〕 ':'')+quote(item.text)+' 〔第 '+item.refs.join('、')+' 行〕')
     }
   }

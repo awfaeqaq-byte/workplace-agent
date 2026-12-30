@@ -2,7 +2,7 @@ import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowLeft,Bot,Check,CornerUpLeft,LoaderCircle,RefreshCw,Send,ShieldCheck,X} from 'lucide-react'
 import type {PeerAutonomyCommand,PeerFollowUp} from '../shared/peer-autonomy.ts'
 import type {PeerWork} from '../shared/peer-work.ts'
-import {FollowChoice,FollowPreview,PeerAutonomyDialog,PeerProgress,peerAccess,type AccessBox} from './PeerAutonomy.tsx'
+import {FollowChoice,FollowPreview,PeerAutonomyDialog,PeerProgress,peerAccess,peerReplyLabel,peerReplyState,type AccessBox,type WorkState} from './PeerAutonomy.tsx'
 import {PeerAvatar} from './PeerAvatar.tsx'
 import type {Ticket} from './PeerPanel.tsx'
 import {peerText} from './peer-intent.ts'
@@ -14,7 +14,7 @@ import './peer-conversation.css'
 type Props={name:string;self?:string;peerBinding?:string;closeLabel?:string;sessionRev:number;onClose:()=>void;onUpdate:()=>void}
 type Command={op:'ask';as:string;to:string;id:string;question:string;followUp?:PeerFollowUp}|{op:'reply';as:string;id:string;answer:string}
 type Box=AccessBox&{enabled:boolean;origin:string;name?:string;peerBinding?:string;offline?:boolean;revoked?:boolean;peers:string[];tickets:Ticket[];work?:PeerWork[]}
-type Thread={self:string;origin:string;items:Ticket[];automatic:Set<string>;work:Set<string>;access:ReturnType<typeof peerAccess>}
+type Thread={self:string;origin:string;items:Ticket[];work:Map<string,WorkState>;access:ReturnType<typeof peerAccess>}
 type Note={text:string;task:boolean;attempt?:string;followUp?:PeerFollowUp}
 type Drafts={reply?:string;notes:Record<string,Note>}
 const blank:Note={text:'',task:false}
@@ -35,7 +35,7 @@ function receipt(thread:Thread,cmd:Command,name:string){
     t.from===name&&t.to===cmd.as&&t.status==='answered'&&t.answer===cmd.answer))
 }
 function canReply(thread:Thread,t:Ticket){
-  return t.to===thread.self&&t.status==='pending'&&t.expires>Date.now()&&!thread.automatic.has(t.id)&&thread.access.tasks.get(t.id)?.state!=='thinking'
+  return t.to===thread.self&&t.expires>Date.now()&&peerReplyState(t,false,thread.work.get(t.id),thread.access.tasks.get(t.id))==='manual'
 }
 
 function stillApplies(thread:Thread,cmd:PeerAutonomyCommand,name:string,target?:Ticket){
@@ -49,12 +49,6 @@ function stillApplies(thread:Thread,cmd:PeerAutonomyCommand,name:string,target?:
   if(!cmd.id)return true
   return target?.id===cmd.id&&!thread.work.has(cmd.id)&&thread.items.some(t=>t.id===target.id&&
     t.created===target.created&&t.question===target.question&&canReply(thread,t))
-}
-
-function statusLabel(t:Ticket,own:boolean,incoming:boolean){
-  if(t.status==='answered')return '已答复'
-  if(!own)return incoming?'待我答复':'管家正在答复'
-  return t.question.startsWith('【委托】')?'已送达中继 · 等对方处理委托':'已送达中继 · 等对方或其授权管家答复'
 }
 
 const stamp=(ts:number)=>new Date(ts).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
@@ -171,8 +165,8 @@ function Conversation({name,self:expected,peerBinding,closeLabel='返回我的�
     }
     const items=box.tickets.filter(t=>t.expires>Date.now()&&
       (t.from===name&&t.to===self||t.from===self&&t.to===name)).sort((a,b)=>a.created-b.created)
-    const automatic=new Set(box.work?.filter(w=>w.mode==='receipt'&&['queued','running','confirming','sending'].includes(w.status)).map(w=>w.id))
-    return {self,origin:box.origin,items,automatic,work:new Set(box.work?.map(w=>w.id)),access:peerAccess(box,name)}
+    const work=new Map(box.work?.map(({id,status,mode})=>[id,{status,mode}]))
+    return {self,origin:box.origin,items,work,access:peerAccess(box,name)}
   }
 
   async function sync(cmd?:Command|PeerAutonomyCommand){
@@ -253,17 +247,17 @@ function Conversation({name,self:expected,peerBinding,closeLabel='返回我的�
   }
   const kind=drafts.reply?'答复':note.task?'委托':'问题'
   const pending=thread?.items.filter(t=>canReply(thread,t))??[]
+  const grant=thread?.access.grant
+  const handling=grant?.remaining?'自动答复授权剩余 '+grant.remaining+' 条':thread?.access.once?.label??'新来信由我答复'
   if(workspaceOwner()!==owner)return <p className="pc-empty" role="alert">{changed}</p>
   return <section className="pc-thread" aria-label={'和 '+name+' 的对话'}>
     <header className="pc-header">
       <button className="icon" type="button" title={closeLabel} aria-label={closeLabel} onClick={onClose}><ArrowLeft size={19}/></button>
       <PeerAvatar name={name} size={36}/>
       <div className="pc-title"><h1>{name}</h1>
-        <span title={thread?.self}>{thread?<>我<em>的管家</em> · {thread.self}</>:'小组管家'}</span></div>
-      {!!pending.length&&<button type="button" className="pc-pending" onClick={()=>{
-        list.current?.querySelector('[data-pending]')?.scrollIntoView({block:'center'})
-      }}>{pending.length} 条待答复</button>}
-      {thread&&<button type="button" className="pa-open" aria-haspopup="dialog" disabled={busy}
+        <span title={thread&&thread.self+' · '+handling}>{thread?<>我 · {thread.self}<em> · {handling}</em></>:'小组管家'}</span></div>
+      {!!pending.length&&<button type="button" className="pc-pending" onClick={()=>viewNext(pending[0])}>{pending.length} 条待我答复</button>}
+      {thread&&<button type="button" className="pa-open" aria-haspopup="dialog" aria-description={handling} disabled={busy}
         data-enabled={!!thread.access.grant?.remaining||undefined} onClick={()=>configure({})}><Bot size={17}/>自主协作</button>}
       <button className="icon" aria-label="刷新对话" title="刷新对话" onClick={()=>void sync()} disabled={busy}><RefreshCw size={16}/></button>
     </header>
@@ -283,7 +277,10 @@ function Conversation({name,self:expected,peerBinding,closeLabel='返回我的�
           const task=thread.access.tasks.get(t.id)
           const next=own&&task?.nextId&&thread.items.find(n=>n.id===task.nextId&&n.from===thread.self&&n.to===name&&
             n.status!=='cancelled'&&n.expires>Date.now())
-          const status=statusLabel(t,own,incoming)
+          const work=thread.work.get(t.id)
+          const status=peerReplyLabel(t,own,work,task)
+          const details=work?.status==='ready'&&!own&&incoming?'核对草稿':work?'查看本机调查':
+            own&&t.status==='pending'?'复核或撤回':incoming&&t.question.startsWith('【委托】')?'查看委托':''
           return <article key={t.id} data-pending={incoming||undefined} className="pc-exchange" tabIndex={-1} data-ticket={t.id}>
             {(!i||stamp(t.created)!==stamp(thread.items[i-1].created))&&<time dateTime={new Date(t.created).toISOString()}>{stamp(t.created)}</time>}
             {t.status==='cancelled'?<small>{own?'我':name}撤回了一条消息</small>:<>
@@ -291,10 +288,11 @@ function Conversation({name,self:expected,peerBinding,closeLabel='返回我的�
                 <PeerAvatar name={t.from} size={31}/>
                 <p dir="auto">{t.question}</p>
                 <div className="pc-state">
-                  {own&&<Check size={13}/>}{status}
+                  {own&&<Check size={13}/>}{own&&t.status==='pending'&&'已送达中继 · '}{status}
                   {incoming&&<button type="button" disabled={busy} onClick={()=>select(t.id)}><CornerUpLeft size={14}/>答复</button>}
                   {incoming&&!t.question.startsWith('【委托】')&&!thread.work.has(t.id)&&!thread.access.grant&&!thread.access.once&&
                     <button type="button" disabled={busy} onClick={()=>configure({target:t})}><Bot size={14}/>交给管家</button>}
+                  {details&&!busy&&<a href={'#/handoff?peers=1&ticket='+encodeURIComponent(t.id)} onClick={onClose}>{details}</a>}
                 </div>
               </div>
               {t.status==='answered'&&t.answer&&<div className={own?'pc-theirs':'pc-mine'}>
@@ -326,7 +324,7 @@ function Conversation({name,self:expected,peerBinding,closeLabel='返回我的�
             }
           }}/>
         <div className="pc-tools">
-          {invalid||error?<span role="alert">{invalid||error}</span>:<small role="status">{notice||(note.followUp?'发送前核对追问内容':note.task?'委托由对方本人处理':'仅发送本条消息')}</small>}
+          {invalid||error?<span role="alert">{invalid||error}</span>:<small role="status">{notice||(note.followUp?'发送前核对追问内容':note.task?'由对方安排处理':'仅发送本条消息')}</small>}
           <small>{content.length} / {limit}</small>
           <button className="btn primary" disabled={!ready} type="submit"><Send size={15}/>预览发送</button>
         </div>
@@ -340,7 +338,8 @@ function Conversation({name,self:expected,peerBinding,closeLabel='返回我的�
         {reply&&<blockquote>{reply.question}</blockquote>}
         <p dir="auto">{review.op==='ask'?review.question:review.answer}</p>
         {review.op==='ask'&&review.followUp&&<FollowPreview topic={review.followUp}/>}
-        <small>通过 {thread.origin} 发送以上文字，不附带对话历史。中继管理员可读，最多保留 24 小时。对方可能已授权其管家处理来信。</small>
+        <small>通过 {thread.origin} 发送以上文字，不附带对话历史。中继管理员可读，最多保留 24 小时。
+          {review.op==='ask'&&(note.task?'对方决定是否让管家协助调查。':'由对方本人或其授权管家答复。中继回执不代表已读。')}</small>
         {(invalid||error)&&<span role="alert">{invalid||error}</span>}
         <div className="actions-row end">
           <button className="btn" type="button" disabled={busy} onClick={()=>preview(undefined)}>返回编辑</button>

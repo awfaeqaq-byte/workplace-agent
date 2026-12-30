@@ -153,6 +153,38 @@ test('云电脑画面 · 持续更新、合并并发读取，收起后释放并�
   assert.notEqual((await sample(browser)).view,a.view)
 })
 
+test('云电脑画面 · 切站后首个调用不会复用尚未结束的旧投屏请求',local,async t=>{
+  const {browser,context}=await setup(t)
+  const started=Promise.withResolvers<void>(),release=Promise.withResolvers<void>()
+  const create=context.newCDPSession.bind(context)
+  let delayed=false
+  t.mock.method(context,'newCDPSession',async(target:Page)=>{
+    const session=await create(target)
+    const send=session.send.bind(session)
+    t.mock.method(session,'send',async(...args:Parameters<typeof send>)=>{
+      if(!delayed&&args[0]==='Page.startScreencast'){
+        delayed=true
+        started.resolve()
+        await release.promise
+      }
+      return send(...args)
+    })
+    return session
+  })
+  const old=browser.frame()
+  await started.promise
+  try{
+    await browser.open('https://other.example.org/',{reuse:true,agent:true,signal:AbortSignal.timeout(5000)})
+    const first=browser.frame(),second=browser.frame()
+    release.resolve()
+    assert.equal(await old,undefined)
+    const next=await first
+    assert.equal(next?.host,'other.example.org')
+    assert.equal(next,await second)
+    assert.ok(browser.hasFrame(next.view))
+  }finally{release.resolve()}
+})
+
 test('云电脑画面 · Chromium 缺少投屏接口时按需获取同一标签视口',local,async t=>{
   const {browser,context,page}=await setup(t)
   const create=context.newCDPSession.bind(context)

@@ -1,11 +1,36 @@
 import {request,type IncomingMessage} from 'node:http'
+import type {AgencyMessage} from '../../shared/agency.ts'
 import {parseRecord} from '../eval/json.ts'
 
 export type Address={port:number;key:string;model:string}
-export type Message={role:'system'|'user'|'assistant';content:string}
+export type Message=AgencyMessage
 export type Generation={
   signal:AbortSignal;onToken?:(text:string)=>void;maxTokens?:number;temperature?:number
   jsonSchema?:Record<string,unknown>
+  beforeSend?:()=>Promise<void>
+}
+
+// Stop waiting without cancelling a shared warm-up or another caller's work.
+export function untilAbort<T>(job:Promise<T>,signal:AbortSignal){
+  return new Promise<T>((resolve,reject)=>{
+    const cancel=()=>reject(new DOMException('对话已取消','AbortError'))
+    signal.addEventListener('abort',cancel,{once:true})
+    if(signal.aborted)cancel()
+    job.then(resolve,reject).finally(()=>signal.removeEventListener('abort',cancel))
+  })
+}
+
+export class StructuredAnswerError extends Error{
+  constructor(){super('本机模型未返回有效的结构化答复')}
+}
+
+// Validate the envelope before exposing any structured data. The caller
+// still checks its own schema, action and permissions.
+export function checkStructuredAnswer(text:string,schema:Record<string,unknown>){
+  try{
+    const answer=parseRecord(text)
+    if(schema.type==='object'&&(!answer||typeof answer!=='object'||Array.isArray(answer)))throw Error()
+  }catch{throw new StructuredAnswerError()}
 }
 
 // Match the local eval transport. No cookies, ambient proxy, DNS, redirects or
@@ -34,7 +59,8 @@ export async function healthy(addr:Address,signal:AbortSignal){
 // even with thinking disabled. Hold possible tag and secret prefixes until safe.
 function answerOnly(secret:string,emit:(s:string)=>void){
   const markers=['<think>','</think>','<analysis>','</analysis>','<thinking>','</thinking>']
-  let pending='',hidden=false,answer=''
+  const hidden:string[]=[]
+  let pending='',answer=''
   function write(text:string,last=false){
     pending+=text
     let out=''
@@ -42,7 +68,8 @@ function answerOnly(secret:string,emit:(s:string)=>void){
       const lower=pending.slice(0,12).toLowerCase()
       const tag=markers.find(k=>lower.startsWith(k))
       if(tag){
-        hidden=!tag.startsWith('</')
+        if(!tag.startsWith('</'))hidden.push(tag)
+        else if(hidden.length&&hidden.pop()!=='<'+tag.slice(2))throw Error('本机模型答复格式错误')
         pending=pending.slice(tag.length)
         continue
       }
@@ -51,7 +78,7 @@ function answerOnly(secret:string,emit:(s:string)=>void){
         if(!last)break
         if(pending.length>=8 && secret.startsWith(pending))throw Error('模型输出含受限内容')
       }
-      if(!hidden)out+=pending[0]
+      if(!hidden.length)out+=pending[0]
       pending=pending.slice(1)
     }
     if(out){
@@ -62,7 +89,7 @@ function answerOnly(secret:string,emit:(s:string)=>void){
   }
   return {write,end:()=>{
     write('',true)
-    if(hidden||!answer.trim())throw Error('本机模型未返回完整答复')
+    if(hidden.length||!answer.trim())throw Error('本机模型未返回完整答复')
     return answer
   }}
 }
@@ -84,7 +111,7 @@ export async function complete(addr:Address,messages:Message[],options:Generatio
   try{
     if(res.statusCode!==200)throw Error('本机推理 HTTP '+res.statusCode+(res.statusCode===400?'，请检查上下文长度和参数':''))
     if(!res.headers['content-type']?.startsWith('text/event-stream'))throw Error('本机推理未返回流式数据')
-    const content=answerOnly(addr.key,token=>{signal.throwIfAborted();onToken?.(token)})
+    const content=answerOnly(addr.key,token=>{signal.throwIfAborted();if(!jsonSchema)onToken?.(token)})
     let buf='',received=0,done=false,stopped=false
     function frame(line:string){
       if(!line.startsWith('data:'))return
@@ -106,12 +133,17 @@ export async function complete(addr:Address,messages:Message[],options:Generatio
         stopped=true
       }
     }
-    res.setEncoding('utf8')
+    // A replacement character inside JSON could silently change an action
+    // or its target. Preserve split UTF-8 sequences and reject corrupt ones.
+    const decoder=new TextDecoder('utf-8',{fatal:true})
+    function decode(chunk?:Buffer){
+      try{return decoder.decode(chunk,{stream:!!chunk})}catch{throw Error('本机推理返回了无效数据')}
+    }
     for await(const chunk of res){
       signal.throwIfAborted()
       received+=chunk.length
       if(received>8*1024*1024)throw Error('本机模型响应超出上限')
-      buf+=chunk
+      buf+=decode(chunk)
       const lines=buf.split('\n')
       buf=lines.pop()!
       for(const line of lines){
@@ -121,12 +153,17 @@ export async function complete(addr:Address,messages:Message[],options:Generatio
       if(done)break
     }
     signal.throwIfAborted()
-    if(!done&&buf.trim())frame(buf)
+    if(!done){
+      buf+=decode()
+      if(buf.trim())frame(buf)
+    }
     if(!done&&!stopped)throw Error('本机推理流意外中断')
     const answer=content.end()
     if(jsonSchema){
-      try{parseRecord(answer)}catch{throw Error('本机模型未返回有效的结构化答复')}
+      checkStructuredAnswer(answer,jsonSchema)
+      onToken?.(answer)
     }
+    signal.throwIfAborted()
     return answer
   }finally{res.destroy()}
 }

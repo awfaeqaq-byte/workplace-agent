@@ -1,11 +1,11 @@
-import {execFile} from 'node:child_process'
+import {spawn} from 'node:child_process'
 import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
 import {isAbsolute,join} from 'node:path'
 import {homedir,tmpdir} from 'node:os'
 import {createHash} from 'node:crypto'
 import type {Engine} from '../../shared/chat.ts'
-import type {Generation,Message} from './engine-wire.ts'
+import {checkStructuredAnswer,untilAbort,type Generation,type Message} from './engine-wire.ts'
 import {parseRecord} from '../eval/json.ts'
 import {sensitive} from './content.ts'
 
@@ -28,12 +28,13 @@ let status:Engine={provider:'codex',model:display,state:'cold',detail:'等待检
 let checking:Promise<void>|undefined
 let active=false
 let checkedAt:number|undefined
+let checkedProfile:string|undefined
 // Wall time advances while a laptop sleeps even when timers do not. A
 // passive read can mark a check stale, but must never launch a CLI itself.
 function staleLogin(){
   if(checkedAt===undefined||!['ready','missing'].includes(status.state))return false
   const age=Date.now()-checkedAt
-  return age<0||age>=(status.state==='ready'?5*60_000:60_000)
+  return checkedProfile!==codexLaunchProfile()||age<0||age>=(status.state==='ready'?5*60_000:60_000)
 }
 
 export function codexEnabled(){
@@ -77,6 +78,88 @@ async function checkedFrame(image:Buffer){
   }catch{throw Error('仅支持一张大小和分辨率受限的本机 JPEG 截图。')}
 }
 
+class BlockedAction extends Error{}
+
+// Decode JSONL as it arrives, but never publish an intermediate message.
+// Even a turn.completed frame can be followed by a non-zero process exit.
+function answerStream(){
+  const decoder=new TextDecoder('utf-8',{fatal:true})
+  let pending='',text='',complete=false,started=false
+  function frame(line:string){
+    if(!line.trim())return
+    const event=parseRecord(line) as {type:string;item?:{type:string;phase?:string;text?:string}}
+    if(complete)throw Error(unavailable)
+    if(event.type==='thread.started'&&!started)return
+    if(event.type==='turn.started'&&!started){started=true;return}
+    if(event.type==='turn.completed'&&text){complete=true;return}
+    // A text-only request cannot perform tools, request approvals or
+    // delegate work. Stop at the first unexpected action or failed turn.
+    const item=event.item
+    if(!['item.started','item.updated','item.completed'].includes(event.type)||!item)throw Error(unavailable)
+    if(!['agent_message','reasoning','error','todo_list'].includes(item.type))
+      throw new BlockedAction('拒绝未经授权的模型动作')
+    started=true
+    if(event.type==='item.completed'&&item.type==='agent_message'&&item.phase!=='commentary'){
+      if(item.phase!=null&&item.phase!=='final_answer'||typeof item.text!=='string'||!item.text.isWellFormed())throw Error(unavailable)
+      text=item.text.trim()
+    }
+  }
+  return {
+    write(chunk:Buffer){
+      const lines=(pending+decoder.decode(chunk,{stream:true})).split('\n')
+      pending=lines.pop()!
+      for(const line of lines)frame(line)
+      return complete
+    },
+    end(){
+      frame(pending+decoder.decode())
+      if(!complete)throw Error(unavailable)
+      return text
+    },
+  }
+}
+
+function invoke(bin:string,args:string[],input:string,cwd:string,env:NodeJS.ProcessEnv,signal:AbortSignal){
+  return new Promise<string>((resolve,reject)=>{
+    const child=spawn(bin,args,{env,cwd,windowsHide:true,stdio:['pipe','pipe','ignore']})
+    const stream=args[0]==='exec'?answerStream():undefined
+    let stopped=false,received=0,grace:NodeJS.Timeout|undefined
+    let failure:unknown
+    const stop=()=>{
+      if(stopped)return
+      stopped=true
+      child.stdin.destroy()
+      child.stdout.destroy()
+      if(child.pid&&child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL')
+    }
+    child.on('error',stop)
+    child.stdin.on('error',stop)
+    child.stdout.on('error',stop)
+    child.stdout.on('data',(chunk:Buffer)=>{
+      received+=chunk.length
+      if(stopped||received>2_000_000)return stop()
+      try{
+        // No further work is expected after completion. Bound the wait
+        // for exit even if an inherited pipe remains open.
+        if(stream?.write(chunk)&&!grace)grace=setTimeout(stop,5000)
+      }catch(error){failure=error;stop()}
+    })
+    child.once('close',code=>{
+      clearTimeout(grace)
+      signal.removeEventListener('abort',stop)
+      if(stopped||code!==0)return reject(failure??Error(unavailable))
+      try{resolve(stream?.end()??'')}catch(error){reject(error)}
+    })
+    signal.addEventListener('abort',stop,{once:true})
+    if(signal.aborted)stop()
+    else child.stdin.end(input)
+  }).catch((error:unknown)=>{
+    // Never propagate a spawn path, JSON fragment or provider diagnostic.
+    if(error instanceof BlockedAction)throw error
+    throw Error(unavailable)
+  })
+}
+
 // Only the official CLI uses its own login. Avoid inheriting database secrets,
 // API keys, app hooks, MCP servers or a user's working directory.
 async function run(args:string[],input:string,signal:AbortSignal,schema?:Record<string,unknown>,image?:Buffer,beforeSend?:()=>Promise<void>){
@@ -103,16 +186,11 @@ async function run(args:string[],input:string,signal:AbortSignal,schema?:Record<
     }
     signal.throwIfAborted()
     if(beforeSend){
-      await beforeSend()
+      await untilAbort(beforeSend(),signal)
       signal.throwIfAborted()
     }
-    if(args[0]==='exec'&&staleLogin())throw Error(missing)
-    return await new Promise<string>((resolve,reject)=>{
-      const child=execFile(bin,args,{env,cwd,signal,killSignal:'SIGKILL',maxBuffer:2_000_000,windowsHide:true,encoding:'utf8'},
-        (error,stdout)=>error?reject(Error(unavailable)):resolve(stdout))
-      child.stdin?.on('error',()=>{/* The exit status decides the request. */})
-      child.stdin?.end(input)
-    })
+    if(!codexEnabled()||args[0]==='exec'&&staleLogin())throw Error(missing)
+    return await invoke(bin,args,input,cwd,env,signal)
   }finally{
     await rm(cwd,{recursive:true,force:true})
   }
@@ -124,41 +202,24 @@ export async function codexWarm(){
   if(!checking){
     update('starting','检查本机 Codex 登录')
     const started=Date.now()
+    const profile=codexLaunchProfile()
     checking=run(['login','status'],'',AbortSignal.timeout(loginTimeout))
       .then(()=>{
         const elapsed=Date.now()-started
-        if(elapsed<0||elapsed>=loginTimeout)throw Error(missing)
+        if(elapsed<0||elapsed>=loginTimeout||profile!==codexLaunchProfile())throw Error(missing)
         update('ready',ready)
       })
       .catch(()=>{update('missing',missing);throw Error(missing)})
-      .finally(()=>{checkedAt=Date.now();checking=undefined})
+      .finally(()=>{checkedAt=Date.now();checkedProfile=profile;checking=undefined})
   }
   await checking
-}
-
-function answer(stdout:string){
-  let complete=false,text=''
-  for(const line of stdout.split('\n')){
-    if(!line.trim())continue
-    let event
-    try{event=JSON.parse(line)}catch{throw Error(unavailable)}
-    if(!event||complete||event.type==='turn.failed'||event.type==='error')throw Error(unavailable)
-    if(event.type==='item.completed'&&event.item?.type==='agent_message'&&typeof event.item.text==='string'){
-      text=event.item.text.trim()
-    }
-    if(event.type==='turn.completed')complete=true
-  }
-  if(!complete||!text)throw Error(unavailable)
-  if(text.length>24_000)throw Error('本轮回答达到长度上限')
-  if(sensitive(text))throw Error('本轮输出含受限内容，请重新生成。')
-  return text
 }
 
 // Only opt in for the strict subset supported by the CLI. Other planners
 // use broader JSON schemas as instructions and validate them locally.
 type Options=Generation&{strictOutput?:boolean;image?:Buffer}
 export function codexGenerate(messages:Message[],options:Options){
-  return generate(messages,options,'interactive')
+  return generate(messages,options,'interactive',options.beforeSend)
 }
 
 // The agency scheduler already limits concurrent leases. A proposal has no
@@ -173,6 +234,7 @@ async function generate(messages:Message[],options:Options,lane:'interactive'|'a
   if(!codexEnabled())throw Error(missing)
   const {signal,jsonSchema,onToken}=options
   signal.throwIfAborted()
+  const profile=codexLaunchProfile()
   if(!messages.length||messages.some(m=>sensitive(m.content)))throw Error('拒绝发送空消息、凭据或受限内容。')
   const input=[
     options.image!==undefined?
@@ -185,15 +247,16 @@ async function generate(messages:Message[],options:Options,lane:'interactive'|'a
   if(Buffer.byteLength(input)>128_000)throw Error('对话内容过长，请缩短问题或资料。')
   const image=options.image===undefined?undefined:await checkedFrame(options.image)
   signal.throwIfAborted()
-  await codexWarm()
+  await untilAbort(codexWarm(),signal)
   signal.throwIfAborted()
+  if(profile!==codexLaunchProfile())throw Error(missing)
   if(interactive){
     if(active)throw Error('本机 Codex 正在处理另一条请求，请稍后重试。')
     active=true
   }
   const timeout=AbortSignal.timeout(120_000)
   try{
-    const result=await run(['exec','--ignore-user-config','--skip-git-repo-check','--ephemeral',
+    const text=await run(['exec','--ignore-user-config','--skip-git-repo-check','--ephemeral',
       '--sandbox','read-only','--web-search','disabled','--no-subagents','--no-read-memories',
       '--effort','low','-m',codexModel,'--json','--color','never',
       '-c','model_provider="openai_http"',
@@ -201,11 +264,11 @@ async function generate(messages:Message[],options:Options,lane:'interactive'|'a
       ...disabled.flatMap(name=>['--disable',name]),'-'],input,AbortSignal.any([signal,timeout]),
       options.strictOutput?jsonSchema:undefined,image,beforeSend)
     signal.throwIfAborted()
-    const text=answer(result)
-    if(interactive&&jsonSchema){
-      try{parseRecord(text)}catch{throw Error('本机模型未返回有效的结构化答复')}
-    }
+    if(text.length>24_000)throw Error('本轮回答达到长度上限')
+    if(sensitive(text))throw Error('本轮输出含受限内容，请重新生成。')
+    if(interactive&&jsonSchema)checkStructuredAnswer(text,jsonSchema)
     onToken?.(text)
+    signal.throwIfAborted()
     return text
   }catch(err){
     signal.throwIfAborted()

@@ -19,6 +19,11 @@ const currency=/^(?:(?:新机|设备|新设备)?(?:报价|计价|结算|价格))
 const kind=/^(?:报价类型|报价性质|价格类型|交易方式|采购方式|新旧程度|设备成色|报价方式)$/
 const flag=/^(?:报价|价格)?(?:是否)?(?:已)?(撤销|撤回|取消|更正|作废|过期|失效)(?:状态|标记|标识)?$/
 const note=/^(?:报价)?(?:备注|说明|更正说明|更正|附注|note|notes)$/
+// Applying a trade-in credit twice makes an exchange look cheaper than it is.
+export function netTradeIn(text:string){
+  const terms=norm(text).replace(/(?:尚未|没有|未|不)(?:抵扣|抵减|折抵|扣除|扣减|抵价|以旧换新)/g,'')
+  return /以旧换新|(?:抵扣|折抵|抵减|扣除|扣减|抵价)了?(?:旧机|旧设备|回收价|残值)|(?:旧机|旧设备|回收价|残值)已?(?:抵扣|折抵|抵价|抵减|扣除|扣减)/.test(terms)
+}
 const basicField=(s:string)=>norm(s).replace(/^(?:新机|新设备|设备)(?=报价|价格)/,'')
 export const mergedPrefix='本次合并·'
 export const mergedSource=mergedPrefix+'依据'
@@ -96,6 +101,8 @@ export function verify(cells:RecordCells,today:string,v:{currency:'元'|'美元'
   }
   for(const [field,value] of entries){
     if(nonCurrentPrice(field))continue
+    if(quoted.test(field)&&netTradeIn(field)||(note.test(field)||kind.test(field))&&netTradeIn(value))
+      return invalid('报价涉及以旧换新或残值抵扣，请分列抵扣前的新机价与旧机可兑现残值。')
     if(currency.test(field)){
       const declared=currencyOf(value)
       if(declared!==v.currency)return invalid('币种声明与报价单位不符或不明确，请核对币种。')

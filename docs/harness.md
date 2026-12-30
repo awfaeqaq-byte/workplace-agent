@@ -4,6 +4,32 @@
 
 本轮在 workplace-agent 的 eb3a113 上迭代。产品对话、后台持续任务、执行中心和电脑操作保留各自的授权入口。每一步都先核对用户允许了什么、哪些事实已经核实，以及还缺哪些回执。
 
+## 主聊天和后台委托如何调用模型
+
+主聊天的资料选择与后台委托的决策共用 [AgencyModel 接口](../shared/agency.ts)。调用方提供消息、取消信号和可选的返回格式，模型返回建议。Nexus 负责组织上下文、检查权限并执行动作。Codex 仍通过本机已登录的 CLI 发起推理，使用当前账号额度。
+
+| 入口 | 谁组织上下文 | 交给模型的内容 |
+| --- | --- | --- |
+| 云电脑工具选择 | [对话入口](../src/Chat.tsx)传递本轮原话与可见页面标识，[工具选择](../server/desktop/choice.ts)向模型提供固定目录，[运行循环](../server/desktop/agent-browser.ts)验证请求并返回实际观测 | 首次带本轮请求、当前站点、能力、近期操作摘要以及同一页面尚未使用的追问。截图由模型按需请求，等待本人明确授权后才发出，拒绝后沿用文字。没有选择工具时进入普通问答 |
+| 资料选择 | [主聊天](../server/chat/assistant.ts)通过[模型适配层](../server/chat/interactive.ts)请求来源和意图，按身份与用户明确指定的范围核对 | 本轮问题和必要的前文提示。不会附带个人记忆、上轮答复或业务材料。指定来源时跳过这次分类调用 |
+| 普通问答 | [记忆召回](../server/companion/chat.ts)筛选确认的相关条目，主聊天检查历史引用是否仍然有效 | 相关对话及至多四条有权限的记忆摘要。联网使用需开启[单独授权](companion.md)。模型登录完成后、发送前再次核对会话与引用版本 |
+| 后台委托 | [执行进程](../server/agency/live/worker.ts)调用 [runAgency](../server/agency/harness.ts)，按委托恢复目标、待办、证据和回执 | 委托范围内的观察结果、工具目录及预算。更换推理模型不会把日常聊天或个人记忆自动并入委托 |
+
+[模型适配层](../server/chat/engine-wire.ts)区分结构化答复格式错误和连接中断。普通对话的资料选取允许一次格式修正，再失败只用文字回答，不能据此声称读过网页。云电脑首次选择遇到无法解析的模型答复时可补问一次，不重复图片推理、已经执行的动作或被拒绝的操作。取消、登录失败与授权失效会直接中止。Codex 进度消息只用于判断执行状态，完整答复须等本轮完成且进程正常退出后才交付。
+
+[接口回归](../test/codex-companion.test.ts)检查资料选择、撤销及登录期间的授权变化。[浏览器回归](../test/codex-companion-browser.mjs)用临时工作区和模拟模型，核对同一问题在开启和关闭联网引用前后的回答。
+
+## 云电脑如何完成一次跨站调查
+
+以「先在 B 站查机械臂维修课程，再去快手比价，回到原课程并持续跟进」为例。新版主页走 `choose` 和 `agent`，旧版 `browse` 保留给兼容客户端。
+
+1. [选工具](../server/desktop/choice.ts)　模型看到固定工具目录和本轮目标，自选第一步。选择 `none` 时回到普通对话。选中浏览工具时，服务端把动作和参数绑定到一次性提议。
+2. [核对外发内容](../server/desktop/action-policy.ts)　跨站打开的目标需来自本轮请求。搜索可重排原词。需要新词时，仅用本轮原话独立生成最多三个候选词，不传网页、截图或前文。实际发给网站的词会记入本轮操作记录。
+3. [执行并重新观察](../server/desktop/agent-browser.ts)　模型每次收到当前页面和前几步的简短摘录，能回到原课程比较两站结果。搜索框或播放器不可用时可以改点可见链接。切换视频要核对媒体变化。截图需本人授权。本人完成验证后重新读页，丢弃旧动作。
+4. [回到对话](../src/ChatHistory.tsx)　浏览后选择 `watch` 或 `studio` 时，回执仅标明草稿类型。本人点击后用原话打开可编辑的跟进或分析草稿，确认后才提交。刷新页面不会再次触发草稿。
+
+默认 30 步，可在启动前将 `NEXUS_DESKTOP_MAX_STEPS` 设为正整数。交互式任务最长 8 分钟，包含验证和看图授权等待。步数限制操作次数，模型选工具、判断结果另计用量，同义词生成每项任务最多额外调用一次。详见[操作与验证](agent-workspace.md#从对话里连续浏览)。
+
 ## 从一条公告到本人私稿
 
 以一个新目录为例。项目 PX-314 对应包装工段，授权物料 sorter 对应分拣单元。客户名册里有本人负责的 H-803，企业主体为 MFR-82。
@@ -39,10 +65,13 @@
 node --test --test-concurrency=1 test/harness-*.test.ts test/sales-facts.test.ts
 node --test --test-concurrency=1 test/runtime.test.ts test/chat-sales.test.ts
 node --test --test-concurrency=1 test/agent-intent.test.ts test/agent-planner.test.ts test/kernel-obligations.test.ts test/live-crm-status.test.ts test/live-sources.test.ts
+node --test --test-concurrency=1 test/desktop-choice.test.ts test/desktop-agent-browser.test.ts test/desktop-cross-site.test.ts
 node scripts/replay.mjs all --json
 npm run verify
 npm run e2e
 ~~~
+
+[跨站验收](../test/desktop-cross-site.test.ts)用真实 Chromium、模拟模型和拦截的网页请求，检查改词、详情、跨站返回和跟进草稿。模型收到的操作历史不应带出原始链接和表单值。
 
 [50 项边界用例](../test/harness-boundaries.test.ts)覆盖跨主体、版本、时间、缺失、取消和原文冲突。[原文变体](../test/sales-facts.test.ts)保持结构化字段不变，只替换公告、名册和询价中的原句，检查调查究竟停在哪一步。
 

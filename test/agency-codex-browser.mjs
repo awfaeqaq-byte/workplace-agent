@@ -2,6 +2,7 @@
 // Exercise the normal model resolver, browser pairing and a real background
 // worker. Only the disposable workbench's Codex binary is a fixture.
 import assert from 'node:assert/strict'
+import {openChatMenu} from './chat-menu.mjs'
 import {randomUUID} from 'node:crypto'
 import {readFile,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -53,6 +54,7 @@ console.log(JSON.stringify({type:'turn.completed'}))
   await api('agency',{...request,profile:'wrong-provider'},409)
   await api('agency',{...request,confirmed:false},422)
   await p.getByLabel('给管家发消息',{exact:true}).fill(goal)
+  await openChatMenu(p)
   await btn('用已有职责办理').click()
   await p.getByRole('dialog').getByRole('button',{name:title,exact:true}).click()
   const scope=p.getByRole('region',{name:'交给个人助理'})

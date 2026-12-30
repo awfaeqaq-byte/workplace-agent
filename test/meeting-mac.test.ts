@@ -8,7 +8,7 @@ import {registerMacAudio} from '../server/meetings/mac-audio.ts'
 import {MacFrames, parseTargets} from '../server/meetings/mac-audio-stream.ts'
 import type {RoomView} from '../shared/meeting-room.ts'
 import type {TranscriptLine} from '../shared/meeting-minutes.ts'
-import {formatTranscript,localMinutes} from '../shared/meeting-minutes.ts'
+import {formatTranscript,localMinutes,minutesMarkdown} from '../shared/meeting-minutes.ts'
 import {fragments} from '../shared/meeting-desk.ts'
 
 const target = {bundle:'us.zoom.xos',pid:7351,launch:1700333300000}
@@ -100,6 +100,23 @@ test('腾讯会议 · 候选姓名只进入待核对纪要，已校对的原句�
     {source:'mac',at:2000,text:'好的。'},{source:'caption',reviewed:true,at:3000,text:'林岚：已核对。'}])
   assert.equal(raw,'[00:01] 发言人待核（林岚）：我明天核对设备报价。\n[00:02] 好的。\n[00:03] 林岚：已核对。')
   assert.deepEqual([...fragments(raw)].map(f=>f.speaker),['发言人待核（林岚）','','林岚'])
+})
+
+test('腾讯会议 · 双路按发言时间整理，标记音源但不以音源认领任务',()=>{
+  const lines:TranscriptLine[]=[
+    {source:'mic',at:3700,text:'我明天下午三点核对设备报价。'},
+    {source:'mac',at:1000,speaker:'林岚',text:'我们决定先试运行一周。'},
+    {source:'mac',at:4200,text:'我明天下午三点核对库存。'}
+  ]
+  const raw=formatTranscript(lines)
+  assert.equal(lines[0].source,'mic','不修改会中校对使用的输入顺序')
+  assert.match(raw,/^\[00:01\] 【会议应用】发言人待核（林岚）：我们决定先试运行一周。\n\[00:03\] 【麦克风】我/)
+  assert.deepEqual([...fragments(raw)].map(f=>f.speaker),['发言人待核（林岚）','',''])
+  const day='2026-12-27',brief=localMinutes(raw,day)
+  assert.equal(brief.items.some(i=>i.owner),false)
+  const md=minutesMarkdown(brief,raw,day)
+  assert.doesNotMatch(md,/发言人 发言人待核/)
+  assert.match(md,/【麦克风】我明天下午三点核对设备报价/)
 })
 
 test('腾讯会议 · 同一条承诺仅在人工确认姓名后才能作为具名跟进事项',()=>{

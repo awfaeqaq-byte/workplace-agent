@@ -2,6 +2,7 @@
 // Isolated UI replay. The temporary workbench owns pairing and state. Only
 // synthetic responses can open a site or advance the feed in this test.
 import assert from 'node:assert/strict'
+import {selectSource} from './chat-menu.mjs'
 import {withTestWorkbench} from './meeting-server.mjs'
 
 if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=>{
@@ -11,7 +12,6 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=
   const desktop=p.getByRole('region',{name:'云电脑',exact:true})
   const chat=p.getByRole('region',{name:'当前对话记录',exact:true})
   const input=p.getByLabel('给管家发消息',{exact:true})
-  const source=p.getByLabel('选择资料来源')
   const status=chat.getByRole('article').last().getByRole('status')
   const preview=p.locator('.nx-editor').getByText(/www\.douyin\.com/)
   const actions=[],chatPosts=[],turns=[],unexpected=[]
@@ -120,7 +120,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=
   await input.press('Enter')
   await desktop.getByLabel('云电脑命令').waitFor()
   await ordinary('下一条')
-  await source.selectOption('general')
+  await selectSource(p,'general')
   await ordinary(first)
   assert.equal(chatPosts.at(-1).source,'general')
   assert.equal(chatPosts.at(-1).autoBrowser,undefined)

@@ -16,7 +16,7 @@ import {fail,type Context} from '../store.ts'
 import {LocalDesktopBrowser} from './browser.ts'
 import {BrowserHandoff} from './handoff.ts'
 import {agentGoalLimit,validAgentGoal} from '../../shared/desktop-choice.ts'
-import {chooseDesktop} from './choice.ts'
+import {chooseDesktop,DesktopChoiceError} from './choice.ts'
 import {AgentSession} from './agent-session.ts'
 import {visionConfig} from './vision.ts'
 import {RuntimeTurns} from '../runtime/turns.ts'
@@ -49,10 +49,12 @@ const input=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('task'),id:taskId}),
   z.strictObject({op:z.literal('cancel'),id:taskId}),
   z.strictObject({op:z.literal('resume'),id:taskId,token:z.uuid(),view:z.uuid()}),
+  z.strictObject({op:z.literal('imageConsent'),id:taskId,token:z.uuid(),view:z.uuid(),allow:z.boolean()}),
   z.strictObject({op:z.literal('frame'),view:z.uuid().optional(),seq:z.int().nonnegative().optional()}),
   z.strictObject({op:z.literal('input'),view:z.uuid(),input:userInput}),
-  z.strictObject({op:z.literal('choose'),goal:z.string().trim().max(agentGoalLimit).refine(validAgentGoal).refine(text=>!sensitive(text)),thread:z.uuid().optional(),view:z.uuid().optional(),feed:z.literal(true).optional(),image:z.literal(true).optional()})
-    .refine(data=>(!data.feed||!!data.view)&&(!data.image||!!data.thread)),
+  z.strictObject({op:z.literal('choose'),goal:z.string().trim().max(agentGoalLimit).refine(validAgentGoal).refine(text=>!sensitive(text)),
+    thread:z.uuid().optional(),view:z.uuid().optional(),feed:z.literal(true).optional(),image:z.literal(true).optional(),promptImage:z.literal(true).optional()})
+    .refine(data=>(!data.feed||!!data.view)&&(!(data.image||data.promptImage)||!!data.thread)&&!(data.image&&data.promptImage)),
   z.strictObject({op:z.literal('agent'),...confirm,proposal:z.uuid(),view:z.uuid().optional(),operationId:taskId,interactive:z.literal(true)}),
   z.strictObject({op:z.literal('observe'),...onView,target:pageRequest(120).optional()}),
   z.strictObject({op:z.literal('assist'),...onView,goal:pageRequest(2000)}),
@@ -152,7 +154,7 @@ class Desktop {
 
   // Decide only. The exact URL never leaves this check and the proposal
   // carries no authority to execute, rotate a ticket or create a task.
-  async choose({goal,view,feed,thread,image}:Extract<Request,{op:'choose'}>,rev:number,signal:AbortSignal,recheck:()=>Promise<void>){
+  async choose({goal,view,feed,thread,image,promptImage}:Extract<Request,{op:'choose'}>,rev:number,signal:AbortSignal,recheck:()=>Promise<void>){
     if(this.worker)fail(409,'请先等当前命令结束或停止任务。')
     const current=async()=>{
       await recheck()
@@ -165,7 +167,8 @@ class Desktop {
     this.agent.clear()
     const before=await current()
     const host=before?new URL(before).hostname:undefined
-    const context={live:!!before,host,image:!!image,recent:this.agent.recent(rev,thread)}
+    const context={live:!!before,host,image:!!image,promptImage,recent:this.agent.recent(rev,thread),
+      clarification:this.agent.takeQuestion(rev,thread,view)}
     // A model round can exceed the screen stream's three-second idle
     // timeout. Keep only the document identity, and reacquire a fresh frame
     // before accepting the proposal. Navigation still invalidates the view.
@@ -180,7 +183,10 @@ class Desktop {
       if(await current()!==before)fail(409,'云电脑画面已变化，请核对当前页面。')
     }finally{release?.()}
     if(!first)return {choice:null}
-    if(first.action==='ask')return {choice:{op:'ask',reply:first.target}}
+    if(first.action==='ask'){
+      this.agent.rememberQuestion(rev,thread,view,goal,first.target)
+      return {choice:{op:'ask',reply:first.target}}
+    }
     if(first.action==='watch'||first.action==='studio')return {choice:{op:first.action}}
     if(first.action==='terminal'||first.action==='files')return {choice:{op:first.action==='files'?'files':'plan'}}
     if(view&&!before)fail(409,'当前页面受限，未操作浏览器。请先在云电脑中完成登录或离开此页。')
@@ -188,7 +194,7 @@ class Desktop {
     return {choice:{op:'agent',proposal,view,action:first.action}}
   }
 
-  async perform(data:Exclude<Request,{op:'choose'|'plan'|'frame'|'input'|'task'|'tasks'|'cancel'|'resume'}>,files:WorkFiles,signal:AbortSignal,recheck:()=>Promise<void>,readTask?:ReadTask){
+  async perform(data:Exclude<Request,{op:'choose'|'plan'|'frame'|'input'|'task'|'tasks'|'cancel'|'resume'|'imageConsent'}>,files:WorkFiles,signal:AbortSignal,recheck:()=>Promise<void>,readTask?:ReadTask){
     const directory=await childFolder(this.root,'工作文件')
     signal.throwIfAborted()
     if(this.worker&&data.op!=='state'&&data.op!=='stop')fail(409,'请先等当前命令结束或停止任务。')
@@ -333,6 +339,14 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
       }).send(frame.jpeg)
     }
     await authorize(req.signal)
+    if(data.op==='imageConsent'){
+      const pending=desk.pending
+      if(desk.inputBusy||pending?.id!==data.id||pending.rev!==s.rev||pending.abort.signal.aborted||
+        !desk.browser.hasFrame(data.view)||
+        !await pending.handoff?.imageConsent(data.token,data.view,data.allow,()=>authorize(req.signal)))
+        fail(409,'授权请求或云电脑页面已变化，请核对当前任务。')
+      return {ok:true}
+    }
     if(data.op==='resume'){
       const pending=desk.pending
       if(desk.inputBusy||pending?.id!==data.id||pending.rev!==s.rev||
@@ -390,7 +404,8 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
       if(!task)fail(404)
       await authorize(req.signal)
       const pending=desk.pending
-      const handoff=pending?.id===data.id&&pending.rev===s.rev&&task.state==='running'?pending.handoff?.current:undefined
+      const hold=pending?.id===data.id&&pending.rev===s.rev&&task.state==='running'?pending.handoff:undefined
+      const handoff=hold?.step===task.step?hold?.current:undefined
       return handoff?{task,handoff}:{task}
     }
     if(data.op==='state'&&(desk.pending||desk.takeover)){
@@ -457,6 +472,11 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
           if(submitted.op==='agent')desk.agent.clear()
           const output=await trackedRound(turns,s,tracked.id,desk.browser,submitted,signal,recheck,turn.signal,handoff,agent)
           await recheck()
+          if('questionView' in output){
+            const {questionView,...visible}=output
+            if(agent&&questionView)desk.agent.rememberQuestion(s.rev,agent.thread,questionView,agent.goal,output.reply)
+            return {...await desk.snapshot(),...visible}
+          }
           if(agent&&'reply' in output&&output.reply&&output.task.state==='done'){
             desk.agent.remember(s.rev,agent.thread,agent.goal,output.reply)
           }
@@ -472,7 +492,7 @@ export function registerDesktop(app:FastifyInstance,pool:Pool,auth:(req:FastifyR
     }catch(e){
       if(signal.aborted)stopped()
       if(e instanceof Error&&'statusCode' in e)throw e
-      if(data.op==='choose')fail(422,'本轮未能选择云电脑工具，没有执行任何操作。')
+      if(data.op==='choose')fail(422,e instanceof DesktopChoiceError?e.message:'未收到可用的模型答复，未执行云电脑操作。请检查 Codex 连接后重试。')
       if(data.op==='assist')fail(422,'未能完成当前网页的分析，请核对画面和 Codex 连接。')
       if(e instanceof Error&&!('code' in e)&&/^[\u4e00-\u9fff]/u.test(e.message)&&e.message.length<128)fail(422,e.message)
       fail(422,'云电脑操作未完成，请检查文件、网址或浏览器窗口。')

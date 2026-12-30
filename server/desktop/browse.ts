@@ -9,6 +9,7 @@ import {fail} from '../store.ts'
 import {visionConfig} from './vision.ts'
 import type {DesktopVisualFrame} from './visual-frame.ts'
 import {safe,snapshot} from './assist.ts'
+import {sameDesktopSite} from './search.ts'
 import type {LocalDesktopBrowser} from './browser.ts'
 import type {Progress} from './handoff.ts'
 import type {Access} from './turn.ts'
@@ -91,8 +92,8 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
     view=await seen()
     if(!release)release=browser.retainDocument(view)
     url=await browser.position(view,signal)
-    origin||=new URL(url).origin
-    if(new URL(url).origin!==origin||returnTo&&url!==returnTo||followTo&&url!==followTo)fail(409,changed)
+    if(origin&&!sameDesktopSite(origin,url)||returnTo&&url!==returnTo||followTo&&url!==followTo)fail(409,changed)
+    origin=new URL(url).origin
     // DOMContentLoaded can precede the site's first useful render. Retry
     // observations of this same document only. Never navigate or submit again.
     let observation=await browser.observe(view,undefined,signal)
@@ -266,7 +267,7 @@ export async function browseDesktop(browser:Browser,data:BrowseIntent,signal:Abo
       const next=await guardedDecision(browser,view,step,async active=>{
         if(scope.visual&&!data.image){
           if(notes.size)return {tool:'finish',target:'',value:[...notes.values()].join(' ')}
-          const ref=await browser.locate(view,goal,active,verify)
+          const ref=await browser.locate(view,goal,active,verify,frame=>{decisionFrame=frame})
           return {tool:'click',target:ref.slice(2),value:''}
         }
         const request={...input,siteNotes:[...notes.values()],videoCount:scope.videos?scope.minPages:undefined}

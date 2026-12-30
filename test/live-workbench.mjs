@@ -1,6 +1,7 @@
 // Run against an existing local server using an empty browser context.
 // The optional external read is disabled by default.
 import assert from 'node:assert/strict'
+import {openChatMenu} from './chat-menu.mjs'
 import {chromium} from 'playwright'
 import {mkdir} from 'node:fs/promises'
 import {setTimeout as wait} from 'node:timers/promises'
@@ -44,6 +45,7 @@ try{
   assert.deepEqual(await state(),[])
   await p.goto(base+'/#/assistant')
   await p.getByLabel('给管家发消息').fill('请每天关注 https://example.org/ 的更新')
+  await openChatMenu(p)
   await click('转为长期职责')
   await p.locator('#lv-goal').waitFor()
   assert.equal(await p.locator('#lv-minutes').inputValue(),'1440')

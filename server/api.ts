@@ -143,7 +143,7 @@ export async function createApi(pool:Pool,port:number,workers:()=>number=()=>0,i
   await registerLive(app,pool,auth,health,agency,paired)
   const meetings=await registerMeetings(app,pool,auth,paired,undefined,streams.meetingChanged)
   const receiptProgress=await registerBridge(app,pool,auth,health)
-  await registerCompanion(app,pool,auth,health)
+  await registerCompanion(app,pool,auth,health,req=>codexEnabled()&&paired(req))
   await registerStudio(app,pool,auth,paired,health)
   registerNotices(app,pool,auth,paired,meetings.pending,ok=>health.record('notices',ok),receiptProgress)
   await initTaskChanges(pool)

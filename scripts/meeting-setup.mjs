@@ -42,12 +42,12 @@ async function check(){
   if(native&&mode!=='install')await run('scripts/meeting-mac.mjs','check')
   if(!native)console.log('跳过 Mac 应用听会。其他方式可单独使用。')
   if(mode!=='verify')return
-  const list=(await readdir('test')).filter(n=>/^(?:meeting-|livekit|vexa-|local-web).*\.test\.ts$/.test(n)).sort()
+  const list=(await readdir('test')).filter(n=>/^(?:meeting-|mac-dual-|mac-silence|livekit|vexa-|local-web).*\.test\.ts$/.test(n)).sort()
   await run('--test','--test-concurrency=1',...list.map(n=>'test/'+n))
   await run('node_modules/vite/bin/vite.js','build','--outDir',env.NEXUS_UI_DIR,'--emptyOutDir','--logLevel','warn')
   const suites=['meeting-room-browser','meeting-triage-browser','meeting-minutes-browser','meeting-minutes-migration','meeting-minutes-followup','meeting-followup-browser','meeting-minutes-corrections','meeting-recovery-browser','meeting-guests-browser','meeting-leave-browser','livekit-browser','livekit-lifecycle','meeting-leave-livekit']
   if(mac)suites.push('meeting-audio-browser','meeting-speech-dual-browser','meeting-livekit-e2e')
-  if(native)suites.push('meeting-mac-browser')
+  if(native)suites.push('meeting-mac-browser','mac-dual-browser')
   for(const id of suites)await run('test/'+id+'.mjs')
   console.log('\n会议检查通过 · '+list.length+' 组单元及接口测试、'+suites.length+' 组集成回放。')
   if(!mac)console.log('中文合成音频端到端回放限 macOS，已跳过。')

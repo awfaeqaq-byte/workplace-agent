@@ -7,7 +7,7 @@ type Observation={state:'video';id:number;x:number;y:number;time:number;paused:b
 
 // The closure lives only in an isolated Chromium world for one request. No
 // DOM text, credentials, page/video URLs or site identifiers leave that world.
-function observer(){
+function observer(genericOrigin?:string){
   let identity=0
   let previous:{item:string;source:string|MediaProvider|null}|undefined
   const visible=(el:Element)=>{
@@ -18,12 +18,19 @@ function observer(){
   const any=(selector:string)=>Array.from(document.querySelectorAll(selector)).some(visible)
   return ():Observation=>{
     const url=new URL(location.href)
-    const videoPath=/^\/video\/(\d+)\/?$/.exec(url.pathname)
-    if(url.origin!=='https://www.douyin.com'||url.username||url.password||url.hash||
-      (!videoPath&&!/^\/(?:recommend\/?)?$/.test(url.pathname)))return {state:'wrongPage'}
-    for(const [key,value] of url.searchParams){
-      if(!(key==='recommend'&&value==='1'||key==='modal_id'&&/^\d+$/.test(value)||
-        key==='from_tab_name'&&value==='main'))return {state:'wrongPage'}
+    if(url.username||url.password)return {state:'wrongPage'}
+    let siteItem=''
+    if(genericOrigin){
+      if(url.origin!==genericOrigin)return {state:'wrongPage'}
+    }else{
+      const videoPath=/^\/video\/(\d+)\/?$/.exec(url.pathname)
+      if(url.origin!=='https://www.douyin.com'||url.hash||
+        (!videoPath&&!/^\/(?:recommend\/?)?$/.test(url.pathname)))return {state:'wrongPage'}
+      for(const [key,value] of url.searchParams){
+        if(!(key==='recommend'&&value==='1'||key==='modal_id'&&/^\d+$/.test(value)||
+          key==='from_tab_name'&&value==='main'))return {state:'wrongPage'}
+      }
+      siteItem=url.searchParams.get('modal_id')||videoPath?.[1]||''
     }
     if(document.visibilityState!=='visible')return {state:'wrongPage'}
     if(any('iframe[src*="verify" i],iframe[src*="captcha" i],[id*="captcha" i],[class*="captcha" i],[data-e2e*="verify" i],input[autocomplete="one-time-code" i]'))
@@ -55,11 +62,16 @@ function observer(){
         getComputedStyle(hit).backgroundColor==='rgba(0, 0, 0, 0)'))continue
       candidates.push({video,x,y})
     }
-    if(candidates.length!==1)return {state:document.querySelector('video')?'unavailable':'loading'}
+    if(candidates.length!==1){
+      // A generic page may just be an index. The agent can choose a link.
+      // Keep polling if the old player was removed during a transition.
+      if(genericOrigin&&!identity)return {state:'unavailable'}
+      return {state:document.querySelector('video')?'unavailable':'loading'}
+    }
     const {video,x,y}=candidates[0]
     const owner=video.closest('[data-aweme-id],[data-item-id],[data-video-id]')
     const item=owner?.getAttribute('data-aweme-id')||owner?.getAttribute('data-item-id')||
-      owner?.getAttribute('data-video-id')||url.searchParams.get('modal_id')||videoPath?.[1]||''
+      owner?.getAttribute('data-video-id')||siteItem
     const src=video.currentSrc?new URL(video.currentSrc,location.href):null
     const source=video.srcObject||(src&&src.protocol!=='data:'?src.origin+src.pathname:null)
     if(!source)return {state:'loading'}
@@ -85,7 +97,8 @@ export async function controlFeed(page:Page,action:'inspect'|'next'|'previous',s
 // Only yield after a wheel event. Keeping the isolated observer alive lets us
 // compare media identities after a manual verification without sending a
 // second wheel event or exposing a media URL to the planner.
-export async function* feedSequence(page:Page,action:'inspect'|'next'|'previous',signal?:AbortSignal):AsyncGenerator<FeedResult,FeedResult>{
+export async function* feedSequence(page:Page,action:'inspect'|'next'|'previous',signal?:AbortSignal,
+  genericOrigin?:string):AsyncGenerator<FeedResult,FeedResult>{
   signal?.throwIfAborted()
   if(!['inspect','next','previous'].includes(action))return result('unavailable')
   const session=await page.context().newCDPSession(page)
@@ -93,7 +106,8 @@ export async function* feedSequence(page:Page,action:'inspect'|'next'|'previous'
     await session.send('Emulation.setFocusEmulationEnabled',{enabled:false})
     const {frameTree:{frame}}=await session.send('Page.getFrameTree')
     const {executionContextId}=await session.send('Page.createIsolatedWorld',{frameId:frame.id})
-    const setup=await session.send('Runtime.evaluate',{expression:'('+observer.toString()+')()',contextId:executionContextId,timeout:1000})
+    const setup=await session.send('Runtime.evaluate',{expression:'('+observer.toString()+')('+JSON.stringify(genericOrigin)+')',
+      contextId:executionContextId,timeout:1000})
     const objectId=setup.result.objectId
     if(!objectId||setup.exceptionDetails)return result('unavailable')
     async function sample():Promise<Observation>{

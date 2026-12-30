@@ -157,11 +157,18 @@ export async function trackedRound(turns:RuntimeTurns<DesktopTask>,s:Context,id:
       return live
     }:undefined
     if(data.op==='agent'){
-      if(!access||!agent)fail(409,'操作已过期，请重新发送。')
-      const {complete,reply,feed}=await runBrowserAgent(browser,agent,signal,check,progress,access,agentDecision(agent.goal,agent.context))
+      if(!access||!agent||!handoff)fail(409,'操作已过期，请重新发送。')
+      const requestImage=agent.context.promptImage?async(view:string)=>{
+        const allow=await handoff.waitForImage(view,progress,signal)
+        await check()
+        await progress('checking')
+        return allow
+      }:undefined
+      const {complete,reply,feed,draft,questionView}=await runBrowserAgent(browser,agent,signal,check,progress,access,agentDecision(agent.goal,agent.context),requestImage)
       await check()
       const task=await turns.finish(s,id,complete?'done':'failed',complete?'summarized':'incomplete')
-      return {task,reply,feed}
+      return {task,reply,feed,...(draft&&task.state==='done'?{draft}:{}),
+        ...(questionView&&task.state==='failed'&&task.step==='incomplete'?{questionView}:{})}
     }
     if(data.op==='browse'){
       if(!access)throw Error('连续浏览需要可接管的云电脑。')
@@ -188,7 +195,7 @@ export async function trackedRound(turns:RuntimeTurns<DesktopTask>,s:Context,id:
     return {...result,task}
   }catch(error){
     await turns.finish(s,id,stopped.aborted?'stopped':signal.aborted?'interrupted':'failed',
-      error instanceof HandoffTimeout?'handoff_timeout':undefined).catch(()=>{})
+      error instanceof HandoffTimeout?(error.image?'image_timeout':'handoff_timeout'):undefined).catch(()=>{})
     throw error
   }finally{release?.()}
 }

@@ -1,4 +1,4 @@
-import {deadlineOf,fragments,identify,timeOnlyChange} from './meeting-desk.ts'
+import {deadlineOf,fragments,identify,meetingObjectLabel,namedSpeaker,timeOnlyChange} from './meeting-desk.ts'
 import type {TranscriptLine} from './meeting-minutes.ts'
 import type {FeishuState} from './feishu-meeting.ts'
 
@@ -34,7 +34,6 @@ const revision=/改期|更正|改为|改到|改成|改至|推迟|延期|延到|�
 const cancel=/取消|撤回|作废|撤销/
 const action=/核查|核对|检查|复核|盘点|排查|查阅|比对|查证/
 const subject=/合同|交期|库存|报价|回款|设备|产线|付款|发票|订单|报告|排产|交付|清单|预算|停机|质量|成本|数据|销量|毛利|利润|供应商|政策|测试|文件|记录|材料|附件|补货|工单|账单|回执|方案|运费/
-const named=(name:string)=>!!name&&!/^(说话人|发言人|主持人|未知|匿名|Speaker|会议助理|系统)/i.test(name)
 const clearTime=(line:string)=>/(?:今天|今日|明天|明日|后天|明早|明晚|今晚|(?:周|星期)[一二三四五六日天]|\d{1,2}[-/月]\d{1,2})/.test(line)&&
   /(?:凌晨|上午|早上|中午|下午|傍晚|晚上|今晚|明早|明晚)\s*[\d零一二三四五六七八九十两]|\d{1,2}[:：]\d\d|(?:1[3-9]|2[0-3])点/.test(line)
 
@@ -46,7 +45,7 @@ export function statements(text:string,stamp:string,alias:string|undefined,holds
   const out:Statement[]=[]
   for(const fragment of fragments(text)){
     const {text:line,speaker}=fragment
-    const one=identify((speaker?speaker+'：':'')+line,dayAt(stamp))[0]
+    const one=identify((fragment.time?'['+fragment.time+'] ':'')+(speaker?speaker+'：':'')+line,dayAt(stamp))[0]
     const topics=line.match(new RegExp(subject.source,'g'))??[]
     const topic=line.match(subject)?.[0]??''
     const mentioned=!!alias&&line.includes(alias)
@@ -62,8 +61,8 @@ export function statements(text:string,stamp:string,alias:string|undefined,holds
     const basic={owner:speaker,subject:topic,quote:line.slice(0,165)}
     const ask=(reason:string)=>out.push({...basic,kind:'ask',reason})
     if(dangerous||line.length>160||/的话|待批准|待反馈|先等/.test(line)){ask('涉及外部动作、条件、敏感内容或过长原话，仅提示人工核实。');continue}
-    if(uncertain||one?.kind==='question'&&!correction&&!mentioned&&!/^我(?:今天|明天|后天|下周|周|本周|在|于)/.test(line)){ask('含条件、否定、征询或尚未确定的安排，未自动跟进。');continue}
-    if(!named(speaker)){ask('发言人不明确，请先核实责任人。');continue}
+    if(uncertain||one?.kind==='question'&&!correction&&!mentioned){ask('含条件、否定、征询或尚未确定的安排，未自动跟进。');continue}
+    if(!namedSpeaker(speaker)){ask('发言人不明确，请先核实责任人。');continue}
     if(mentioned&&!correction){
       const changed=/(?:已|刚|已经|刚刚|刚才|现已|今天|刚刚已)(?:经|完成|重新|把|将)?(?:更新|补齐|替换|入库|修订|上传|导入|刷新)|更新了|有新数据|新的数据已到|数据已到/.test(line)
       out.push({...basic,subject:alias!,kind:'reference',changed,reason:changed?'发言明确提到资料已更新。':'提到已选择的资料。'})
@@ -73,20 +72,24 @@ export function statements(text:string,stamp:string,alias:string|undefined,holds
     if(!topic&&!timeOnly||topics.length>1){ask('未识别唯一事项，请确认需要核对的对象。');continue}
     if(correction&&/(?:由|让|请|转告|说|通知|提议|要求|安排给)/.test(line)){ask('变更可能来自其他人，保留原安排。');continue}
     if(kind==='cancel'){
-      const rest=line.replace(topic,'').replace(/我确认|我决定|我|已经|正式|核对|核查|提醒|跟进|任务|安排|请|[的已。 ！,，]/g,'')
+      // Keep any object qualifier in the quotation. The room must still
+      // match this exact object to a single commitment by this speaker.
+      const rest=line.replace(meetingObjectLabel(line,topic),'').replace(/我确认|我决定|我|已经|正式|核对|核查|提醒|跟进|任务|安排|请|[的已。 ！,，]/g,'')
       if(!/^(取消|撤销|撤回|作废)$/.test(rest)){ask('请核实取消对象，未改动原安排。');continue}
       out.push({...basic,kind,reason:'发言人明确取消。'});continue
     }
-    const {due}=deadlineOf(line,dayAt(stamp))
-    if(!due||!clearTime(line)||(line.match(/(?:\d{1,2}[:：]\d\d|[\d零一二三四五六七八九十两]{1,3}[点时])/g)??[]).length!==1){
+    const {due,deadline}=deadlineOf(line,dayAt(stamp))
+    // Validate the destination on its own. When both clocks are explicit,
+    // the room verifies the old one against the latest saved time.
+    if(!due||!clearTime(deadline)){
       ask('缺少明确的日期和时点，或出现多个时间。');continue
     }
     const at=Date.parse(due+':00+08:00')
     if(!Number.isFinite(at)||at<=Date.parse(stamp)||at>Date.parse(stamp)+31*86400000){
       ask('时间已过或超过 31 天，请人工安排核查。');continue
     }
-    if(!correction&&(!action.test(line)||!/^我(?:会|负责|来|承诺|将|答应|在|于|今|明|下周|周|本周)/.test(line)||
-      /请|由|转给|让|代替/.test(line)||one?.owner&&one.owner!==speaker)){
+    if(!correction&&(!action.test(line)||!/^我(?:会|负责|来|承诺|将|答应|在|于|今|明|后天|(?:下|本|这)?(?:周|星期))/.test(line)||
+      /请|由|转给|让|代替/.test(line)||one?.kind!=='commitment'||one.owner!==speaker)){
       ask('只为本人明确承诺的核查事项自动设提醒。');continue
     }
     out.push({...basic,kind,due:new Date(at).toISOString(),reason:kind==='adjust'?'原发言人提出明确改期。':'原发言人承诺按时核查。'})

@@ -22,11 +22,13 @@ if(!process.argv[1].endsWith('fixture.cjs')){
   let text
   if(process.argv.includes('--output-schema')){
     const {goal,context,page,history}=JSON.parse(input)
-    const vision=goal==='点开蓝色那门课程'
+    const combined=goal==='打开 https://course.example.org/ 并点开蓝色那门课程'
+    const vision=goal==='点开蓝色那门课程'||combined
     // Permission alone is not a request for pixels. Only the decision
     // immediately after the screenshot action may carry an attachment.
-    const hasFrame=history?.at(-1)?.call.action==='screenshot'
-    assert.equal(!!context.image,vision||goal==='我想看另一个，你知道指哪个吗')
+    const hasFrame=history?.at(-1)?.call.action==='screenshot'&&!!context.image
+    if(!page)assert.notEqual(!!context.image,!!context.promptImage)
+    if(goal==='核对一下当前网页的数据\n只读当前页')assert.equal(!!context.image,false)
     assert.equal(images.length,hasFrame?1:0)
     let action,target=''
     if(goal==='打开 https://course.example.org/'){
@@ -40,8 +42,16 @@ if(!process.argv[1].endsWith('fixture.cjs')){
       }
     }else if(vision){
       assert.equal(context.host,'course.example.org')
-      if(!page)action='screenshot'
-      else if(hasFrame){
+      if(combined&&!page){
+        action='open'
+        target='https://course.example.org/'
+      }else if(!page||combined&&history.at(-1).call.action==='open')action='screenshot'
+      else if(!context.image){
+        assert.equal(!!context.promptImage,false)
+        assert.equal(history.at(-1).call.action,'screenshot')
+        action='finish'
+        target='无法根据文字判断链接的颜色。'
+      }else if(hasFrame){
         assert.deepEqual(page.links.map(l=>l.label),['查看课程','查看课程'])
         const {width,height,data}=jpeg.decode(readFileSync(images[0]))
         assert.deepEqual([width,height],[1200,760])
@@ -57,6 +67,13 @@ if(!process.argv[1].endsWith('fixture.cjs')){
         assert.match(page.text,/课程共有七节课/)
         action='finish'
         target='蓝色课程共有七节课。'
+      }
+    }else if(goal==='先读当前目录，再每天跟进课程报价'||goal==='读完当前目录后，帮我分析课时'){
+      if(!page)action='read'
+      else{
+        assert.equal(page.title,'课程目录')
+        assert.equal(history.at(-1).call.action,'read')
+        action=goal.includes('跟进')?'watch':'studio'
       }
     }else if(goal==='我想看另一个，你知道指哪个吗'){
       action='ask'

@@ -3,14 +3,14 @@ import {day, iso, key, type Enquiry} from './research-crm-table.ts'
 
 // A sales territory is a label provided by the business. Do not infer it from
 // a client's name, a country list, its language, or a substring in the goal.
-export function knownRegion(text:string){
-  return !!text && !/^(?:未知|未填写|待定|不明|地区待核|未标注|待核实|空白|未分类|暂无|缺失|其他|其它|null|none|unknown|n\/?a|[-—/]+)$/i.test(key(text))
-}
+const knownLabel=(text:string)=>!!key(text)&&!/^(?:未知|未填写|待定|不明|未标注|待核实?|空白|未分类|暂无|缺失|其他|其它|null|none|unknown|other|tbd|n\/?a|[-—/]+)$/.test(key(text))
+export const knownRegion=(text:string)=>knownLabel(text)&&key(text)!=='地区待核'
+export const knownTopic=(text:string)=>knownLabel(text)&&key(text)!=='主题待核'
 export function channelKind(channel:string){
   const s=key(channel)
   if(!s||/不详|未知|缺失|不明|待核|待定|不确定|未标|未填|是否|可能|其他|其它|[?？]|^(?:none|null|n\/?a|unknown|other|tbd|[-—/]+)$/.test(s))return 'unknown'
   if(/^(?:非展会|非会展|无展会|non-?expo)$/.test(s))return 'other'
-  if(/(?:非|无|未参加)(?:展会|会展)|non-?expo/.test(s))return 'unknown'
+  if(/(?:非|无|未参加)(?:展会|会展)|non-?expo|[+、/,;|&]|或/.test(s))return 'unknown'
   if(/展会|会展|博览|展览|展销|展位|参展|广交会|进博会/.test(s)||
     /(?:^|[^a-z])(?:trade[ -]?show|expo|exhibition|trade[ -]?fair)(?![a-z])/i.test(channel.normalize('NFKC')))return 'expo'
   if(/^(?:(?:客户|老客|合作伙伴)?(?:转介绍|推荐|转介|回访|介绍)|直访|拜访|官网|网站|自然搜索|直销|经销商|分销|代理商|电话|线上|门店|邮件|来电|上门|来访|投放|广告|电商|自有渠道|direct|referral|organic|website|email|phone)$/.test(s))return 'other'
@@ -18,6 +18,34 @@ export function channelKind(channel:string){
 }
 
 type Pool={previous:Enquiry[];current:Enquiry[];today:number;requested?:string;hold?:{reason:string;next:string}}
+
+// Removing one account from both windows subtracts its net change. Check
+// the non-expo subset separately, since other clients may only add expo leads.
+function largestGain(prev:Enquiry[],now:Enquiry[]){
+  const gain=new Map<string,number>()
+  for(const r of prev)gain.set(key(r.customer),(gain.get(key(r.customer))??0)-1)
+  for(const r of now)gain.set(key(r.customer),(gain.get(key(r.customer))??0)+1)
+  const amount=Math.max(0,...gain.values())
+  const client=[...gain.keys()].filter(k=>gain.get(k)===amount).sort()[0]
+  function references(rows:Enquiry[]){
+    const items=rows.filter(r=>key(r.customer)===client)
+    if(!items.length)return '无记录'
+    return items.slice(0,3).map(r=>r.row).join('、')+(items.length>3?'等 '+items.length+' 项':'')
+  }
+  return {amount,rows:()=> '上期'+references(prev)+'，本期'+references(now)}
+}
+export function clientInfluence(prev:Enquiry[],now:Enquiry[]){
+  const all=largestGain(prev,now)
+  const other=(r:Enquiry)=>channelKind(r.channel)==='other'
+  const a=prev.filter(other),b=now.filter(other)
+  const nonExpo=largestGain(a,b)
+  const driver=all.amount>=now.length-prev.length?all:nonExpo.amount>=b.length-a.length?nonExpo:undefined
+  const reason=driver===all?'一名客户的净增量达 '+all.amount+' 项，扣除这名客户后总量未增长。':
+    driver?'非展会项目中，一名客户净增 '+nonExpo.amount+' 项，扣除这名客户后非展会项目未增长。':''
+  const next=driver?'请核对 [1] 中同一客户的记录（'+driver.rows()+'），确认是否拆单或重复询价。':''
+  return {largestGain:all.amount,reason,next}
+}
+
 function period(rows:Enquiry[],total:number,through:number):CrmRegionPeriod{
   return {total,count:rows.length,clients:new Set(rows.map(r=>key(r.customer))).size,
     organic:rows.filter(r=>channelKind(r.channel)==='other').length,
@@ -49,15 +77,8 @@ function compare(region:string,prev:Enquiry[],now:Enquiry[],pool:Pool):CrmRegion
     '两项均上升，但部分渠道无法核实。','先补齐该地区的渠道标签，查清哪些项目来自展会。')
   if(b.organic<=a.organic)return answer('channel',
     '扣除标明来自展会的项目后没有增加。','核对展会批次、重复报名与后续成交，先判断活动效果。')
-  // Leave one client out of both periods. If the increase disappears,
-  // a single account can explain it even if the roster contains many names.
-  const gain=new Map<string,number>()
-  for(const r of prev)gain.set(key(r.customer),(gain.get(key(r.customer))??0)-1)
-  for(const r of now)gain.set(key(r.customer),(gain.get(key(r.customer))??0)+1)
-  const largestGain=Math.max(0,...gain.values())
-  if(largestGain>=b.count-a.count)return {...answer('concentrated',
-    '一名客户的净增量达 '+largestGain+' 项，扣除这名客户后总量未增长。',
-    '先核实同一客户是否拆单或重复询价，再决定是否扩大跟进。'),largestGain}
+  const {largestGain,reason,next}=clientInfluence(prev,now)
+  if(reason)return {...answer('concentrated',reason,next),largestGain}
   return {...answer('increase',
     '明确非展会项目也增加，剔除任何一家客户后仍有增量。仅代表本批询盘变化。',
     '抽查不同客户的采购预算、阶段和成交记录，核实是否真有新增需求。'),largestGain}
@@ -95,5 +116,5 @@ export function compareRegions(pool:Pool):CrmRegional|undefined{
 export function regionKey(regional?:CrmRegional){
   const numbers=(p:CrmRegionPeriod)=>[p.count,p.total,p.clients,p.organic,p.untagged]
   return regional&&[regional.total,regional.notable,regional.items.filter(i=>regional.requested||notable(i)).map(i=>
-    [key(i.region),i.state,numbers(i.previous),numbers(i.current),i.largestGain,i.state==='hold'?i.reason:undefined])]
+    [key(i.region),i.state,numbers(i.previous),numbers(i.current),i.largestGain,i.state==='hold'||i.state==='concentrated'?i.reason:undefined])]
 }

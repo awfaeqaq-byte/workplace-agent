@@ -14,6 +14,8 @@ flowchart TB
     T --> L["临时 LiveKit 房间<br/>每位发言人单独一路"]
     T --> B["浏览器 · 标签页 / 麦克风 / 文件"]
     T --> M["Mac 会议应用<br/>指定签名进程输出"]
+    M -->|"应用接通后另行授权"| BM["浏览器麦克风（可选）"]
+    BM --> W
     L --> W["Web Audio 分段"]
     B --> W
     W --> S["本机普通话识别<br/>Zipformer + 可选标点"]
@@ -58,7 +60,7 @@ flowchart TB
 | 独立入会 | [LiveKit 自托管](https://docs.livekit.io/transport/self-hosting/local/) 提供房间和媒体转发，[JS SDK](https://github.com/livekit/client-sdk-js) 区分发布和订阅 | 直接用服务端 1.14.1 及官方客户端、服务端 SDK。[服务端](../server/meetings/livekit.ts)按本场生成短票据，管家只订阅、发言人仅发布自己的麦克风。限定本机回环地址。[连接及释放](../src/livekit-session.ts) |
 | 第三方平台 | [Vexa v0.12.28](https://github.com/Vexa-ai/vexa/blob/v0.12.28/core/meetings/services/meeting-api/src/meeting_api/lifecycle/stop_router.py#L106-L166) 的停止操作按平台、原房号和账户处理，同一房间可能有其他机器人或预约 | 无法保证只停止 Nexus 这次连接，在线派出功能关闭。保留[版本核查和获准导出核对](vexa.md)。外部会议由人先入会，只接入主动选择的声音 |
 | 网页两路声音 | [Addpipe](https://github.com/addpipe/getDisplayMedia-demo/blob/master/js/main.js) 和 [Recall.ai 扩展](https://github.com/recallai/Chrome-recording-transcription-extension/blob/main/src/offscreen.ts) 展示标签页与本地麦克风的授权和接线 | [浏览器采集](../src/meeting-audio.ts)保留分开的音轨和音量，麦克风默认关。只收会议标签，结束时关掉录音设备，释放锁前等队列清空 |
-| 原生应用 | [AudioTee](https://github.com/makeusabrew/audiotee) 和 [Apple Core Audio Tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) 的音频输出管道 | [Swift 辅助程序](../native/meeting-audio/main.swift)核对签名和进程，用户再确认后只听选定应用。应用音频不上传外部转写服务。实际进程分配和授权需逐个客户端验收 |
+| 原生应用 | [AudioTee](https://github.com/makeusabrew/audiotee) 和 [Apple Core Audio Tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) 的音频输出管道 | [Swift 辅助程序](../native/meeting-audio/main.swift)核对签名和进程，确认后只听选定应用，静音数据也计入音频时间。[浏览器](../src/MacMeetingAudio.tsx)按需另行申请麦克风，两路分开在本机转写。腾讯会议昵称只匹配应用片段。实际进程分配和授权需逐个客户端验收 |
 | 普通话转写 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 提供本机推理与 [Zipformer CTC 权重](https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16) | [独立进程](../server/meetings/speech.ts)处理 16 kHz 单声道音频。输入有尺寸、并发和超时上限，写入前再查同一场授权。长录音分段，疑难词由本人校对 |
 | 本机记录到纪要 | [Meetily](https://github.com/Zackriya-Solutions/meetily) 与 [听记](https://github.com/baigong-ai/Tingji) 提供本地会议记录、整理的产品参照 | [本机提炼](../shared/meeting-minutes.ts)保留原文位置与变更链。[可选模型整理](../server/meetings/brief.ts)输出结构化结果，缺乏支撑的行动降为待确认，关键引用不存在时拒绝结果。这两套判断均由 Nexus 实现 |
 | 本机浏览器 | [Orca](https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/orcad/browser-providers/chromium/external-chromium-snapshot-fallback.ts#L123-L165) 读取前后复核页面，[nanoMuse](https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/nanomuse/tools/browser.py#L592-L626) 接管后重新读取现场 | [连续网页操作](local-web-continuity.md)用工作区、会话和页面版本校验上轮结果。新标签只点击一次。会议邀请走本机入口，不能把会议口令当搜索词 |

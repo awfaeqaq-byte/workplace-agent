@@ -1,4 +1,5 @@
 import {emptyNotices} from './fixtures/empty-notices.mjs'
+import {selectSource} from './chat-menu.mjs'
 // Render the production app with only in-memory responses. The browser and
 // chat are synthetic, so a draft that dispatches any action fails this test.
 import assert from 'node:assert/strict'
@@ -117,10 +118,10 @@ try{
   assert.match(await scope.innerText(),/本轮不调用 Codex/)
   await input.fill('改搜 机械臂')
   assert.match(await page.locator('.nx-web-intent').innerText(),/B 站.*继续搜索.*机械臂/)
-  await button('仅对话').click()
+  await selectSource(page,'general')
   assert.equal(await page.locator('.nx-web-intent').count(),0)
   assert.equal(await current.getByRole('button').count(),0)
-  await page.getByLabel('选择资料来源').selectOption('auto')
+  await selectSource(page,'auto')
   await input.fill('')
   await button('使用电脑').click()
   await render({...turn('在 B 站搜 arm','请换一个公开来源。',{...metadata,state:'login'}),refs:[]})
@@ -374,10 +375,10 @@ try{
   assert.equal(await cards.locator('time').count(),2)
   await button('切回普通对话').click()
   await input.fill('对比刚才看的两条')
-  await button('仅对话').click()
+  await selectSource(page,'general')
   assert.equal(await page.locator('.nx-web-intent').count(),0)
   assert.equal(await current.getByRole('button').count(),0)
-  await page.getByLabel('选择资料来源').selectOption('auto')
+  await selectSource(page,'auto')
   await input.fill('')
   await button('使用电脑').click()
   // A readable snapshot stays portable when it is no longer the current

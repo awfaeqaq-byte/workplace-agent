@@ -10,10 +10,10 @@ import {home,publicAddress,resolvePublic} from '../agent/network.ts'
 import {sensitive} from '../chat/content.ts'
 import {linkCarriesCredential} from '../upstream/orca/support.ts'
 import {desktopAddress,type DesktopInput,type DesktopObservation,type FeedResult} from '../../shared/desktop.ts'
-import {DesktopObserver,unseen,type Visit} from './observe.ts'
+import {DesktopObserver,navigateObserved,unseen,type Visit} from './observe.ts'
 import {controlFeed,feedSequence} from './feed.ts'
 import {visibleGate} from './handoff.ts'
-import {siteSearch} from './search.ts'
+import {publicSearchTarget,sameDesktopSite,SearchUnavailable,siteSearch} from './search.ts'
 import {locateLink,type LinkBox} from './vision.ts'
 import type {DesktopVisualFrame} from './visual-frame.ts'
 import {BrowserDisplay,displaySize,type BrowserFrame} from './display.ts'
@@ -161,6 +161,7 @@ function visibleText(labels?:Map<Element,string>){
   if(!document.body||document.querySelector('input[type=password i],[autocomplete*="password" i],[autocomplete*="one-time-code" i],[autocomplete*="cc-" i]'))return
   const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT)
   const range=document.createRange()
+  const intersects=(box:DOMRect)=>box.width>0&&box.height>0&&box.bottom>0&&box.top<innerHeight&&box.right>0&&box.left<innerWidth
   let text='',checked=0
   for(let n=0;n<15000&&(labels||text.length<4000)&&checked<18000;n++){
     const node=walk.nextNode()
@@ -170,20 +171,32 @@ function visibleText(labels?:Map<Element,string>){
     const value=node.nodeValue
     if(!value?.trim()||!p.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue
     if(/^rgba\(.+, 0\)$/.test(getComputedStyle(p).color))continue
-    range.selectNodeContents(node)
-    const r=range.getBoundingClientRect()
-    if(!r.width||!r.height||r.top>=innerHeight||r.bottom<=0||r.left>=innerWidth||r.right<=0)continue
-    // A single text node may extend outside the viewport, behind a login
-    // overlay, or past a clipped scroll container. Hit-test bounded glyphs.
-    let offset=0,part=''
-    for(const char of value){
-      if(++checked>18000||!labels&&text.length+part.length>=4000)break
-      range.setStart(node,offset)
-      offset+=char.length
-      range.setEnd(node,offset)
-      const box=range.getBoundingClientRect()
-      if(box.width&&box.height&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===p)part+=char
+    // A whole article may be one text node. Skip offscreen ranges before
+    // spending the glyph budget, keeping DOM offsets on code point boundaries.
+    let part=''
+    const visit=(start:number,end:number)=>{
+      if(++checked>18000||!labels&&text.length+part.length>=4000)return
+      range.setStart(node,start)
+      range.setEnd(node,end)
+      if(!intersects(range.getBoundingClientRect()))return
+      if(end-start>256){
+        let mid=Math.floor((start+end)/2)
+        if(value.charCodeAt(mid)>=0xdc00&&value.charCodeAt(mid)<=0xdfff)mid++
+        visit(start,mid)
+        visit(mid,end)
+        return
+      }
+      // Clipping and overlays still require a hit on each individual glyph.
+      for(const char of value.slice(start,end)){
+        if(++checked>18000||!labels&&text.length+part.length>=4000)break
+        range.setStart(node,start)
+        start+=char.length
+        range.setEnd(node,start)
+        const box=range.getBoundingClientRect()
+        if(box.width&&box.height&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===p)part+=char
+      }
     }
+    visit(0,value.length)
     if(part.trim()){
       if(text.length<4000)text+=(text?'\n':'')+part.trim()
       if(labels){
@@ -249,7 +262,10 @@ async function snapshot(context:BrowserContext){
   const raw=page.url()
   const url=address(raw)
   if(privatePage.test(decodeURIComponent(url.href)))throw Error(unreadable)
-  const result=await inspect(page,'location.href==='+JSON.stringify(raw)+'&&('+visibleText.toString()+')()')
+  // A login status heading alone can say "已登录" on a public page. Keep
+  // manual reads available there, but never extract a verification challenge.
+  const result=await inspect(page,'location.href==='+JSON.stringify(raw)+'&&('+visibleGate.toString()+
+    ')()!=="verification"&&('+visibleText.toString()+')()')
   if(!result||page!==await current(context)||raw!==page.url())throw Error(unreadable)
   const content=result.title+'\n'+result.text
   if(sensitive(content)||privateText.test(content))throw Error(unreadable)
@@ -308,8 +324,14 @@ export class LocalDesktopBrowser{
   }
   // Only the paired human viewer gets these pixels. This lane stays live
   // while navigation or a feed operation is waiting for the site to load.
-  frame():Promise<BrowserFrame|undefined>{
-    if(!this.pulling)this.pulling=this.pull().finally(()=>{this.pulling=undefined})
+  async frame():Promise<BrowserFrame|undefined>{
+    if(this.pulling){
+      // The viewer can start a pull just before navigation. Its obsolete
+      // result belongs to that viewer, not to the newly loaded document.
+      const shared=await this.pulling
+      if(shared&&this.hasFrame(shared.view))return shared
+    }
+    this.pulling??=this.pull().finally(()=>{this.pulling=undefined})
     return this.pulling
   }
   private async pull(){
@@ -330,7 +352,15 @@ export class LocalDesktopBrowser{
       }
       const display=this.display
       const frame=await display.frame()
-      if(context===this.context&&display.matches(page))return frame
+      // In screenshot fallback mode Chromium sends no visibility events.
+      // A tab switch during the capture must invalidate the old view too.
+      if(context!==this.context||!display.matches(page))return
+      if(context.pages().length>1&&page!==await this.visible(context)){
+        display.stop()
+        this.observer.clear()
+        return
+      }
+      if(display.matches(page))return frame
     }catch{this.display?.stop()}
   }
   async input(view:string,input:DesktopInput,signal?:AbortSignal):Promise<void>{
@@ -375,8 +405,9 @@ export class LocalDesktopBrowser{
     return this.serialize(async()=>{
       const page=await this.bound(view,signal)
       const target='back' in choice?choice.back:
-        await inspect(page,'('+siteSearch.toString()+')('+JSON.stringify(choice.search)+')')
-      if(!target)throw Error('当前页没有可确认的公开站内搜索框，未提交搜索词。')
+        await inspect(page,'('+siteSearch.toString()+')('+JSON.stringify(choice.search)+','+
+          JSON.stringify(publicSearchTarget(from,choice.search))+')')
+      if(!target)throw new SearchUnavailable('当前页没有可确认的公开站内搜索框，未提交搜索词。')
       const valid=async()=>page===await this.bound(view,signal)&&!await inspect(page,'('+visibleGate.toString()+')()')
       await this.observer.travel(page,from,target,valid,signal)
     })
@@ -406,8 +437,10 @@ export class LocalDesktopBrowser{
   destinationFor(view:string,ref:string){
     return this.observer.destinationFor(view,ref)
   }
-  async visualFrame(view:string,refs:string[],signal:AbortSignal):Promise<DesktopVisualFrame|undefined>{
-    const requested=[...refs]
+  visualFrame(view:string,refs:string[],signal:AbortSignal){
+    return this.captureFrame(view,[...refs],signal)
+  }
+  private async captureFrame(view:string,requested:string[]|'local',signal:AbortSignal):Promise<DesktopVisualFrame|undefined>{
     const changed='网页或可见链接已经变化，已停止使用之前的画面。'
     const capture=async(active:AbortSignal)=>{
       try{
@@ -418,7 +451,13 @@ export class LocalDesktopBrowser{
         return frame
       }catch{active.throwIfAborted();throw Error(changed)}
     }
-    const frame=await this.serialize(()=>capture(signal))
+    let frame=await this.serialize(()=>capture(signal))
+    // Let one transient repaint settle before local inference. Never retry a
+    // failed identity check, a model request or the verification of a choice.
+    if(!frame&&requested==='local'){
+      await wait(80,undefined,{signal})
+      frame=await this.serialize(()=>capture(signal))
+    }
     if(!frame)return
     const signature=hash('sha256',frame.image),targets=JSON.stringify(frame.targets)
     const checked=async(checkSignal:AbortSignal)=>{
@@ -437,27 +476,19 @@ export class LocalDesktopBrowser{
       })
     }
   }
-  async locate(view:string,goal:string,signal:AbortSignal,check:()=>Promise<void>){
-    const current=async()=>{
-      const page=await this.bound(view,signal)
-      if(await inspect(page,'('+visibleGate.toString()+')()'))throw Error('验证页面不可用于视觉定位。')
-      return page
-    }
-    const frame=await this.serialize(async()=>{
-      const page=await current()
-      const boxes=await this.observer.visualLinks(page,view)
-      const jpeg=await page.screenshot({type:'jpeg',quality:88,timeout:2500})
-      if(!boxes.length||page!==await current()||JSON.stringify(boxes)!==JSON.stringify(await this.observer.visualLinks(page,view)))
-        throw Error('链接区域已经变化或无法安全定位。')
-      return {boxes,jpeg}
-    })
+  async locate(view:string,goal:string,signal:AbortSignal,check:()=>Promise<void>,bind?:(frame:DesktopVisualFrame)=>void){
+    const frame=await this.captureFrame(view,'local',signal)
+    if(!frame?.targets.length)throw Error('链接区域已经变化或无法安全定位。')
     await check()
-    const target=await locateLink(frame,goal,signal)
+    const target=await locateLink({boxes:frame.targets,jpeg:frame.image},goal,signal)
     await check()
+    await frame.recheck()
     return this.serialize(async()=>{
-      const boxes=await this.observer.visualLinks(await current(),view,{x:target.x,y:target.y})
-      const original=frame.boxes.find(box=>box.ref===target.ref)
-      if(boxes.length!==1||JSON.stringify(boxes[0])!==JSON.stringify(original))throw Error('视觉定位后链接已变化，未打开。')
+      const page=await this.bound(view,signal,true)
+      const original=frame.targets.find(box=>box.ref===target.ref)
+      if(!original||!await this.observer.hitLink(page,view,original,target))throw Error('视觉定位后链接已变化，未打开。')
+      signal.throwIfAborted()
+      bind?.(frame)
       return target.ref
     })
   }
@@ -485,7 +516,8 @@ export class LocalDesktopBrowser{
       if(state==='playing'||state==='paused'||state==='loading')return {state,changed:false}
     })
   }
-  async feed(action:'inspect'|'next'|'previous',signal?:AbortSignal,resume?:()=>Promise<string|undefined>,view?:string):Promise<FeedResult>{
+  async feed(action:'inspect'|'next'|'previous',signal?:AbortSignal,resume?:()=>Promise<string|undefined>,
+    view?:string,generic=false):Promise<FeedResult>{
     let sequence:ReturnType<typeof feedSequence>|undefined,pinned:Page|undefined
     const advance=()=>this.serialize(async():Promise<FeedResult>=>{
       signal?.throwIfAborted()
@@ -494,12 +526,20 @@ export class LocalDesktopBrowser{
       try{
         const page=await current(context)
         if(view&&(!this.hasFrame(view)||!this.display?.matches(page)))return {state:'wrongPage',changed:false}
-        if(!page.url().startsWith('https://www.douyin.com/'))return {state:'wrongPage',changed:false}
+        // Only a live agent turn can opt into a different site's feed.
+        // Direct controls and the original feed route keep their scope.
+        let genericOrigin:string|undefined
+        if(!page.url().startsWith('https://www.douyin.com/')){
+          if(!generic||!view||action==='inspect')return {state:'wrongPage',changed:false}
+          const url=address(publicAddress(page.url()))
+          if(privatePage.test(decodeURIComponent(url.href)))return {state:'wrongPage',changed:false}
+          genericOrigin=url.origin
+        }
         if(pinned&&pinned!==page)return {state:'wrongPage',changed:false}
         let result:FeedResult
-        if(resume&&action!=='inspect'){
+        if((resume||genericOrigin)&&action!=='inspect'){
           pinned=page
-          sequence??=feedSequence(page,action,signal)
+          sequence??=feedSequence(page,action,signal,genericOrigin)
           const step=await sequence.next()
           if(step.done)sequence=undefined
           result=step.value
@@ -517,7 +557,7 @@ export class LocalDesktopBrowser{
       return result
     }finally{await sequence?.return({state:'unavailable',changed:false})}
   }
-  async open(raw:string,{reuse=false,signal}:{reuse?:boolean;signal?:AbortSignal}={}):Promise<void>{
+  async open(raw:string,{reuse=false,signal,agent=false}:{reuse?:boolean;signal?:AbortSignal;agent?:boolean}={}):Promise<void>{
     const target=desktopAddress(raw)
     const url=target?address(target).href:'about:blank'
     return this.serialize(async()=>{
@@ -537,11 +577,21 @@ export class LocalDesktopBrowser{
       try{
         this.display?.stop()
         this.observer.clear()
-        const page=existing&&!reuse?await context.newPage():context.pages()[0]??await context.newPage()
+        const page=existing&&reuse?await this.visible(context):
+          existing?await context.newPage():context.pages()[0]??await context.newPage()
         signal?.throwIfAborted()
         await page.bringToFront()
         signal?.throwIfAborted()
-        if(url!==page.url()||existing&&reuse)await navigate(page,url,signal)
+        if(agent){
+          // Agent-selected sites are independent navigations. Reuse the
+          // observer's document checks for redirects, without a referrer.
+          const allow=(raw:string)=>{
+            const checked=address(publicAddress(raw))
+            if(!sameDesktopSite(url,checked.href))throw Error(invalid)
+            return checked
+          }
+          if(!await navigateObserved(page,url,async()=>true,allow,signal))throw Error(unreadable)
+        }else if(url!==page.url()||existing&&reuse)await navigate(page,url,signal)
       }catch{
         signal?.throwIfAborted()
         throw Error('网页无法打开，请确认窗口仍然开启、地址可公开访问且不是下载链接。')

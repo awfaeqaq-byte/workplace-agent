@@ -2,8 +2,6 @@
 .nx-split>.nx-chat.nx-home{--nx-width:794px;--nx-canvas:#f9fbfa;background:var(--nx-canvas)}
 .nx-home .nx-toolbar{min-height:58px;padding-block:9px}
 .nx-home .nx-actions{gap:5px}
-.nx-home .nx-actions .hm-progress{padding-inline:11px;gap:7px}
-.nx-home .nx-actions .hm-progress b{font-variant-numeric:tabular-nums;color:#ad4717}
 .nx-home .nx-actions .hm-back{padding-inline:8px}
 .nx-home .nx-welcome{padding-block:clamp(12px,4vh,64px) clamp(25px,9vh,120px)}
 .nx-home .nx-welcome .nx-center{margin-block:auto}
@@ -11,7 +9,7 @@
   min-height:105px;isolation:isolate;padding:4px 3px 23px;gap:10px}
 .hm-intro h1{font-weight:600;font-size:clamp(27px,3.6cqw,35px);line-height:1.35;letter-spacing:-.03em;color:var(--ink)}
 .hm-intro h1 span{white-space:nowrap}
-.hm-date,.hm-row,.hm-quick,.hm-byline,.hm-menu,.hm-error{display:flex;align-items:center}
+.hm-date,.hm-row,.hm-quick,.hm-byline,.hm-error{display:flex;align-items:center}
 .hm-date{flex-wrap:wrap;gap:2px 14px;line-height:1.6;color:var(--muted);font-size:13px}
 .hm-date time{word-spacing:4px}
 .hm-date button{color:var(--green);font-weight:550;gap:3px;min-height:26px}
@@ -26,12 +24,7 @@
 .nx-home .nx-box:focus-within{border-color:#438f78;box-shadow:0 0 0 3px #047c5910}
 .nx-home .nx-controls{gap:7px;justify-content:flex-start}
 .nx-home .nx-controls .nx-chat-source{background:transparent;min-height:36px;padding-inline:9px;color:var(--muted)}
-.nx-home .nx-controls .nx-chat-source:hover,.nx-home .hm-more:hover,.nx-home .hm-more[aria-expanded=true]{background:var(--nx-pale);color:var(--green)}
-.nx-home .hm-more,.nx-home .hm-clear{justify-content:center;color:var(--text);height:34px;min-width:34px;border:1px solid var(--rule);border-radius:50%}
-.nx-home .hm-clear{border-radius:8px;background:var(--nx-pale);color:var(--green);font-size:13px;padding-inline:7px}
-.nx-home .hm-menu{gap:6px;flex-wrap:wrap;padding:0 0 12px;border-bottom:1px solid var(--rule);margin-bottom:10px}
-.nx-home .hm-menu button{font-size:13px;min-height:36px;padding:6px 10px;border-radius:8px;color:var(--text)}
-.nx-home .hm-menu button:is(:hover,[aria-pressed=true]){background:var(--light);color:var(--green)}
+.nx-home .nx-controls .nx-chat-source:hover{background:var(--nx-pale);color:var(--green)}
 .nx-home .nx-send{width:39px;height:39px}
 .nx-home .nx-send:disabled{background:#e4efe9;color:#52786e}
 .nx-home .nx-foot{font-size:12px;padding-top:10px;line-height:1.6;color:#647772}
@@ -89,8 +82,6 @@
   .hm-quick{gap:7px}
   .hm-quick button{padding:5px 10px;gap:6px}
   .nx-home .nx-toolbar{padding-inline:var(--nx-gutter)}
-  .nx-home .nx-actions .hm-progress span,.nx-home .nx-actions .nx-computer-toggle span{display:none}
-  .nx-home .nx-actions :is(.hm-progress,.nx-computer-toggle){padding:6px 8px}
 }
 @container(max-width:580px){
   .hm-intro{min-height:86px;padding-bottom:18px}
@@ -111,7 +102,6 @@
   .nx-home .nx-controls .nx-chat-source{padding-inline:6px}
   .hm-content{padding:13px 12px}
   .nx-home .hm-work{gap:10px}
-  .nx-home .nx-shortcut{display:none}
   .nx-home .nx-foot{font-size:11px}
   .nx-home .nx-dock .nx-box textarea{font-size:16px}
   .nx-home .nx-actions button{min-width:31px;padding:5px 6px}
@@ -128,3 +118,9 @@
 }
 @container(max-width:355px){.hm-horizon{display:none}}
 @media(prefers-reduced-motion:reduce){.hm-orbit{animation:none}}
+
+.hm-list time{display:block;font-size:12px;color:var(--green);margin-top:2px}
+.hm-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:0 0 6px}
+.hm-tabs button{font-size:13px;color:var(--muted);min-height:34px;padding:4px 10px;border-radius:8px}
+.hm-tabs button[aria-pressed=true]{color:var(--green);background:var(--nx-pale);font-weight:600}
+.hm-tabs button:hover{box-shadow:inset 0 0 0 1px var(--rule)}

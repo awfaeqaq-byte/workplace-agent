@@ -35,9 +35,11 @@ async function pin(c:Client,desk:Desk,lockSales=false) {
   const v=(await c.query('SELECT rev FROM flows WHERE scope=$1 FOR SHARE',[desk])).rows[0]
   return v?String(v.rev):null
 }
-async function unchanged(c:Client,s:Context,pins:Body['pins'],lockSales=false){
+async function unchanged(c:Client,s:Context,pins:Body['pins'],turns:Turn[]=[],lockSales=false){
+  const personal=turns.flatMap(t=>t.refs.filter(r=>r.id.startsWith('personal-')))
+  if(personal.length&&!pins.companion)return false
   for(const desk of Object.keys(pins).sort() as (Desk|'companion')[]){
-    if(desk==='companion'){if(pins[desk]!==await companionPin(c,s))return false;continue}
+    if(desk==='companion'){if(!pins[desk]||pins[desk]!==await companionPin(c,s,personal))return false;continue}
     await setScope(c,s.tenant,desk)
     if(pins[desk]!==await pin(c,desk,lockSales))return false
   }
@@ -52,7 +54,7 @@ export function checkPins(pool:Pool,s:Context,pins:Body['pins']){
 export async function readThread(pool:Pool,s:Context):Promise<ThreadData> {
   return scoped(pool,s,scope(s),async c=>{
     const r=await fetchRecord(c,s)
-    if(!await unchanged(c,s,r.pins))return {id:r.id,rev:r.rev,turns:[],pins:{},expired:true}
+    if(!await unchanged(c,s,r.pins,r.turns))return {id:r.id,rev:r.rev,turns:[],pins:{},expired:true}
     return r
   })
 }
@@ -63,7 +65,7 @@ export async function storeThread(pool:Pool,s:Context,expected:{id:string;rev:nu
   return scoped(pool,s,scope(s),async c=>{
     checkStamp(await fetchRecord(c,s,true),expected)
     const body=next?{id:next.id,pins:next.pins,turns:next.turns.slice(-40)}:fresh()
-    if(!await unchanged(c,s,body.pins))fail(409,'资料已更新或授权发生变化，本次答复已撤回。')
+    if(!await unchanged(c,s,body.pins,body.turns))fail(409,'资料已更新或授权发生变化，本次答复已撤回。')
     return writeThread(c,s,expected.rev,body)
   })
 }
@@ -117,7 +119,7 @@ export async function saveIntoThread(pool:Pool,s:Context,expected:{id:string;rev
        thread.pins.sales!==salesPin(turn.proposal))fail(409,'请确认最新且尚未保存的回访建议。')
     // Take the exclusive sales lock directly to avoid a share-to-update
     // upgrade race when two roles confirm simultaneously in separate tabs.
-    if(!await unchanged(c,s,thread.pins,true))fail(409,'引用的业务资料或权限已变动，请重新提问。')
+    if(!await unchanged(c,s,thread.pins,thread.turns,true))fail(409,'引用的业务资料或权限已变动，请重新提问。')
     await setScope(c,s.tenant,'sales')
     const v=await saveProposalTx(c,s,turn.proposal,expected.content)
     if(!v.draft||turn.refs.length!==v.result.evidence.length||v.result.evidence.some((e,i)=>{

@@ -6,11 +6,14 @@ import {sensitive} from '../chat/content.ts'
 export type Rows=Record<string,unknown>[]
 export type Example={input:string;expected:string}
 export type Data={rows:Rows;text:string;headers:string[]}
+class CalculationError extends Error {}
 const messages:Record<string,string>={
   TIME:'运行超时，停止了本轮计算。', MEM:'脚本超过内存或递归深度预算。',
   LARGE:'输出太长，请改为汇总或分组。', SYNTAX:'脚本语法有误，需提供合法的 JavaScript 函数体。',
   ASYNC:'只接受同步函数，无法调用异步接口。', NAME:'引用了不存在的变量。请使用 rows、headers 或 text。',
   TYPE:'计算类型或列名不符，请检查原始数据。', INVALID_NUMBER:'结果包含非有限数字，请处理空值或零分母。',
+  CELL_NUMBER:'缺少数值或格式有误。请填写有效数字。', CELL_GROUP:'分组字段为空或格式有误。',
+  CELL_PRECISION:'数值超出可用精度。请核对小数位数或指数。', TOTAL_PRECISION:'合计超出可安全表示的精度。请核对数值和单位。',
   INVALID:'程序没有返回有效的 JSON 结果，请核对字段和输入。'
 }
 
@@ -43,6 +46,14 @@ export function sourceData(input:string):Data{
   return {text,headers:[],rows:[]}
 }
 
+export function sampleData(sample:Example,index:number){
+  try{return sourceData(sample.input)}
+  catch(e){
+    const hint=e instanceof Error&&/^[\u4e00-\u9fff]/.test(e.message)?e.message:'请检查输入格式。'
+    throw Error('第 '+(index+1)+' 个独立样例无法读取。'+hint)
+  }
+}
+
 let active=0
 export async function executeCode(raw:string,input:Data,signal:AbortSignal):Promise<unknown>{
   signal.throwIfAborted()
@@ -61,9 +72,12 @@ export async function executeCode(raw:string,input:Data,signal:AbortSignal):Prom
       const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',abort)}
       w.once('error',()=>{done();reject(Error(messages.INVALID))})
       w.once('exit',()=>{done();reject(Error('计算环境已提前退出。'))})
-      w.once('message',({error,output})=>{
+      w.once('message',({error,output,at})=>{
         done()
-        if(error||typeof output!=='string')return reject(Error(messages[error]||messages.INVALID))
+        if(error||typeof output!=='string'){
+          const location=at?'第 '+at.record+' 条记录'+(at.column?'第 '+at.column+' 列':'')+'，':''
+          return reject(new CalculationError(location+(messages[error]||messages.INVALID)))
+        }
         if(output.length>48000)return reject(Error(messages.LARGE))
         try{
           const parsed=JSON.parse(output)
@@ -84,8 +98,12 @@ export async function trialCode(code:string,text:string,examples:Example[],signa
   if(!isDeepStrictEqual(output,repeat))throw Error('相同输入的两次结果不同，请移除随机值或时间依赖。')
   for(const [index,item] of examples.entries()){
     let expected:unknown
-    try{expected=JSON.parse(item.expected)}catch{throw Error('核对样例的预期结果应为 JSON。')}
-    const actual=await executeCode(code,sourceData(item.input),signal)
+    try{expected=JSON.parse(item.expected)}catch{throw Error('第 '+(index+1)+' 个独立样例的预期结果应为 JSON。')}
+    const actual=await executeCode(code,sampleData(item,index),signal).catch(e=>{
+      signal.throwIfAborted()
+      if(!(e instanceof CalculationError))throw e
+      throw Error('第 '+(index+1)+' 个独立样例运行失败。'+e.message)
+    })
     if(!isDeepStrictEqual(actual,expected))throw Error('第 '+(index+1)+' 个独立样例未通过。')
   }
   return {output,cases:examples.length}
@@ -95,8 +113,7 @@ export async function trialCode(code:string,text:string,examples:Example[],signa
 // callbacks or sample values leave the VM. Dynamic reads, explicit header
 // iteration and property enumeration stay conservative. This is a usability
 // check only. It never grants access to a different source.
-export async function observedColumns(code:string,data:Data,signal:AbortSignal){
-  if(!data.headers.length)return []
+async function probeColumns(code:string,data:Data,signal:AbortSignal){
   const probe=[
     'const seen = new Set()',
     'const observe = r => new Proxy(r,{',
@@ -113,7 +130,34 @@ export async function observedColumns(code:string,data:Data,signal:AbortSignal){
   ].join('\n')
   try{
     const found=await executeCode(probe,data,signal)
-    if(Array.isArray(found)&&found.length&&found.every(v=>data.headers.includes(v)))return found as string[]
+    if(Array.isArray(found)&&found.every(v=>data.headers.includes(v)))return found as string[]
   }catch{signal.throwIfAborted()}
   return data.headers
+}
+
+// A verified example can exercise a branch absent from the first batch.
+// Only require fields from the original table, in its original order. Extra
+// columns in an example must not make the original input impossible to rerun.
+export async function observedColumns(code:string,data:Data,signal:AbortSignal,examples:Example[]=[]){
+  signal.throwIfAborted()
+  if(!data.headers.length)return []
+  const used=new Set(await probeColumns(code,data,signal))
+  if(!used.size)return data.headers
+  for(const example of examples){
+    signal.throwIfAborted()
+    if(used.size===data.headers.length)break
+    const sample=sourceData(example.input)
+    if(!sample.headers.some(h=>data.headers.includes(h)&&!used.has(h)))continue
+    for(const h of await probeColumns(code,sample,signal))if(data.headers.includes(h))used.add(h)
+  }
+  return data.headers.filter(h=>used.has(h))
+}
+
+export function missingColumns(columns:string[],headers:string[]){
+  const missing=columns.filter(h=>!headers.includes(h))
+  if(!missing.length)return ''
+  // Keep error details bounded. Never echo a cell, multiline header or URL.
+  const names=missing.slice(0,3).map(h=>/^[\p{L}\p{M}\p{N} _%（）()./-]{1,40}$/u.test(h)&&!sensitive(h)
+    ?'「'+h+'」':'已用字段第 '+(columns.indexOf(h)+1)+' 项')
+  return '缺少工具使用的字段'+names.join('、')+(missing.length>3?'等 '+missing.length+' 项':'')+'。请核对表头。'
 }

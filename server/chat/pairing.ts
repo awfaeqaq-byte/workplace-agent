@@ -73,7 +73,7 @@ export function registerCodexAccess(app:FastifyInstance,instance?:string,open=pr
       if(!info?.isFile()||info.mode&0o077||info.size!==0||Date.now()-info.mtimeMs>90_000)fail(404)
       await unlink(ticket).catch(()=>fail(404))
     }finally{pending.delete(ticket)}
-    for(const path of ['/v1/chat','/v1/studio','/v1/agency'])reply.setCookie(key,proof,{path,sameSite:'strict',httpOnly:true})
+    for(const path of ['/v1/chat','/v1/studio','/v1/agency','/v1/companion'])reply.setCookie(key,proof,{path,sameSite:'strict',httpOnly:true})
     // Only fixed in-app destinations. Never accept a redirect URL.
     const target=(req.query as {to?:unknown}).to
     return reply.redirect(target==='meetings'?'/#/meeting-desk':

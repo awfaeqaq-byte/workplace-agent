@@ -1,5 +1,6 @@
 // Read-only shortcuts on assigned work. Run with a fresh profile and no provider.
 import assert from 'node:assert/strict'
+import {selectSource} from './chat-menu.mjs'
 import {withTestWorkbench} from './meeting-server.mjs'
 import {productionSample} from '../src/workspace-samples.ts'
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
@@ -74,12 +75,12 @@ await withTestWorkbench(async({p,root,api,settled,btn,out})=>{
   await question.fill('昨晚你查了什么股票？')
   assert.equal(await btn('查看简报').count(),0)
   await question.fill(night)
-  await btn('仅对话').click()
+  await selectSource(p,'general')
   assert.equal(await btn('查看简报').count(),0)
   assert.equal(await question.inputValue(),night)
   assert.deepEqual(writes,[])
   assert.deepEqual(external,[])
   assert.equal((await api('live')).jobs.length,1)
   assert.equal((await api('studio')).runs.length,0)
-  console.log('PASS · 本岗昨晚简报、空工作区、快捷提问、时段切换、窄屏与仅对话，无写入、无外联')
+  console.log('PASS · 本岗昨晚简报、空工作区、快捷提问、时段切换、窄屏与资料限制，无写入、无外联')
 })

@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto'
 import {measureRows,readTable} from '../../shared/monitor.mjs'
+import {projected,replacement,resaleIssue} from '../../shared/equipment-cost.ts'
+import {verify} from '../../shared/equipment-quote-terms.ts'
 import type {LiveEvidence,LiveRun} from '../../shared/live.ts'
 import type {DiscoverySignal as Signal,Economics,EquipmentReview,EquipmentReviewItem} from '../../shared/discovery.ts'
 import {equipmentPrice,deviceIdentity,comparableQuoteHistory,type QuoteContext} from './discovery-quotes.ts'
@@ -17,8 +19,8 @@ const fmt=(n:number)=>n.toLocaleString('zh-CN',{maximumFractionDigits:4})
 const device=/^(?:设备|机台|机器|机械臂|机组|资产|device|machine|equipment|asset)/i
 const time=/^(?:(?:统计|记录|观测|采集|采样|监测|测量|运行)?(?:日期|月份|期间)|统计周期|年月|date|month)$/i
 const costWindow=/^(?:现有|原有|新机|新设备|旧机|旧设备|现有设备)?(?:成本|费用|计费|支出|维护费|停机损失)(?:月份|所属月|周期|期间)$|^(?:新机|旧机|新设备|旧设备)月份$/
-const operating=(m:Metric)=>!['元','万元','美元'].includes(m.unit)&&
-  !/报价|采购|新机|新设备|计划|预算|预测|目标|估计|预估|上限|下限|损失|支出|金额|费用|赔偿|原因|备注|负责人|说明/.test(m.field)&&
+export const operating=(m:Pick<Metric,'field'|'unit'>)=>!['元','万元','美元'].includes(m.unit)&&
+  !projected(m.field)&&!replacement.test(m.field)&&!/报价|采购|损失|支出|金额|费用|赔偿|原因|备注|负责人|说明/.test(m.field)&&
   /停机|停工|宕机|故障|中断|不良|次品|废品|报废|返工|缺陷|不合格|损耗|良品率|合格率|直通率|通过率|节拍|耗时|时延|效率|产量|产出|产能|稼动率|利用率|开动率|吞吐|downtime|outage|defect|scrap|yield|latency|OEE|output|throughput/i.test(m.field)
 function invalidReading(m:Metric){
   if(!operating(m))return false
@@ -76,10 +78,10 @@ export function prepareEquipment(doc:LiveEvidence,goal:string,at:string):Prepare
   if(doc.excerpt.includes('…\n'))return
   const table=readTable(doc.excerpt)
   const names=table.groupBy.split(' / ')
-  if(!table.structured||table.rows.length<2||!names.some((name:string)=>device.test(name)||
+  if(!table.structured||!names.some((name:string)=>device.test(name)||
     name==='型号'&&/设备|机械|产线|停机|维修|换新|维保/.test(goal+table.cols.join(' '))))return
   const {groups,total,invalidRows}=partition(table)
-  if(total<2)return
+  if(!total)return
   const costReview=/换新|更新设备|设备更新|替换|购置|更换|采购|报价|残值|新机|旧机|新设备|旧设备|可变现|机械臂价格|设备价格/.test(goal+' '+table.cols.join(' '))
   const tables=new Map([[doc,table]])
   const clock=Date.parse(at||doc.at)
@@ -89,10 +91,11 @@ export function prepareEquipment(doc:LiveEvidence,goal:string,at:string):Prepare
     const info=calendar(group,table,today)
     if(!info.costIssue&&warnings.some((w:string)=>/单位不一致/.test(w)&&/报价|价格|残值|安装|切换|停机损失|维护|维保/.test(w)))
       info.costIssue='本机费用单位与表头或其他记录冲突，请确认币种和计费单位。'
-    const context:QuoteContext={tables,groupBy:table.groupBy,deviceId:group.id,costIssue:info.costIssue}
+    const context:QuoteContext={tables,groupBy:table.groupBy,deviceId:group.id,costIssue:info.costIssue,
+      resaleIssue:resaleIssue(table.cols,group.values.at(-1)!,today,metrics)}
     const invalid=new Set<string>(metrics.filter(invalidReading).map(m=>m.field))
     const unconfirmedHistory=metrics.some(m=>equipmentPrice(m.field)&&m.n>=3&&
-      !comparableQuoteHistory(table.cols,group.values,info.dates,m.unit))
+      !comparableQuoteHistory(table.cols,group.values,info.dates,m.unit,m.recent??[]))
     return {...group,metrics,warnings,...info,context,unconfirmedHistory,invalid}
   })
   return {groupBy:table.groupBy,devices,total,invalidRows,costReview}
@@ -136,7 +139,21 @@ export function equipmentHistory(prepared:Prepared,prior:LiveRun[],id:(m:Metric)
       const key=fingerprint(g.group,metrics,observedOn)
       if(seen.has(key))continue
       seen.add(key)
-      for(const m of metrics)if(!invalidReading(m)&&snapshots.has(id(m)))series.get(id(m))?.unshift(m.value)
+      for(const m of metrics){
+        if(invalidReading(m)||!snapshots.has(id(m)))continue
+        if(equipmentPrice(m.field)){
+          // A distinct snapshot of the machine does not by itself prove a
+          // valid quote. Check the saved decision and its observation date.
+          const old=run.discovery?.equipmentReview?.items.find(i=>i.id===d.id)?.economics??run.discovery?.economics
+          const currency=m.unit==='美元'?'美元':'元'
+          const price=m.value*(m.unit==='万元'?10000:1)
+          const cells=Object.fromEntries(table.cols.map((f:string,i:number)=>[f,g.values[0][i]]))
+          if(!observedOn||observedOn.length!==10||old?.group!==d.group||
+            !old.quoteChecks?.some(c=>c.source===1&&c.state==='used'&&c.currency===currency&&c.value===price)||
+            verify(cells,observedOn,{currency}).reject)continue
+        }
+        series.get(id(m))?.unshift(m.value)
+      }
     }
   }
   return {series,snapshots}
@@ -165,6 +182,7 @@ export function evaluateEquipment(prepared:Prepared,signals:Signal[],series:Map<
     const gaps:string[]=[]
     if(d.invalid.size)gaps.push([...d.invalid].slice(0,3).join('、')+' 的单位或数值范围待核实，已排除这些读数。')
     if(d.costIssue&&(prepared.costReview||d.timingIssue))gaps.push(d.costIssue)
+    if(d.context.resaleIssue&&prepared.costReview)gaps.push(d.context.resaleIssue)
     if(d.unconfirmedHistory)gaps.push('历史报价的状态或适用日期无法核实，本轮不推断价格走势。')
     const short=readings.filter(r=>r.count<3)
     if(!readings.length)gaps.push('缺少本机本次停机、质量或产出等实测读数。')

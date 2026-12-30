@@ -2,6 +2,49 @@
 
 本页按 v0.18 的 Harness、Runtime、企业场景应用三方分工组织。参照代码用于解释实现来源，本工程用自己的数据、进程和浏览器验证。验收范围见 [条目表](acceptance.md)，版本为 0.15.0-rc.2。
 
+## 从故障反查代码和测试
+
+参考版本为 Orca `ca1d259`、nanoMuse `4c70250` 和李博杰《深入理解 AI Agent》v3.0。两列上游链接指向各自处理相近问题的源码。业务判断、界面行为和重试次数由 Nexus 定义。
+
+| 想验证的行为 | Orca | nanoMuse | Nexus 实现和复现 | 教材章节 |
+|---|---|---|---|---|
+| 模型没按格式答，能否继续对话 | [文本请求][o-text] | [推理执行][m-run] | [选取资料](../server/chat/assistant.ts)与[云电脑首轮](../server/desktop/choice.ts)分别处理格式错误。[回放](../test/desktop-format-recovery.test.ts)核实取消后不会再次发送 | 4.2.2、5.1.5 |
+| 问「为什么」时沿用哪条记忆 | [回合记忆][o-memory] | [上下文构造][m-context] | [召回](../server/companion/chat.ts)核对上一轮模型和原始引用。用[两个相近的编号](../test/recall-context.test.ts)检查是否串用 | 2.7、3.1 |
+| 页面重排以后怎么办 | [页面观察][o-ax] | [浏览工具][m-browser] | [执行循环](../server/desktop/agent-browser.ts)重新读同一页，再由模型选链接。[变更目标](../test/deskloop-recovery.test.ts)后不沿用旧编号 | 6.4.1–6.4.3 |
+| 接管时先滚动再点击 | [输入队列][o-input] | [浏览器画面][m-view] | [屏幕](../src/DesktopScreen.tsx)按顺序传递输入。用[延迟回执](../test/screenui-interactions.mjs)检查旧画面和排队输入 | 6.2.10、6.4 |
+| 收到的任务和承诺会不会丢 | [活跃事项][o-active] | [目标跟进][m-goal] | [主页](../src/home-progress.ts)按原记录合并摘要，按实际时间展开排期。[同一职责多个到期日](../test/home-progress.test.ts)都要可查 | 6.2.10 |
+| 约定到期但没有取到证据 | [巡检失败处理][o-retry] | [目标核验][m-eval] | [补查](../server/live/review-recovery.ts)分开记录每项约定。用[租约回放](../test/watch-follow-lease.test.ts)核对暂停、恢复和换源 | 5.1.5、6.2.10 |
+| 断线后旧通知会不会覆盖新数据 | [工作区变更][o-events] | [会话状态][m-store] | [事件订阅](../server/runtime/events.ts)要求重连先核实身份。[断线测试](../test/runtime-event-recovery.test.ts)检查重连和单个连接故障 | 6.2.1–6.2.3 |
+| 对方的管家是否会自动发消息 | [群组请求归属][o-peer] | [发件箱][m-outbox] | [追问](../server/peers/follow-up.ts)核对原消息。用[离线取消和重连](../test/peerflow-recovery.test.ts)检查人工接手后不再补发 | 10.4.2 |
+| 同一场会有两份合同，只改其中一份 | [群组请求归属][o-peer] | [聊天承诺][m-promise] | [改期](../server/meetings/followup.ts)匹配承诺对象和原时间。[两份合同测试](../test/meetinglogic-promises.test.ts)同时检查转述与撤回 | 3.1.6、6.2.10 |
+| 工单已提交，关停时没收到回执 | [跨渠道回执][o-receipts] | [发件箱][m-outbox] | [发件记录](../server/bridge/outbox.ts)保留原编号。[故障恢复](../test/bridge-stop.test.ts)只查原单，避免重复提交 | 4.6、5.1.5 |
+| 样例触发了实表里没有的计算分支 | [工具与任务][o-skills] | [目标核验][m-eval] | [试跑](../server/kernel/sandbox.ts)同时记录样例读取的字段。[删掉退款列](../test/toolmaker-columns.test.ts)应提示缺列 | 5.2.2、7.1.2 |
+| 设备降价或询盘增长，是否足以支持建议 | [主动检查][o-look] | [公开来源][m-sources] | 对照[设备残值](../test/equipment-evidence.test.ts)和[商机反例](../test/research-crm-evidence.test.ts)。单客增量不足以说明普遍需求增长 | 3.3.3、9.3.1 |
+
+本机运行 `npm run acceptance build home-browser chatux-recovery screenui-interactions entry-quickfind peerux-browser taskux-browser meetingux-recovery-browser` 可复测主页、草稿、输入顺序、联系人、任务进度与会议存档。使用临时工作区和合成数据。涉及模型的用例采用模拟响应，结果不评价真实模型的选路准确率。
+
+[o-text]: https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/acp/text-task/acp-text-task-policy.ts
+[o-memory]: https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/bots/bot-turn-memory-update.ts
+[o-ax]: https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/browser/cdp/snapshots/snapshot-ax-tree-walk.ts
+[o-input]: https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/renderer/src/components/browser-pane/stream-remote/remote-browser-input-queue.ts
+[o-active]: https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/bots/bot-active-work.ts
+[o-retry]: https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/bots/bot-look-around-failures.ts
+[o-events]: https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/runtime/workspaces/catalog/workspace-change-notices.ts
+[o-peer]: https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/bots/bot-group-peer-requests.ts
+[o-receipts]: https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/external-conversations/external-conversation-delivery-receipts.ts
+[o-skills]: https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/bots/bot-worker-turn-skills.ts
+[o-look]: https://github.com/stablyai/orca/blob/ca1d259f3eed164b35690ec631a79cc3f8426871/src/main/bots/bot-look-around-prompt.ts
+[m-run]: https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/harness/dsh-nanomuse/src/coding-runner.ts
+[m-context]: https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/nanomuse/agent/context.py
+[m-browser]: https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/nanomuse/tools/browser.py
+[m-view]: https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/web/src/components/BrowserViewer.tsx
+[m-goal]: https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/harness/dsh-nanomuse/src/goal-follow-up.ts
+[m-eval]: https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/nanomuse/goals/evaluation.py
+[m-store]: https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/web/src/store.tsx
+[m-outbox]: https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/nanomuse/server/outbox.py
+[m-promise]: https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/harness/dsh-nanomuse/src/chat-commitments.ts
+[m-sources]: https://github.com/nano-muse/nanoMuse/blob/4c702503dbd14f5b09d0f62dce9387175c6b3f98/nanomuse/server/public_sources.py
+
 ## 本版验证入口
 
 [Agent Harness 核查路径与复现方法](harness.md)涵盖客户跟进、跨轮授权、公开原文、试算和电脑操作回执。
@@ -31,7 +74,7 @@
 | 未完成的编辑 | [岗位答复](../test/team-handoff-browser.mjs)、[工作文件](../test/workspace-ui.mjs) | 短暂断线后仅恢复同一版草稿，重新受理清空旧意见。文件被另一窗口更新后可回看草稿，不覆盖新版 |
 | 对话与提醒 | [对话交互](../test/chat-ui.mjs)、[收件箱](../test/companion-browser.mjs) | 对话转交、网络不确定时只读核对、到点恢复、改期、撤回和跨会话清理 |
 | 会议与参与者 | [会中与会后](../test/meeting-triage-browser.mjs)、[会议邀请](../test/meeting-guests-browser.mjs)、[收尾重试](../test/meeting-recovery-browser.mjs) | 原文定位、逐条确认、换会隔离、结束响应丢失和同会撤权 |
-| 听会与纪要 | [本机分轨会议](../test/meeting-livekit-e2e.mjs)、[普通话转写](../test/meeting-audio-browser.mjs)、[纪要和存档](../test/meeting-minutes-browser.mjs) | 两名合成发言人的音频通过真实 WebRTC 和本机识别，核对责任、最后一句和引用。Mac 应用回放使用合成来源 |
+| 听会与纪要 | [本机分轨会议](../test/meeting-livekit-e2e.mjs)、[普通话转写](../test/meeting-audio-browser.mjs)、[腾讯会议与麦克风](../test/mac-dual-browser.mjs)、[纪要和存档](../test/meeting-minutes-browser.mjs) | 两名合成发言人的音频通过真实 WebRTC 和本机识别，核对责任、最后一句和引用。Mac 双路回放使用模拟应用、麦克风和识别结果，验证授权、单独关麦和双方尾段进入同一份纪要 |
 | 跨岗复查 | [调查复核](../test/live-handoff-review.test.ts)、[并发](../test/codex-load-audit.mjs) | 仅一次本岗复核、保留既定复查时间、暂停撤权后停止、答复不越界 |
 | 决策试算 | [模拟生产线](../test/live-agency-local.mjs) | 净投入、节省、回本时间和可调整周期。检验后续跟进、凭证和权限 |
 | 多设备 | [成员与设备](../test/team-browser.mjs) | 并发领取后须重新选择岗位，网络异常隐藏凭证，撤权后停止显示旧内容 |

@@ -14,6 +14,7 @@ test('主对话只提供当前环境，措辞和平台不改变工具集',()=>{
     for(const op of ['plan','files','watch','studio'])assert.deepEqual(selectedGesture(offer,{op}),{op})
     assert.deepEqual(selectedGesture(offer,{op:'ask',reply:'哪个？'}),{op:'ask',reply:'哪个？'})
   }
+  assert.deepEqual(offerDesktop('我是谁',view,thread,'prompt')?.context,{thread,view,promptImage:true})
   assert.deepEqual(offerDesktop('看看图','',thread,true)?.context,{thread,image:true})
   assert.deepEqual(offerDesktop('看看图','',thread)?.context,{thread})
   assert.equal(offerDesktop('','',thread),undefined)

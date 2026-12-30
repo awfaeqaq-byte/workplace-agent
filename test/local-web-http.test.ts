@@ -28,7 +28,8 @@ const fs=require('node:fs')
 const input=fs.readFileSync(0,'utf8')
 fs.writeFileSync(__dirname+'/summary-input',input)
 if(input.includes('运动方向'))process.exit(3)
-const answer=input.includes('你能上网吗')&&input.includes('是否需要查阅公开网页')?JSON.stringify({action:'search',target:'上网'}):
+const answer=input.includes('识别用户最新一句工作的资料来源')?JSON.stringify({desk:'general',action:'answer'}):
+  input.includes('你能上网吗')&&input.includes('是否需要查阅公开网页')?JSON.stringify({action:'search',target:'上网'}):
   input.includes('你能上网吗')?'我无法上网。':
   input.includes('刚才那个上都有啥呀')&&input.includes('是否需要查阅公开网页')?JSON.stringify({action:'read',target:''}):
   input.includes('刚才那个上都有啥呀')&&input.includes('公开教培标题')?JSON.stringify({tool:'finish',target:'',value:'当前页有公开的招生标题。'}):
@@ -139,7 +140,7 @@ console.log(JSON.stringify({type:'turn.completed'}))
       }
       const enabled=await capability('auto',true)
       for(const word of ['独立浏览器','公开','链接','登录','验证','接管','私人浏览器','用百度搜'])assert.ok(enabled.includes(word),enabled)
-      assert.match(await capability('general',false),/仅对话/)
+      assert.match(await capability('general',false),/本轮不会打开网页/)
       assert.match(await capability('auto',false),/本轮|当前会话/)
       await assert.rejects(readFile(record),{code:'ENOENT'})
       const workspaceHelp=await send('你可以打开浏览器吗？')

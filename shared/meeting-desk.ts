@@ -24,6 +24,19 @@ const dates=new RegExp(datePart.source,'g')
 const clocks=new RegExp(clockPart.source,'g')
 const relativeClock=/明早|明晚|今晚/
 const moveTo=/改到|改为|改成|改至|改期至|顺延至?|推迟到?|延到|提前至|提前到|延期至|延期到/
+// An explicit "from" is a precondition on the *current* appointment. It
+// cannot be discarded when the next caption arrives late, after a reschedule.
+export function matchesPreviousTime(text:string,day:string,prior:string){
+  const parts=text.split(moveTo)
+  if(parts.length!==2)return true
+  const [before]=parts
+  const date=datePart.test(before)
+  const clock=clockPart.test(before)
+  if(!clock&&!date)return true
+  if(!prior)return false
+  if(clock)return deadlineOf(before,day,prior.slice(0,10)).due===prior
+  return deadlineOf(before+' 12:00',day).due.slice(0,10)===prior.slice(0,10)
+}
 export function deadlineOf(text:string,day:string,priorDay=''){
   // “从周一改到周三下午五点” contains an old day and a new time.
   // Do not silently combine the first day with the last clock.
@@ -31,9 +44,13 @@ export function deadlineOf(text:string,day:string,priorDay=''){
   const target=after.length===2&&(datePart.test(after[1])||relativeClock.test(after[1]))?after[1]:text
   if(after.length>2||(target.match(dates)?.length??0)>1||(target.match(clocks)?.length??0)>1||
     /或(?:者)?|任选|二选一/.test(text))return {deadline:'',due:''}
-  const dm=target.match(datePart)?.[0]??''
+  const date=target.match(datePart)
+  const dm=date?.[0]??''
   const clock=target.match(clockPart)
-  const deadline=(dm+(clock?.[0].trim()??'')).trim()
+  // Preserve the separator in e.g. "2030-01-02 15:00". The rendered
+  // deadline must still be locatable when the speaker later changes it.
+  const gap=date&&clock?target.slice(date.index!+dm.length,clock.index):''
+  const deadline=(dm+(clock&&!gap.trim()?gap+clock[0]:clock?.[0].trim()??'')).trim()
   const none={deadline,due:''}
   if(!clock||!day||/大概|左右|待定|暂定|视情况/.test(text))return none
   const base=new Date((!dm&&!relativeClock.test(clock[1]??'')&&priorDay?priorDay:day)+'T12:00:00')
@@ -61,6 +78,18 @@ export function deadlineOf(text:string,day:string,priorDay=''){
   const due=localDate(base)+'T'+pad(hour)+':'+pad(minute)
   if(new Date(due).getHours()!==hour)return none
   return {deadline,due}
+}
+
+function revisedAction(action:string,deadline:string){
+  const omit=(text:string,part:string)=>{
+    const start=text.indexOf(part)
+    const before=text.slice(0,start).trimEnd().replace(/([我会将])[在于]$/,'$1')
+    return before+text.slice(start+part.length).replace(/^\s*(?:之?前)?\s*/,'')
+  }
+  if(action.includes(deadline))return omit(action,deadline)
+  // A single deadline can also be spoken across two clauses.
+  const date=action.match(datePart)?.[0],clock=action.match(clockPart)?.[0].trim()
+  return date&&clock&&date+clock===deadline?omit(omit(action,clock),date):action
 }
 
 // SRT, WebVTT (including voice tags), and plain speaker-labelled text.
@@ -91,12 +120,14 @@ export function* fragments(raw:string){
     const voiceTag=text.match(/^<v(?:\.[^\s>]+)?\s+([^>]{1,24})>/)
     if(voiceTag){voice=voiceTag[1];text=text.slice(voiceTag[0].length).replace(/<\/v>$/,'')}
     const stamped=stamp?.[0].startsWith('[')
+    // A device is an audio source, never a person's name or duty owner.
+    if(stamped)text=text.replace(/^【(?:会议应用|麦克风)】\s*/,'')
     const timed=stamped&&subtitleLabel(text)
     const label=text.match(/^([\p{L}\d ._·-]{1,20})\s*[:：]\s*(?!\d\d(?:\s|$))/u)
     const quoted=text.match(/^([\p{L}\d·]{1,12})\s+(?=[“「"])/u)
     let speaker=voice
     if(timed){speaker=timed.name;text=timed.body}
-    else if(!stamped&&label&&!/^(责任人|负责人|待办|任务|行动项|注意|结论|更正|决定|截止时间)$/.test(label[1])&&(!/\d$/.test(label[1])||/^(?:发言人|说话人|Speaker)\s*\d+$/i.test(label[1]))){
+    else if(!stamped&&label&&subtitleLabel(text)){
       speaker=label[1].trim()
       text=text.slice(label[0].length)
     }else if(quoted){speaker=quoted[1];text=text.slice(quoted[0].length)}
@@ -110,7 +141,7 @@ function* sentences(text:string,speaker:string){
   for(const [index,part] of (text.match(/[^。！？；!?;]+[。！？；!?;]?/g)??[]).entries()){
     let sentence=part.trim()
     const next=index>0&&sentence.match(/^([\p{L}·]{2,8})[：:](?!\d)/u)
-    if(next&&!speaker.startsWith('发言人待核（')&&!/^(更正|注意|任务|待办|责任人|负责人|行动项)$/.test(next[1])){
+    if(next&&!speaker.startsWith('发言人待核（')&&subtitleLabel(sentence)){
       speaker=next[1]
       sentence=sentence.slice(next[0].length).trim()
     }
@@ -120,7 +151,7 @@ function* sentences(text:string,speaker:string){
 const work=/(?:提交|送审|整理|跟进|对接|答复|回复|回客户|核对|核查|查证|复核|盘点|比对|查阅|排查|确认|更新|检查|联系|准备|完成|交付|发给|给出|提供|报价|发出|处理|起草|审核|汇总|安排|给.{1,18}意见)/
 const revision=/更正|改到|改为|改成|改至|改期|顺延|推迟|延到|提前至|提前到|延期至|延期到/
 const cancel=/取消|作废|撤回|撤销|不用再|不再(?:需要|跟进|提交|处理)|无需再|先不做/
-const unsure=/能否|能不能|是否|可不可以|可以吗|[?？]|要不要|建议|希望|或|可能|考虑|争取|不确定|有空再/
+const unsure=/能否|能不能|是否|可不可以|吗|[?？]|要不要|建议|希望|或|可能|考虑|争取|不确定|有空再|应该可以|估计|也许|暂定|还没|据说|听说|转述|据称|假设|例如|比如|说过?[，,：:]?我|说[，,：:]/
 const negative=/不要|不必|不会|不能|未承诺|不承诺|并未|未同意|并不|没说|不负责|别再|不能确认|没有承诺|假设/
 // An explicit correction can invalidate an earlier statement. It cannot
 // establish a replacement deadline, owner, or approval by itself.
@@ -150,13 +181,16 @@ function conditionOf(text:string){
   const hold=text.match(/(?:先别|暂不|先不|不得|禁止|不要)[^，。；,]{1,32}/)?.[0]
   return [start,hold].filter(Boolean).join('，')
 }
+export const namedSpeaker=(speaker:string)=>!!speaker&&!/^(?:未知|发言人|说话人|Speaker|主持人|匿名|会议助理|系统|未标注|未识别)|^(?:unknown(?: speaker)?|unidentified(?: speaker)?|anonymous|guest|participant|来宾|访客)(?:[ _-]*\d+)?$/i.test(speaker)
+const delegated=/(?:由|交给|转给|委托|让|请|提醒|转告|询问|问|催促|安排)[\p{L}·]{1,12}(?=负责|跟进|来|在|今天|明天|下?周|于|提交|完成|整理|核对|核查|复核|检查|处理)|[，,]\s*(?!我)[\p{L}·]{2,8}负责/u
 function names(speaker:string,body:string){
   if(speaker.startsWith('发言人待核（'))return ''
   const named=body.match(/(?:^|[，,])\s*(?:由|请|让|交给|负责人[：:]|责任人[：:])\s*([\p{L}·]{2,10}?)(?=负责|跟进|来|在|今天|明天|下?周|于|提交|完成|整理|核对|处理|[，,])/u)
     ??body.match(/^(?!我|今天|明天|后天|本周|下周)([\p{L}·]{2,8}?)(?=负责|承诺|答应)/u)
   if(named)return named[1]
-  if(/^我们|^我.{0,12}(?:请|委托|交给|让|转给)[\p{L}·]{2,10}(?=负责|跟进|来|在|今天|明天|下?周|于|提交|完成|整理|核对|核查|处理)/u.test(body))return ''
-  if(/^(?:未知|发言人|说话人|Speaker|主持人|匿名)/i.test(speaker))return ''
+  // A promise to ask another person does not assign their work to the
+  // speaker. Keep the complete clause for manual review without an owner.
+  if(!namedSpeaker(speaker)||/^(?:我们|咱们|大家|我会计|[他她你]们?(?:会|将|来|答应|负责|承诺))/.test(body)||delegated.test(body))return ''
   return speaker
 }
 // Names, regions and document numbers are meaningful even if both
@@ -167,6 +201,12 @@ function objectName(text:string,topic:string){
   return clause.normalize('NFKC').replace(dates,'').replace(clocks,'')
     .replace(/更正一下|更正|核对|核查|检查|复核|盘点|排查|查阅|比对|查证|跟进|整理|准备|提交|处理|完成|提醒|安排|任务|时间|我会|我来|我负责|我承诺|我将|我答应|我去|我确认|我决定|取消|撤回|撤销|作废|正式|已经|改期|推迟|延期|提前|顺延|改[到至为成]|延到/g,'')
     .replace(/[\s我从到在于将把的前已至：:]/g,'')
+}
+// Only a short, literal qualifier can distinguish parallel duties. A bare
+// category or extra prose is insufficient proof of a different object.
+export function meetingObjectLabel(text:string,topic:string){
+  const name=objectName(text,topic)
+  return name.includes(topic)&&text.includes(name)&&/^[\p{L}\d_-]{2,28}$/u.test(name)?name:topic
 }
 export function sameMeetingObject(original:string,change:string,subject:string){
   const ids=(t:string):string[]=>t.replace(dates,'').match(/[a-z]+[-_]?\d+|\d{4,}|[a-z]+/ig)??[]
@@ -248,8 +288,8 @@ function collect(raw:string,day:string,history?:History):MeetingItem[]{
     // Keep it in the source and avoid running the scheduling grammar on it.
     if(history&&quote.text.length>longMinuteLimits.statement){history.limited=true;continue}
     const body=quote.text.replace(/^[“「"]|[”」"]$/g,'')
-    const signature=quote.speaker+'\n'+body
-    const question=unsure.test(body)
+    const signature=quote.speaker+'\n'+promiseText(quote.text)
+    const question=unsure.test(body)||/[“”「」"]/.test(quote.text)
     const cancelled=cancel.test(body)&&!/不取消|别取消|未取消|取消不了|取消吗/.test(body)
     const changed=revision.test(body)
     // A → B → A is a second change back to A, not a repeated caption.
@@ -259,14 +299,15 @@ function collect(raw:string,day:string,history?:History):MeetingItem[]{
     const owner=names(quote.speaker,body)
     const condition=conditionOf(body)
     const info=deadlineOf(body,day)
-    const timedSelf=!!info.due&&/^我(?:今[天日晚]|明[天日早晚]|后天|(?:下|本|这)?(?:周|星期))/.test(body)&&
-      /(?:点半?|分|[:：]\d\d)(?:去|来)?(?:核对|核查|复核|盘点|排查|查证|整理|准备|提交|完成|联系|检查)/.test(body)&&
+    const timedSelf=!!info.due&&/^我(?:在|于)?\s*(?:今[天日晚]|明[天日早晚]|后天|(?:下|本|这)?(?:周|星期)|\d)/.test(body)&&
+      /(?:点半?|时|分|[:：]\d\d)\s*(?:之?前)?\s*(?:去|来)?(?:核对|核查|复核|盘点|排查|查证|查阅|比对|整理|准备|提交|完成|联系|检查)/.test(body)&&
       !/可能|也许|如果|有没有|(?:想|能|要|好|行)吗|看看|讨论|大概|考虑|预计|待定|的话|不|没/.test(body)
-    const explicit=timedSelf||/我(?:会|来|负责|承诺|答应|将|去)|负责|承诺|我.{0,12}前|由.+(?:来|处理)|安排给/.test(body)
+    const explicit=timedSelf||/我(?:会(?!计)|来(?!了)|负责|承诺|答应|将|去)|负责|承诺|由.+(?:来|处理)|安排给/.test(body)||
+      !!info.deadline&&/我.{0,12}前/.test(body)&&work.test(body)
     if(withdrawnDecision.test(body)||/(?:不|未|别|没有|无法|不能|尚未)(?:取消|撤回|撤销|作废)|不改期|不要改|不改到|不能改/.test(body))continue
     const retract=retractsPromise(quote.text)
     const correction=spokenCorrection(quote.text)
-    if((retract||correction?.clear)&&quote.speaker&&!/^(未知|发言人|说话人|Speaker|主持人|匿名)/i.test(quote.speaker)){
+    if((retract||correction?.clear)&&namedSpeaker(quote.speaker)){
       const active=history?.active.get(quote.speaker)
       const pool=history?[...active??[]]:items.filter(item=>(item.kind==='commitment'||item.kind==='revised')&&
         !item.condition&&item.owner===quote.speaker&&item.quotes[0].speaker===quote.speaker)
@@ -277,7 +318,7 @@ function collect(raw:string,day:string,history?:History):MeetingItem[]{
         item.quotes.push(quote)
         item.deadline=item.due=''
         active?.delete(item)
-        seen.delete(quote.speaker+'\n'+item.quotes[0].text)
+        seen.delete(quote.speaker+'\n'+promiseText(item.quotes[0].text))
         seen.add(signature)
         continue
       }
@@ -291,18 +332,19 @@ function collect(raw:string,day:string,history?:History):MeetingItem[]{
     }
     if((changed||cancelled)&&!question&&!negative.test(body)&&!condition&&owner===quote.speaker){
       const target=history?reviewChange(history,quote,body,cancelled||!!info.due):matching(items,quote,body)
-      if(target&&target.owner===owner&&(cancelled||info.deadline)){
+      if(target&&target.owner===owner&&(cancelled||info.deadline&&matchesPreviousTime(body,day,target.due))){
         seen.add(signature)
         if(history&&target.quotes.length>=longMinuteLimits.evidence)history.limited=true
         target.quotes.push(quote)
         if(cancelled){
           target.kind='cancelled'
+          target.deadline=target.due=''
           history?.active.get(owner)?.delete(target)
-          seen.delete(quote.speaker+'\n'+target.quotes[0].text)
+          seen.delete(quote.speaker+'\n'+promiseText(target.quotes[0].text))
         }
         else{
           target.kind='revised'
-          if(target.deadline)target.action=target.action.replace(target.deadline+'前','').replace(target.deadline,'')
+          if(target.deadline)target.action=revisedAction(target.action,target.deadline)
           Object.assign(target,deadlineOf(body,day,target.due.slice(0,10)))
         }
         continue
@@ -344,13 +386,16 @@ export function nextCheck(item:MeetingItem){
 // edited. Both legacy (line-index) and new markers retain the quoted evidence.
 const quoteText=(q:MeetingQuote)=>(q.speaker||'未标注发言人')+'　'+q.text
 export const meetingAnchor=(item:MeetingItem)=>quoteText(item.quotes[0])
+// Recognizers can append a full stop. Apply the same equivalence in the
+// archive, the live room and the transactional duplicate check.
+export const promiseText=(quote:string)=>quote.replace(/。$/,'')
 type Duty={notes:string;status:string;id?:string}
 export function matchMeetingDuties<T extends Duty>(items:readonly MeetingItem[],meeting:string,day:string,jobs:readonly T[],autoCount=0){
   const prefix='会议跟进 '+meeting+'/'
   const autoPrefix='会议核查 '+meeting+'/'
   const counts=new Map<string,number>()
   for(const item of items){
-    const key=meetingAnchor(item)
+    const key=promiseText(meetingAnchor(item))
     counts.set(key,(counts.get(key)??0)+1)
   }
   const byQuote=new Map<string,{job:T;date:string;quotes:string[];auto:boolean}[]>()
@@ -372,7 +417,7 @@ export function matchMeetingDuties<T extends Duty>(items:readonly MeetingItem[],
       const text=line.match(/^第 \d+ 行(?: \d{1,2}:\d\d(?::\d\d)?)?　(.+)$/u)?.[1]
       return text?[text]:[]
     })
-    const key=quotes[0]
+    const key=quotes[0]&&promiseText(quotes[0])
     if(!key||!counts.has(key)){
       if(active(job))unresolved=true
       continue
@@ -384,7 +429,7 @@ export function matchMeetingDuties<T extends Duty>(items:readonly MeetingItem[],
   // A missing or edited marker can no longer prove that this task is new.
   if(found<autoCount)unresolved=true
   return items.map(item=>{
-    const key=meetingAnchor(item)
+    const key=promiseText(meetingAnchor(item))
     const records=byQuote.get(key)??[]
     const live=records.filter(r=>active(r.job))
     // Do not infer a replacement from an occupied line number. An unmatched
@@ -394,7 +439,7 @@ export function matchMeetingDuties<T extends Duty>(items:readonly MeetingItem[],
     const expectedDate=bound?.auto?'提醒时间（北京时间） '+item.due.replace('T',' '):'会议日期　'+day
     const evidence=bound?.auto&&item.quotes.length>2?[item.quotes[0],item.quotes.at(-1)!]:item.quotes
     const revised=!!bound&&(bound.date!==expectedDate||bound.quotes.length!==evidence.length||
-      evidence.some((q,i)=>bound.quotes[i]!==quoteText(q)))
+      evidence.some((q,i)=>promiseText(bound.quotes[i])!==promiseText(quoteText(q))))
     return {related:records.map(r=>r.job),running:bound?.job,revised,ambiguous}
   })
 }

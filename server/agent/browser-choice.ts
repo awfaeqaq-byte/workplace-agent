@@ -1,3 +1,4 @@
+import {StructuredAnswerError} from '../chat/engine-wire.ts'
 import {z} from 'zod'
 import {publicSiteRequest,unsafeWebText,webIntent,webTask,type WebTask} from '../../shared/web-intent.ts'
 import {generate} from '../chat/interactive.ts'
@@ -14,6 +15,9 @@ const siteActions={xiaohongshu:'在小红书搜',bilibili:'在 B 站搜',search:
 const schema=z.strictObject({action:z.enum(['none','read','open','search','bilibili','xiaohongshu']),target:z.string().max(2048)})
 type Action=z.infer<typeof schema>['action']
 const invalid='本轮没有得到可核对的网页指令，未访问网站。请提供公开网址或明确搜索词。'
+// Emitted only while selecting an action, before dispatching it.
+// An unapproved target, unknown action or execution error must still fail.
+export class InvalidBrowserFormat extends Error {}
 
 // Never manufacture an outbound query from previous turns, model prose,
 // tool output or a URL. Every term has to occur in order in this request.
@@ -43,7 +47,7 @@ export function asksAboutBrowsing(text:string){
 }
 
 export function browsingAnswer(mode:'enabled'|'chat'|'unavailable'|'files'){
-  if(mode==='chat')return '当前是「仅对话」，本轮不会打开网页。切回「自动选择资料」后，可以发「用百度搜机械臂报价」。'
+  if(mode==='chat')return '你已限制本轮资料来源，本轮不会打开网页。下次直接告诉我需求即可，例如「用百度搜机械臂报价」。'
   if(mode==='files')return '工作区的浏览器暂未连接，文件仍可使用。重开工作区后可以试试「用百度搜机械臂报价」。'
   if(mode==='unavailable')return '本轮未启用网页浏览，我也看不到你的私人浏览器。可以把可分享的内容贴过来，告诉我「整理这段文字的要点」。'
   return '可以。我能在独立浏览器搜索公开资料、打开链接和读取页面。登录或验证需要你本人接管。我看不到你的私人浏览器。可以直接发「用百度搜机械臂报价」。'
@@ -99,10 +103,22 @@ export async function chooseBrowserAction(goal:string,signal:AbortSignal,current
       description,'只返回 JSON，不能自行请求网站。',
     ].join('\n')},
     {role:'user',content:goal},
-  ],{signal,jsonSchema,temperature:0,maxTokens:160})
+  ],{signal,jsonSchema,temperature:0,maxTokens:160}).catch(error=>{
+    signal.throwIfAborted()
+    if(error instanceof StructuredAnswerError)throw new InvalidBrowserFormat(invalid)
+    throw error
+  })
   signal.throwIfAborted()
-  let parsed
-  try{parsed=schema.parse(parseRecord(raw))}catch{throw Error(invalid)}
+  let value
+  try{value=parseRecord(raw)}catch{throw new InvalidBrowserFormat(invalid)}
+  const result=schema.safeParse(value)
+  if(!result.success){
+    const missingAction=value&&typeof value==='object'&&!Object.hasOwn(value,'action')
+    if(result.error.issues.every(issue=>issue.code==='invalid_type'||missingAction&&issue.code==='invalid_value'))
+      throw new InvalidBrowserFormat(invalid)
+    throw Error(invalid)
+  }
+  const parsed=result.data
   const target=parsed.target
   if(parsed.action==='none'&&!target)return null
   if(parsed.action==='read'&&currentPage&&!target)return 'read'

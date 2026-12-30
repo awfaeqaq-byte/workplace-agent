@@ -1,6 +1,7 @@
 // Optional live acceptance run. Connects only to a local Nexus instance,
 // in a clean temporary browser context with its own authorized demo tenant.
 import assert from 'node:assert/strict'
+import {selectSource} from './chat-menu.mjs'
 import {chromium} from 'playwright'
 
 const port=Number(process.env.NEXUS_PORT||4321)
@@ -68,7 +69,7 @@ try{
   await p.locator('.nx-hello').waitFor()
   assert.equal((await api('chat')).turns.length,0)
   assert.equal((await api('sales')).draft.content,stored.draft.content)
-  await p.getByLabel('选择资料来源').selectOption('general')
+  await selectSource(p,'general')
   await send('写一份详细的、分成六段的展会邀请函，长度约一千字。')
   await btn('停止生成').click()
   await p.getByText(/已停止生成/).waitFor()

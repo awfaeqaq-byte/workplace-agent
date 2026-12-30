@@ -11,6 +11,7 @@ import {createServer} from 'node:http'
 import {chromium,type BrowserContext} from 'playwright'
 import {LocalDesktopBrowser} from '../server/desktop/browser.ts'
 import {browseDesktop} from '../server/desktop/browse.ts'
+import {runBrowserAgent} from '../server/desktop/agent-browser.ts'
 
 async function setup(t:TestContext){
   const profile=await mkdtemp(join(tmpdir(),'nexus-browser-test-'))
@@ -83,6 +84,10 @@ async function fixture(t:TestContext){
       res.writeHead(302,{location:'http://inside.example.org/private'}).end()
       return
     }
+    if(req.url==='/home'){
+      res.writeHead(302,{location:'/items'}).end()
+      return
+    }
     if(req.url==='/file'){
       res.writeHead(200,{'content-disposition':'attachment; filename="report.txt"'}).end('report')
       return
@@ -127,6 +132,24 @@ async function fixture(t:TestContext){
   })
   return {...instance,hits,dials,lookups,sessions,port:bound.port,show:(body:string)=>{html=body},context:()=>context}
 }
+
+test('专属浏览器 · 管家打开公开地址允许本站跳转和页面锚点，不跟随跳到其他站点的响应',local,async t=>{
+  const {browser,lookups,context,hits}=await fixture(t)
+  const options={agent:true,reuse:true,signal:AbortSignal.timeout(12000)}
+  await browser.open(site+'/home',options)
+  const page=context().pages()[0]
+  assert.equal(page.url(),site+'/items')
+  await browser.open(site+'/catalog#intro',options)
+  assert.equal(page.url(),site+'/catalog#intro')
+  await browser.open(site+'/another-tab')
+  const visible=context().pages()[1]
+  await browser.open(site+'/news',options)
+  assert.equal(visible.url(),site+'/news')
+  assert.equal(page.url(),site+'/catalog#intro')
+  await assert.rejects(browser.open(site+'/redirect',options))
+  assert.ok(hits.includes('/redirect'))
+  assert.ok(!lookups.includes('inside.example.org'))
+})
 
 test('专属浏览器 · 地址栏补全域名且仅处理主机名中的转义点',local,async t=>{
   const {browser,context}=await fixture(t)
@@ -241,7 +264,7 @@ test('专属浏览器 · 所有连接锁定在已核验的公网 IP，拦截内�
 
 // All pages and videos are generated locally. The fixture's DNS and socket
 // guards remain in force even if Chromium attempts background traffic.
-async function feedFixture(t:TestContext){
+async function feedFixture(t:TestContext,entry='https://www.douyin.com/?recommend=1'){
   const {browser,context}=await fixture(t)
   await browser.open('')
   await context().route('**/*',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:`
@@ -255,7 +278,7 @@ async function feedFixture(t:TestContext){
       const streams=[canvas.captureStream(25),canvas.captureStream(25)]
       const show=index=>{
         document.querySelector('p').innerText=index?'乙讲师 · 实验班秋季课程':'甲讲师 · 体验课春季招生'
-        video.dataset.awemeId=String(130000+index)
+        if(location.hostname==='www.douyin.com')video.dataset.awemeId=String(130000+index)
         video.srcObject=streams[index]
         video.play()
       }
@@ -270,11 +293,74 @@ async function feedFixture(t:TestContext){
       Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{get:()=>0})
     </script>`}))
   const page=context().pages()[0]
-  await page.goto('https://www.douyin.com/?recommend=1')
+  await page.goto(entry)
   await page.waitForFunction(()=>document.querySelector('video')!.readyState>=2)
   const moves=()=>page.evaluate('window.moves')
   return {page,browser,moves}
 }
+
+test('通用视频 · 已绑定页面可前后切换单个可见播放器，不把页面滚动当成换片',local,async t=>{
+  const {browser,moves,page}=await feedFixture(t,'https://clips.example.org/highlights')
+  const view=(await browser.frame())!.view
+  const signal=AbortSignal.timeout(12000)
+  assert.equal((await browser.feed('next',signal,undefined,view)).state,'wrongPage')
+  assert.equal((await browser.feed('next',signal,undefined,undefined,true)).state,'wrongPage')
+  assert.equal((await browser.feed('next',signal,undefined,view+'stale',true)).state,'wrongPage')
+  assert.deepEqual(await moves(),[])
+  const move=(action:'next'|'previous')=>browser.feed(action,signal,undefined,view,true)
+  assert.deepEqual(await move('next'),{state:'playing',changed:true})
+  assert.deepEqual(await move('previous'),{state:'playing',changed:true})
+  await page.evaluate('window.stuck=true')
+  assert.deepEqual(await move('next'),{state:'unchanged',changed:false})
+  assert.deepEqual(await moves(),[1,-1,1])
+})
+
+test('通用视频 · 确认切换后沿用站点的新地址，重新绑定画面并读取新视频',local,async t=>{
+  const {browser,moves,page}=await feedFixture(t,'https://clips.example.org/item1')
+  const view=(await browser.frame())!.view
+  await page.evaluate(()=>addEventListener('wheel',()=>history.pushState(null,'','/item2'),{once:true}))
+  const ok=async()=>undefined
+  const result=await runBrowserAgent(browser,{goal:'看下一条',view,first:{action:'next',target:''}},
+    AbortSignal.timeout(10000),ok,ok,ok,async({page,feed})=>{
+      assert.deepEqual(feed,{state:'playing',changed:true})
+      assert.match(page.text,/乙讲师/)
+      assert.doesNotMatch(page.text,/甲讲师/)
+      return {action:'finish',target:'第二条由乙讲师介绍。'}
+    })
+  assert.equal(result.complete,true)
+  assert.equal(page.url(),'https://clips.example.org/item2')
+  assert.notEqual((await browser.frame())!.view,view)
+  assert.deepEqual(await moves(),[1])
+})
+
+test('通用视频 · 验证时等待交还，单次操作不重复，没有明确播放器时不滚动',local,async t=>{
+  const {browser,moves,page}=await feedFixture(t,'https://player.example.net/discover')
+  const view=(await browser.frame())!.view
+  const signal=AbortSignal.timeout(12000)
+  await page.evaluate(()=>addEventListener('wheel',()=>document.body.insertAdjacentHTML('beforeend',
+    '<dialog open>请完成安全验证</dialog>'),{once:true}))
+  let holds=0
+  const resumed=await browser.feed('next',signal,async()=>{
+    holds++
+    const gate=await browser.checkpoint(signal,view)
+    assert.equal(gate?.gate,'verification')
+    await page.evaluate(()=>document.querySelector('dialog')!.remove())
+    return view
+  },view,true)
+  assert.deepEqual(resumed,{state:'playing',changed:true})
+  assert.equal(holds,1)
+  for(const extra of ['<input type="password">','<dialog open>操作确认</dialog>',
+    '<style>video{height:100px}</style>','<style>video{width:48%}</style><video></video>']){
+    await page.evaluate(html=>{
+      document.querySelector('#extra')?.remove()
+      document.body.insertAdjacentHTML('beforeend','<span id="extra">'+html+'</span>')
+    },extra)
+    assert.equal((await browser.feed('next',signal,undefined,view,true)).changed,false)
+  }
+  await page.evaluate(()=>{document.body.innerHTML='<p>仅有文字与链接</p>'})
+  assert.deepEqual(await browser.feed('next',signal,undefined,view,true),{state:'unavailable',changed:false})
+  assert.deepEqual(await moves(),[1])
+})
 
 test('抖音 · 连续浏览时先核对播放器和文案，达到指定条数才可总结',local,async t=>{
   const {browser,moves}=await feedFixture(t)

@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowUpRight,ChevronDown,ChevronUp,ContactRound,Ellipsis,Plus,RefreshCw,Search,UserRoundCog,X} from 'lucide-react'
 import {PeerAvatar} from './PeerAvatar.tsx'
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
@@ -8,9 +8,11 @@ export type PeerTarget={self:string;name:string;peerBinding?:string}
 const statusText={sent:'等对方答复',received:'收到提问',answered:'对方已答复',replied:'已答复',cancelled:'已撤回'}
 type Contact={name:string;lastAt?:number;pending:number;last?:keyof typeof statusText}
 type Directory={enabled:boolean;name?:string;peerBinding?:string;revoked?:boolean;offline?:boolean;contacts:Contact[]}
+export type PeerDirectory=Pick<Directory,'name'|'peerBinding'|'contacts'>
 type Status='loading'|'pair'|'role'|'empty'|'offline'|'expired'|'ready'|'disabled'
 type Props={
   revision:number;compact:boolean;active?:PeerTarget;choose:(target:PeerTarget)=>void
+  onDirectory?:(directory?:PeerDirectory)=>void
   close:()=>void;changeIdentity:()=>void
 }
 const group='#/handoff?peers=1'
@@ -27,7 +29,7 @@ function ContactRow({item,selected,open}:{item:Contact;selected:boolean;open:()=
     aria-current={selected?'true':undefined} onClick={open}>
     <PeerAvatar name={item.name} size={33}/>
     <span className="pr-info">
-      <strong>{item.name}</strong><small>{item.pending?'待我答复':text}</small>
+      <strong>{item.name}</strong><small>{item.pending?'来信待答复':text}</small>
     </span>
     <span className="pr-meta">
       {item.lastAt&&<time dateTime={new Date(item.lastAt).toISOString()} title={'提问时间 '+new Date(item.lastAt).toLocaleString('zh-CN')}>{time(item.lastAt)}</time>}
@@ -38,7 +40,7 @@ function ContactRow({item,selected,open}:{item:Contact;selected:boolean;open:()=
 
 // The rail receives contact metadata only. Read the ticket text on demand in
 // the active conversation. Never keep a directory across identity changes.
-export function PeerContacts({revision,compact,active,choose,close,changeIdentity}:Props){
+export function PeerContacts({revision,compact,active,choose,close,changeIdentity,onDirectory}:Props){
   const [owner]=useState(workspaceOwner)
   const [state,show]=useState<{status:Status;data?:Directory}>({status:'loading'})
   const [expanded,expand]=useState(false)
@@ -91,6 +93,12 @@ export function PeerContacts({revision,compact,active,choose,close,changeIdentit
   },[revision,owner,retry])
   useEffect(()=>{if(compact){expand(false);search('')}},[compact])
   const {status,data}=state
+  const directory=owner===workspaceOwner()?data:undefined
+  useLayoutEffect(()=>{
+    if(!onDirectory)return
+    onDirectory(directory)
+    return ()=>onDirectory(undefined)
+  },[directory,onDirectory])
   const list=data?.contacts??[]
   const self=data?.name
   const selected=self===active?.self&&active?.peerBinding===data?.peerBinding?active?.name:undefined

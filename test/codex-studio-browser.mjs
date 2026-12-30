@@ -1,6 +1,7 @@
 // End-to-end off-network acceptance with a fresh PG database and a separate
 // MCP HTTP peer. The browser is never given access to a model or credentials.
 import {chromium} from 'playwright'
+import {openChatMenu} from './chat-menu.mjs'
 import {mkdtempDisposable,writeFile,mkdir} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -58,11 +59,12 @@ try{
   await page.goto(site+'/')
   await field('给管家发消息').waitFor()
   await responsive('home')
+  await openChatMenu(page)
   await click('分析数据')
   await field('执行目标').waitFor()
   assert.ok(await button('确认执行').isDisabled())
   await click('关闭此操作')
-  await click('持续跟进')
+  await click('主动调查')
   await field('跟进目标').waitFor()
   assert.ok(await button('确认开始跟进').isDisabled())
   await click('关闭此操作')

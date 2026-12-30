@@ -35,17 +35,24 @@ try{
   const res=vm.evalCode(script,'analysis.js',{type:'global'})
   if(res.error){
     let error='INVALID'
+    let at
     // Error properties can have getters; never transfer an arbitrary object.
     try{
       const description=vm.getString(res.error)
-      if(/interrupted/i.test(description))error='TIME'
+      // Only forward fixed categories and in-bounds locations, never the
+      // script's own message or a cell value.
+      const cell=/^Error: (CELL_NUMBER|CELL_PRECISION|CELL_GROUP):([1-9]\d{0,4}):(\d{1,3})$/.exec(description)
+      if(cell&&Number(cell[2])<=workerData.input.rows.length&&Number(cell[3])<=workerData.input.headers.length){
+        error=cell[1]
+        at={record:Number(cell[2]),column:Number(cell[3])}
+      }else if(/interrupted/i.test(description))error='TIME'
       else if(/out of memory|stack overflow/i.test(description))error='MEM'
       else if(/SyntaxError/i.test(description))error='SYNTAX'
       else if(/ReferenceError/i.test(description))error='NAME'
       else if(/TypeError/i.test(description))error='TYPE'
-      else error=description.match(/^(?:Error: )?(NO_RESULT|ASYNC|INVALID_NUMBER|LARGE)$/)?.[1]||'INVALID'
+      else error=description.match(/^(?:Error: )?(NO_RESULT|ASYNC|INVALID_NUMBER|LARGE|TOTAL_PRECISION)$/)?.[1]||'INVALID'
     }finally{res.error.dispose()}
-    parentPort.postMessage({error})
+    parentPort.postMessage({error,at})
   }else{
     try{
       if(vm.typeof(res.value)!=='string')parentPort.postMessage({error:'INVALID'})

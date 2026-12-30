@@ -66,8 +66,15 @@ export function allowsDesktopImage(goal:string){
   if(!scope||scope.videos)return false
   const text=goal.normalize('NFKC').replace(/\s+/gu,'')
   const privateTask=/验证|登录|登入|密码|扫码|人机|captcha/iu
+  return !privateTask.test(text)&&!declinesDesktopImage(goal)
+}
+
+// A task-specific refusal overrides any earlier permission. Unlike the
+// legacy browser shortcut, this check never tries to identify an intent.
+export function declinesDesktopImage(goal:string){
+  const text=goal.normalize('NFKC').replace(/\s+/gu,'')
   const withoutImage=/(?:不|勿|免|禁|拒绝|无需|避免|取消|停止|关闭).{0,16}(?:图|截|画面|视觉)|(?:图像?|截图|截屏|画面|视觉).{0,10}(?:不|勿|禁止|免除)|(?:仅|只|纯).{0,12}(?:文字|文本)|(?:文字|文本)(?:即可|就|模式|足够|为准|优先)|(?:no|without|avoid|disable)(?:sending|using|any|all)?(?:images?|pictures?|screenshots?|vision)|text[-_]?only/iu
-  return !privateTask.test(text)&&!withoutImage.test(text)
+  return withoutImage.test(text)
 }
 function address(value:string){
   if(/^(?:4399|4399小游戏)$/u.test(value))return 'https://www.4399.com/'

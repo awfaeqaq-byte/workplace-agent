@@ -187,7 +187,13 @@ export function peerClient(root:string,endpoint:string|undefined,
     if(!box)throw new Offline(unavailable)
     return box
   }
-  const runtime=workRuntime<Binding>({read,save,sync,authorized,signal:stop.signal,claimManual,permitsWork,
+  const runtime=workRuntime<Binding>({read,save,sync,authorized,signal:stop.signal,permitsWork,
+    claimManual:(b,t,box)=>{
+      // Consume only the exact first match, in the same save as the manual
+      // investigation. Discarding the draft must never re-arm a fixed reply.
+      if(b.permit&&b.name&&matchPermit(b.permit,b.name,box.tickets,box.now)?.id===t.id)delete b.permit
+      claimManual(b,t,box)
+    },
     exclusive:fn=>serial(fn,true),
     reply:async(b,id,answer)=>{confirmed((await send('reply',{id,answer},b)).status)}
   },investigate)
@@ -321,6 +327,7 @@ export function peerClient(root:string,endpoint:string|undefined,
       if(box.now>=p.until||!box.peers.includes(p.from))return clear()
       const match=matchPermit(p,b.name,box.tickets,box.now,{includeHandled:true})
       if(match?.status!=='pending'){if(p.id||match)await clear();return}
+      if(b.work?.some(w=>w.id===match.id))return clear()
       // Bind before dispatch. A lost receipt may only retry this exact ticket.
       if(!p.id){p.id=match.id;await save(b)}
       if(!await active())return clear()

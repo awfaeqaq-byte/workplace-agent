@@ -21,8 +21,9 @@ const command=z.union([
   z.strictObject({...base,op:z.enum(['cancel','finish','pulse'])})
 ])
 type Current=(req:FastifyRequest,id:string)=>Promise<RoomView>
-type Write=(req:FastifyRequest,id:string,eventId:string,line:TranscriptLine)=>Promise<void>
-type Driver={
+type Write=(req:FastifyRequest,id:string,eventId:string,line:TranscriptLine,signal:AbortSignal)=>Promise<void>
+export type MacAudioDriver={
+  status?:typeof speechStatus
   list:()=>Promise<MeetingTarget[]>
   start:(target:MeetingTarget,speakerHints:boolean)=>ChildProcessWithoutNullStreams
   transcribe:typeof transcribeSpeech
@@ -30,7 +31,7 @@ type Driver={
   leaseMs:number
 }
 const run=promisify(execFile)
-const native:Driver={
+const native:MacAudioDriver={
   async list(){
     if(process.platform!=='darwin')fail(422,'应用听会需要 macOS 14.2 或更新版本。')
     const speech=speechStatus()
@@ -63,7 +64,7 @@ type Choice={target:MeetingTarget;until:number}
 
 // The signed app is a fixed local executable. There is no HTTP option for an
 // executable path, an arbitrary PID, an empty process list or global capture.
-export function registerMacAudio(app:FastifyInstance,current:Current,write:Write,driver:Driver=native){
+export function registerMacAudio(app:FastifyInstance,current:Current,write:Write,driver:MacAudioDriver=native){
   const choices=new Map<string,Map<string,Choice>>()
   let active:Session|undefined
   let closing=false
@@ -134,7 +135,7 @@ export function registerMacAudio(app:FastifyInstance,current:Current,write:Write
 }
 
 function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string,target:MeetingTarget,hints:boolean,
-  driver:Driver,validate:Current,write:Write,release:(session:Session)=>void):Session {
+  driver:MacAudioDriver,validate:Current,write:Write,release:(session:Session)=>void):Session {
   const id=room.id
   const child=driver.start(target,hints)
   const speakers=hints?new TencentSpeakers():undefined
@@ -170,7 +171,7 @@ function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string
         await validate(req,id)
         if(ended)return
         const at=Math.max(0,Math.min(14400000,started-Date.parse(room.started)+offset))
-        await write(req,id,randomUUID(),{source:'mac',at,text,...speaker?{speaker}:{}})
+        await write(req,id,randomUUID(),{source:'mac',at,text,...speaker?{speaker}:{}},abort.signal)
       }catch(error){
         const status=(error as {statusCode?:number}|null)?.statusCode
         end(status&&[401,403,404,409,410].includes(status)?'expired':'failed')
@@ -222,7 +223,7 @@ function listen(req:FastifyRequest,reply:FastifyReply,room:RoomView,lease:string
       if(ended)return
       verified=Date.now()
       if(!finishing)child.stdin.write('alive\n')
-      emit('pulse')
+      emit('pulse',live?frames.takeActivity():'')
     }).catch(()=>end('expired')).finally(()=>{checking=false})
   },driver.tickMs)
   timer.unref()

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {choose} from '../server/chat/assistant.ts'
+import {choose,route} from '../server/chat/assistant.ts'
 import type {Artifact,Desk,Source,Turn} from '../shared/chat.ts'
 
 // Candidate plans are deliberately supplied by the tests. No inference process,
@@ -209,4 +209,23 @@ test('对话选路 · 英文确认、否定、改稿和一般问答',()=>{
   }
   const revision=pick('Make it shorter.','general','answer',turn('sales','mail'))
   assert.deepEqual(revision,{desk:'sales',wantsText:true,move:false,isRevision:true})
+})
+
+test('同一个资料选择接口使用模型提议，明确选择仅对话时不读取业务资料',async()=>{
+  const signal=new AbortController().signal
+  const prior=turn('general')
+  prior.refs=[{id:'personal-1',title:'记忆',quote:'不可传给路由'}]
+  prior.text='不要向下一轮资料选择器转交这段私密请求'
+  const plan=await route({source:'auto',text:'核对一下那笔数字'},prior,signal,async (messages,passed,schema)=>{
+    assert.equal(passed,signal)
+    assert.ok(schema?.properties)
+    assert.doesNotMatch(JSON.stringify(messages),/私密请求|不可传给路由/)
+    return JSON.stringify({desk:'pricing',action:'answer'})
+  })
+  assert.equal(plan.desk,'pricing')
+  readOnly('核对一下那笔数字',plan)
+  assert.equal((await route({source:'general',text:'我是谁'},prior,signal,async()=>assert.fail('已明确选择来源'))).desk,'general')
+  for(const output of ['{"desk":"sales","action":"answer","extra":true}','{"desk":"sales","action":"answer","desk":"oa"}','{}']){
+    await assert.rejects(route({source:'auto',text:'核实一下'},undefined,signal,async()=>output),/模型未能选择任务/)
+  }
 })

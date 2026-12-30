@@ -134,3 +134,17 @@
   .pc-header .pc-pending{order:1;flex-basis:100%;text-align:left;min-height:26px;padding-left:44px}
   .pa-settings select{padding-inline:6px}
 }
+
+.peer-request{grid-column:1/-1;font-size:13px;color:var(--text)}
+.peer-request summary{cursor:pointer;color:var(--green);font-weight:550;padding-block:6px}
+.peer-request blockquote{background:var(--ho-soft);padding:10px 12px;border-radius:8px;margin:6px 0 0;user-select:all}
+.peer-request small{color:var(--muted)}
+.peer-mail .ho-item[hidden]{display:none}
+.peer-filter{display:flex;flex-wrap:wrap;gap:4px;margin-block:8px}
+.peer-filter button{padding:6px 10px;font-size:13px;min-height:34px;border-radius:8px;color:var(--text);font-variant-numeric:tabular-nums}
+.peer-filter button:hover{background:var(--ho-soft)}
+.peer-filter button[aria-pressed=true]{background:var(--light);color:var(--green);font-weight:600}
+@media(max-width:530px){
+  .peer-filter{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .peer-filter button{min-height:40px;padding-inline:3px}
+}

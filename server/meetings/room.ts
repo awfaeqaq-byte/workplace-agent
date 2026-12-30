@@ -2,12 +2,12 @@ import {createHash,randomUUID} from 'node:crypto'
 import {fail,type Client,type Context} from '../store.ts'
 import type {LiveJob} from '../../shared/live.ts'
 import {ownLocalJob} from '../../shared/meeting-guests.ts'
-import {sameMeetingObject} from '../../shared/meeting-desk.ts'
+import {matchesPreviousTime,meetingObjectLabel,sameMeetingObject} from '../../shared/meeting-desk.ts'
 import type {Sharing} from './guests.ts'
 import type {FeishuLine} from './feishu.ts'
 import type {TranscriptLine} from '../../shared/meeting-minutes.ts'
 import {markAutomaticMeeting,meetingDutyExists,promiseText,untouchedReminder} from './followup.ts'
-import {roomLimits,statements,wall,type RoomInvite,type RoomView,type RoomNote,type Statement} from '../../shared/meeting-room.ts'
+import {dayAt,roomLimits,statements,wall,type RoomInvite,type RoomView,type RoomNote,type Statement} from '../../shared/meeting-room.ts'
 
 type RecordRef={id:string;owner:string;subject:string;quote:string;due:string;stamp:string;rev:number;active:boolean}
 export type Room={
@@ -87,7 +87,7 @@ async function create(c:Client,s:Context,r:Room,item:Statement,at:string){
   const due=item.due!
   const id=randomUUID()
   const job:LiveJob={
-    id,goal:'会议后核对'+owner+'的'+subject+'事项。到约定时间提醒我核实进度和凭证。',urls:[],query:'',
+    id,goal:'会议后核对'+owner+'的'+meetingObjectLabel(quote,subject)+'事项。到约定时间提醒我核实进度和凭证。',urls:[],query:'',
     notes:noteText(r.view.id,id,owner,quote,due),reviewAt:due,everyMinutes:1440,
     status:'queued',createdAt:at,nextAt:at,runs:[],rev:1
   }
@@ -106,7 +106,8 @@ async function adjust(c:Client,r:Room,entry:RecordRef,item:Statement,at:string,r
   const j=await lock(c,entry.id)
   const note={jobId:entry.id,owner:entry.owner,subject:entry.subject,quote:item.quote}
   const retired=!j||j.status==='revoked'||j.status==='paused'
-  if(retired||j.rev<entry.rev||j.rev>entry.rev+2||stamp(j)!==entry.stamp||j.pendingDue||j.reviewedAt){
+  if(retired||j.rev<entry.rev||j.rev>entry.rev+2||stamp(j)!==entry.stamp||j.pendingDue||j.reviewedAt||
+    !revoke&&Date.parse(entry.due)<=Date.parse(at)){
     if(retired)entry.active=false
     return push(r,at,{...note,state:'conflict',detail:retired?'职责已暂停、撤销或删除。':'职责已由本人处理、发生变化或已到期，未覆盖原安排。请到职责中核对。'})
   }
@@ -133,14 +134,29 @@ async function handle(c:Client,s:Context,r:Room,item:Statement,at:string){
   if(item.kind==='reference')return related(c,r,item,at)
   if(item.kind==='ask')return push(r,at,{...note,state:'uncertain',detail:item.reason})
   const active=r.jobs.filter(j=>j.active)
-  const same=active.filter(j=>j.subject===subject||!subject&&item.kind==='adjust')
+  const label=subject&&meetingObjectLabel(quote,subject)
+  const same=active.filter(j=>{
+    if(!subject)return item.kind==='adjust'
+    if(j.subject!==subject)return false
+    const prior=meetingObjectLabel(j.quote,subject)
+    return label===subject||prior===subject||label===prior
+  })
   const own=same.filter(j=>j.owner===owner)
-  const collision=due&&active.find(j=>j.owner===owner&&j.subject!==subject&&j.due===due)
-  if(collision)return push(r,at,{...note,state:'conflict',detail:'同一时间已有「'+collision.subject+'」待核查，请确认优先顺序。'})
+  const collision=due&&active.find(j=>j.owner===owner&&j.due===due&&!same.includes(j))
+  if(collision)return push(r,at,{...note,state:'conflict',detail:'同一时间已有「'+meetingObjectLabel(collision.quote,collision.subject)+'」待核查，请确认优先顺序。'})
   if(item.kind!=='create'){
     const previous=own[0]
     if(own.length!==1||!sameMeetingObject(previous.quote,quote,subject))
       return push(r,at,{...note,state:'conflict',detail:'没有唯一匹配的原发言人和事项，未改动任何提醒。'})
+    // The sole automatic job may not be the last thing this speaker
+    // discussed. A proposal that needed review could also be the target.
+    if(!subject){
+      const last=r.view.notes.find(n=>n.owner===owner)
+      if(last?.jobId!==previous.id||last.state!=='created'&&last.state!=='changed')
+        return push(r,at,{...note,state:'conflict',detail:'请在更正时间时说明是哪一项核查，已保留原提醒。'})
+    }
+    if(!matchesPreviousTime(quote,dayAt(at),wall(previous.due).replace(' ','T')))
+      return push(r,at,{...note,state:'conflict',detail:'发言中的原时间与当前提醒不符，请核对最新安排。'})
     return adjust(c,r,previous,item,at)
   }
   if(same.length){

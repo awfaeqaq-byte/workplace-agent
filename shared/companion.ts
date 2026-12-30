@@ -42,12 +42,15 @@ export type CompanionSettings={
   collect:boolean
   decisions:boolean
   recall:boolean
+  // Existing local recall consent never grants access to an external model.
+  externalRecall?:boolean
   quiet:boolean
   from:string
   to:string
 }
 export type CompanionView={
   rev:number;items:MemoryItem[];settings:CompanionSettings;quiet:boolean;asOf:string
+  canShareRecall?:boolean
   lastAt?:string;nextAt?:string;timeZone:string;historyRev:number;removedTurns?:number;addedId?:string
   draft?:CompanionOrigin
 }

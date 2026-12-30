@@ -24,7 +24,7 @@ if(process.platform==='darwin')await withTestWorkbench(async({p,pairHome,root})=
   await Promise.race([resume.waitFor(),response.then(async r=>assert.fail('任务提前结束 '+await r.text()))])
   const canvas=p.locator('canvas[aria-label="浏览器实时画面"]')
   await canvas.waitFor()
-  await p.getByText('已暂停，请在云电脑里完成验证',{exact:true}).waitFor()
+  await p.getByRole('region',{name:'网页任务'}).getByText('已暂停，请在云电脑里完成验证',{exact:true}).waitFor()
   await p.getByRole('timer',{name:'剩余验证时间'}).waitFor()
   const progress=resume.locator('..')
   assert.ok(await progress.evaluate(node=>node.scrollWidth<=node.clientWidth+1))

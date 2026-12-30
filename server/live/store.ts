@@ -142,10 +142,16 @@ export async function saveReplyRun(c:Client,job:LiveJob,run:LiveRun,scheduled:Da
   delete job.error
   // A reply can satisfy a pending local retry. Cancel just that wake, not
   // the original periodic check, a changed file or another case deadline.
-  if(retry===scheduled.getTime()&&!pendingReview(job)&&job.periodAt)
+  if(retry===scheduled.getTime()&&earlyReview(job)!==retry&&job.periodAt)
     job.nextAt=new Date(watchDeadline(job,Date.parse(job.periodAt))).toISOString()
   else job.nextAt=scheduled.toISOString()
   await write(c,job)
+}
+
+// Case reminders belong to the person. An outstanding read, in contrast,
+// is valid only for the sources and authority in effect at that deadline.
+function clearFollowRetries(job:LiveJob){
+  for(const item of job.book?.cases??[])delete item.followRecovery
 }
 
 export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Captured):Promise<LiveState>{
@@ -238,6 +244,10 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
           delete job.approved
         // The editor submits the whole input. Omission must not leave an
         // earlier file permission or a one-time reminder active.
+        if(changedScope&&job.book?.cases.some(item=>item.followRecovery)){
+          clearFollowRetries(job)
+          refreshPending(job)
+        }
         if(input.reviewAt!==job.reviewAt||changedScope&&job.reviewRecovery){
           delete job.reviewedAt
           delete job.reviewRecovery
@@ -274,6 +284,7 @@ export async function applyLive(pool:Pool,s:Context,cmd:LiveCommand,capture?:Cap
           delete job.research
           delete job.pendingDue
           delete job.reviewRecovery
+          clearFollowRetries(job)
           delete job.periodAt
         }
         break
@@ -326,6 +337,7 @@ async function stopLostSource(c:Client,job:LiveJob,claim?:Claim){
   delete job.fileCheckAt
   if(pendingReview(job))delete job.reviewedAt
   delete job.reviewRecovery
+  clearFollowRetries(job)
   refreshPending(job)
   delete job.approved
   retireProofs(job,new Date().toISOString(),'文件来源已失效，需重新核对。')
