@@ -2,6 +2,8 @@ import { useEffect, useId, useState } from 'react'
 import { FileSpreadsheet, LockKeyhole, TriangleAlert } from 'lucide-react'
 import { Overlay } from './ui.tsx'
 import { openWorkbook, type Workbook, type SheetPreview } from './workbook.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './workbook.css'
 
 type Props = { file: File; onApply: (csv: string, sheetName: string) => void; onClose: () => void }
@@ -53,10 +55,10 @@ function Picker({ book, onApply, onClose }: Omit<Props, 'file'> & { book: Workbo
   return <>
     <div className="wb-choose">
       <label htmlFor={selectId}>工作表</label>
-      <select value={id} id={selectId} onChange={event => setSelection({ id: event.target.value })}>
-        <option value="">选择要导入的工作表</option>
-        {book.sheets.map(sheet => <option key={sheet.id} value={sheet.id}>{sheet.name}</option>)}
-      </select>
+      <NexusSelect value={id} id={selectId} onChange={event => setSelection({ id: event.target.value })}>
+        <NexusOption value="">选择要导入的工作表</NexusOption>
+        {book.sheets.map(sheet => <NexusOption key={sheet.id} value={sheet.id}>{sheet.name}</NexusOption>)}
+      </NexusSelect>
     </div>
     {!!book.hiddenCount && <p className="wb-meta">另有 {book.hiddenCount} 张隐藏工作表，未读取。</p>}
     {error ? <Notice text={error}/> : preview ? <Preview preview={preview}/> : id

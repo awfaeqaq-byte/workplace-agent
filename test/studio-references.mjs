@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {withTestWorkbench} from './meeting-server.mjs'
 import {launchPeer} from './studio-servers.mjs'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
 const peer=await launchPeer()
@@ -16,7 +18,7 @@ try{await withTestWorkbench(async({p,root,btn,api,out})=>{
   const source=p.getByLabel('本次资料',{exact:true})
   await p.goto(root+'/#/studio')
   await btn('核对交付承诺').click()
-  await p.getByLabel('使用的引擎',{exact:true}).selectOption('lab')
+  await nxSelectOption(p.getByLabel('使用的引擎',{exact:true}),'lab')
   await source.fill(note)
   await btn('交给管家').click()
   await btn('仅本次允许').click()

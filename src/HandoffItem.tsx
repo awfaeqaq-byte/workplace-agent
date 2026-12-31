@@ -4,6 +4,8 @@ import type {Actor} from '../shared/flows.ts'
 import {handoffLabels,type HandoffState,type Ticket} from '../shared/handoff.ts'
 import {HandoffReview} from './HandoffReview.tsx'
 import {Disclosure,role,time,type SendCommand} from './HandoffScope.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 type Props={
   item:Ticket;actor:Actor;state:HandoffState;send:SendCommand;busy:boolean;selected:boolean
@@ -123,10 +125,10 @@ export function HandoffItem({item:t,actor,state,send,busy,onDraft,selected,reply
       {inbound&&accepted&&!decision&&!preview&&onDraft&&<div className="ho-draft">
         <div className="ho-private"><LockKeyhole size={15}/><span>需要先调查？可带入问题和本岗资料，调查过程仅本岗可见。</span></div>
         <div className="ho-tools">
-          <select aria-label="选择本岗位资料" value={personal} onChange={e=>setPersonal(e.target.value)}>
-            <option value="">新建时再添加材料</option>
-            {jobs.filter(j=>j.hasNotes).map(j=><option key={j.id} value={j.id}>{j.goal}</option>)}
-          </select>
+          <NexusSelect aria-label="选择本岗位资料" value={personal} onChange={e=>setPersonal(e.target.value)}>
+            <NexusOption value="">新建时再添加材料</NexusOption>
+            {jobs.filter(j=>j.hasNotes).map(j=><NexusOption key={j.id} value={j.id}>{j.goal}</NexusOption>)}
+          </NexusSelect>
           <button className="btn" ref={startDraft} onClick={()=>reply.trim()?setDecision('draft'):void draft()}>生成私有调查草稿</button>
         </div>
       </div>}

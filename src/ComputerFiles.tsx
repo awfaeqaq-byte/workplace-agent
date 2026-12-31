@@ -4,6 +4,8 @@ import {fileName,textFile,type WorkspaceState} from '../shared/workspace.ts'
 import {maxText,comparisons,operations,type Recipe,type SavedFile} from '../shared/computer.ts'
 import {readTable} from '../shared/computer-table.ts'
 import {Confirm} from './ui.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './computer.css'
 
 type FilePreview={file:SavedFile;text:string}
@@ -161,16 +163,16 @@ function Builder({headers,file,enabled,idle,save,run}:{
     ...op==='count'?{}:column?{column}:{expression}}
   const json=JSON.stringify(program,null,2)
   const valid=(!filter||value.trim())&&(op==='count'||column||expression.trim())
-  const options=headers.map(h=><option key={h} value={h}>{h}</option>)
+  const options=headers.map(h=><NexusOption key={h} value={h}>{h}</NexusOption>)
   return <div className="cf-builder">
-    <label>分组<select aria-label="分组" value={groupBy} onChange={e=>setGroup(e.target.value)}><option value="">全部记录</option>{options}</select></label>
-    <label>统计方式<select value={op} onChange={e=>setOp(e.target.value as typeof op)}>{Object.entries(operations).map(([k,v])=>
-      <option key={k} value={k}>{v}</option>)}</select></label>
-    {op!=='count'&&<label>数值列<select value={column} onChange={e=>setColumn(e.target.value)}>{options}<option value="">自定义算式</option></select></label>}
-    <label>筛选列<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="">不筛选</option>{options}</select></label>
+    <label>分组<NexusSelect aria-label="分组" value={groupBy} onChange={e=>setGroup(e.target.value)}><NexusOption value="">全部记录</NexusOption>{options}</NexusSelect></label>
+    <label>统计方式<NexusSelect value={op} onChange={e=>setOp(e.target.value as typeof op)}>{Object.entries(operations).map(([k,v])=>
+      <NexusOption key={k} value={k}>{v}</NexusOption>)}</NexusSelect></label>
+    {op!=='count'&&<label>数值列<NexusSelect value={column} onChange={e=>setColumn(e.target.value)}>{options}<NexusOption value="">自定义算式</NexusOption></NexusSelect></label>}
+    <label>筛选列<NexusSelect value={filter} onChange={e=>setFilter(e.target.value)}><NexusOption value="">不筛选</NexusOption>{options}</NexusSelect></label>
     {op!=='count'&&!column&&<label className="cf-wide">算式<input placeholder="[单价] * [数量]" value={expression} onChange={e=>setExpression(e.target.value)}/></label>}
-    {filter&&<><label>条件<select value={cmp} onChange={e=>setCmp(e.target.value as typeof cmp)}>{Object.entries(comparisons).map(([k,v])=>
-      <option key={k} value={k}>{v}</option>)}</select></label><label>筛选值<input value={value} onChange={e=>setValue(e.target.value)}/></label></>}
+    {filter&&<><label>条件<NexusSelect value={cmp} onChange={e=>setCmp(e.target.value as typeof cmp)}>{Object.entries(comparisons).map(([k,v])=>
+      <NexusOption key={k} value={k}>{v}</NexusOption>)}</NexusSelect></label><label>筛选值<input value={value} onChange={e=>setValue(e.target.value)}/></label></>}
     <div className="cf-task cf-wide">
       <label>导出 CSV，留空仅预览<input value={output} onChange={e=>setOutput(e.target.value)}/></label>
       <button className="btn primary" disabled={!valid||!idle||!!output.trim()&&!/\.csv$/i.test(output.trim())} onClick={()=>void run(program,output)}>运行分析</button>

@@ -59,27 +59,33 @@ function Case({c,job,submit,busy}:Pick<Props,'job'|'submit'|'busy'>&{c:Mission})
       ...(timed?{followAt:new Date(date).toISOString()}:{}),...(action==='close'?{receipt:receipt.trim()}:{})})
     if(ok){expand(undefined);setReceipt('')}
   }
+  const schedule=times?meetingTimes(c,job,times):[]
   return <div className="nb-case">
     <div className="live-line">
       <b>{tracking&&c.reminded?'待核凭证':names[c.state]}</b>
       <small>{when(c.proposedAt)}</small>
     </div>
     <p>{c.title}</p>
-    {job.bid&&<p className="live-fine">这张单只记录本人核查进度。办结不代表已提交确认函。</p>}
-    {job.bid&&job.runs[0]?.signal!==c.origin&&<p className="live-fine">本条依据已变化，请核对最新一轮结果。</p>}
-    {c.goal&&c.goal!==job.goal&&<p className="live-fine">原职责　{c.goal}</p>}
-    {times?meetingTimes(c,job,times).map(line=><p className="live-fine" key={line}>{line}</p>):
-      tracking&&c.followAt&&<p className="live-fine">{c.reminded?'已提醒':'复查'}　{when(c.followAt)}</p>}
-    {suggested&&<p className="live-fine">建议保留至 {when(c.expiresAt)}。接受后持续跟进，直至登记凭证。</p>}
+    {times?<p className="live-fine">{schedule.at(-1)}</p>:tracking&&c.followAt&&<p className="live-fine">{c.reminded?'已提醒':'复查'}　{when(c.followAt)}</p>}
     {c.receipt&&<div className="nb-receipt">本人登记　{c.receipt}</div>}
     <div className="actions-row">
       {(suggested||deferred||tracking)&&<button className={'btn '+(suggested?'primary':'')} disabled={busy}
         onClick={()=>{if(times)setDate(minute(times.current));expand('date')}}>
-        {tracking?'改期':suggested?'接受跟进':'重新跟进'}</button>}
-      {tracking&&!job.bid&&<a className="text-button" href={'#/bridge?job='+job.id+'&case='+c.key}>办理与对账<ArrowUpRight size={14}/></a>}
-      {tracking&&<button className="btn primary" disabled={busy} onClick={()=>expand('receipt')}>登记凭证</button>}
+        {tracking?'更改复查时间':suggested?'开始跟进':'重新跟进'}</button>}
+      {tracking&&<button className="btn primary" disabled={busy} onClick={()=>expand('receipt')}>记录完成结果</button>}
       {suggested&&<button className="text-button" disabled={busy} onClick={()=>void command('dismiss')}>忽略</button>}
-      <button className="text-button" onClick={()=>exportCase(c,job)}><Download size={14}/>核查单</button>
+      <details className="nb-case-more">
+        <summary>办理与核查 <ChevronDown size={14}/></summary>
+        <div className="nb-case-meta">
+          {schedule.slice(0,-1).map(line=><p className="live-fine" key={line}>{line}</p>)}
+          {job.bid&&<p className="live-fine">这张单只记录本人核查进度。办结不代表已提交确认函。</p>}
+          {job.bid&&job.runs[0]?.signal!==c.origin&&<p className="live-fine">本条依据已变化，请核对最新一轮结果。</p>}
+          {c.goal&&c.goal!==job.goal&&<p className="live-fine">原职责　{c.goal}</p>}
+          {suggested&&<p className="live-fine">建议保留至 {when(c.expiresAt)}。接受后持续跟进，直至登记凭证。</p>}
+          {tracking&&!job.bid&&<a className="text-button" href={'#/bridge?job='+job.id+'&case='+c.key}>办理与对账<ArrowUpRight size={14}/></a>}
+          <button className="text-button" onClick={()=>exportCase(c,job)}><Download size={14}/>查看核查单</button>
+        </div>
+      </details>
     </div>
     {expanded&&<div className="nb-editor">
       {expanded==='date'?<label>下次复查<input type="datetime-local" value={date} onChange={e=>setDate(e.target.value)}/></label>:
@@ -87,7 +93,7 @@ function Case({c,job,submit,busy}:Pick<Props,'job'|'submit'|'busy'>&{c:Mission})
       {problem&&<p role="alert">{problem}</p>}
       <div className="actions-row">
         <button className="btn primary" disabled={busy} onClick={()=>void command(expanded==='receipt'?'close':tracking?'reschedule':suggested?'accept':'reopen')}>
-          {expanded==='date'?'确认复查时间':'确认办结'}</button>
+          {expanded==='date'?'确认复查时间':'确认完成'}</button>
         <button className="text-button" onClick={()=>expand(undefined)}>取消</button>
       </div>
     </div>}
@@ -103,38 +109,45 @@ export function Notebook(props:Props){
   const update=(text:string)=>void submit({op:'remember',id:job.id,rev:job.rev,note:text.trim()})
   return <>
     <section className="panel nb-panel">
-      <div className="live-line"><h2><ClipboardList size={18}/>待跟进</h2><b>{open.length}</b></div>
-      {open.length===0&&<p className="live-fine">有需要核查的发现时，管家会在这里准备建议。</p>}
-      {open.map(c=><Case key={c.key+c.changedAt} c={c} {...props} busy={busy}/>)}
+      <div className="live-line"><h2><ClipboardList size={18}/>下一步</h2><b>{open.length}</b></div>
+      {open.length===0&&<p className="live-fine">需要核查的事项会出现在这里。</p>}
+      {open.slice(0,1).map(c=><Case key={c.key+c.changedAt} c={c} {...props} busy={busy}/>)}
+      {open.length>1&&<details><summary>其余 {open.length-1} 项待办 <ChevronDown size={15}/></summary>
+        {open.slice(1).map(c=><Case key={c.key+c.changedAt} c={c} {...props} busy={busy}/>)}
+      </details>}
       {closed.length>0&&<details><summary>已处理 {closed.length} 项 <ChevronDown size={15}/></summary>
         {closed.map(c=><Case key={c.key} c={c} {...props} busy={busy}/>)}
       </details>}
-      {correspondents.some(a=>a===actor)&&<>
+      {correspondents.some(a=>a===actor)&&<details><summary>请其他岗位协助 <ChevronDown size={15}/></summary>
         <a href={'#/handoff?job='+job.id} className="text-button"><Users size={15}/>请其他岗位核查 <ArrowUpRight size={14}/></a>
         <HandoffReplies sessionRev={sessionRev} job={job.id}/>
-      </>}
+      </details>}
     </section>
-    <section className="panel nb-panel">
-      <h2><BookOpenCheck size={18}/>这项职责的记忆</h2>
-      <p className="live-fine">已核查 {b?.checks||0} 轮 · {b?.silent||0} 轮无新提醒 · {b?.entries.length||0} 条记录</p>
-      {b?.pinned&&<div className="nb-receipt">已固定　{b.pinned}</div>}
-      {!job.bid&&<details>
-        <summary>固定核查口径 <ChevronDown size={15}/></summary>
-        <div className="nb-editor">
-          <label>本人确认的条件<textarea rows={3} value={note} maxLength={700} onChange={e=>setNote(e.target.value)} placeholder="例如，停机时长超过 25 分钟"/></label>
-          <p className="live-fine">本职责的工具会解析可识别的数字阈值。请检查生成的规则，修改后需重新审批工具。</p>
-          <div className="actions-row">
-            <button className="btn" disabled={busy||!note.trim()||note.trim()===b?.pinned} onClick={()=>update(note)}><Check size={14}/>保存口径</button>
-            {b?.pinned&&<button className="text-button" disabled={busy} onClick={()=>{setNote('');update('')}}>清除口径</button>}
-          </div>
+    <section className="panel nb-panel nb-memory">
+      <details>
+        <summary><h2><BookOpenCheck size={18}/>职责记录与核查口径</h2><span className="live-fine">{b?.checks||0} 轮 · {b?.entries.length||0} 条记录 <ChevronDown size={15}/></span></summary>
+        <div className="nb-memory-body">
+          <p className="live-fine">已核查 {b?.checks||0} 轮 · {b?.silent||0} 轮无新提醒 · {b?.entries.length||0} 条记录</p>
+          {b?.pinned&&<div className="nb-receipt">已固定　{b.pinned}</div>}
+          {!job.bid&&<details>
+            <summary>固定核查口径 <ChevronDown size={15}/></summary>
+            <div className="nb-editor">
+              <label>本人确认的条件<textarea rows={3} value={note} maxLength={700} onChange={e=>setNote(e.target.value)} placeholder="例如，停机时长超过 25 分钟"/></label>
+              <p className="live-fine">本职责的工具会解析可识别的数字阈值。请检查生成的规则，修改后需重新审批工具。</p>
+              <div className="actions-row">
+                <button className="btn" disabled={busy||!note.trim()||note.trim()===b?.pinned} onClick={()=>update(note)}><Check size={14}/>保存口径</button>
+                {b?.pinned&&<button className="text-button" disabled={busy} onClick={()=>{setNote('');update('')}}>清除口径</button>}
+              </div>
+            </div>
+          </details>}
+          {!!b?.entries.length&&<details><summary>关键记录 <ChevronDown size={15}/></summary>
+            {b.entries.map((e,i)=><div key={i} className="nb-log"><small>{when(e.at)}</small>{e.text}</div>)}
+          </details>}
+          {!!b?.samples?.length&&<details><summary>已积累 {b.samples.length} 份不同快照 <ChevronDown size={15}/></summary>
+            {b.samples.map(s=><div key={s.id} className="nb-log"><small>{when(s.at)}</small>{s.values.map(v=>v.label+' '+v.value+v.unit).join(' · ')}</div>)}
+          </details>}
         </div>
-      </details>}
-      {!!b?.entries.length&&<details><summary>关键记录 <ChevronDown size={15}/></summary>
-        {b.entries.map((e,i)=><div key={i} className="nb-log"><small>{when(e.at)}</small>{e.text}</div>)}
-      </details>}
-      {!!b?.samples?.length&&<details><summary>已积累 {b.samples.length} 份不同快照 <ChevronDown size={15}/></summary>
-        {b.samples.map(s=><div key={s.id} className="nb-log"><small>{when(s.at)}</small>{s.values.map(v=>v.label+' '+v.value+v.unit).join(' · ')}</div>)}
-      </details>}
+      </details>
     </section>
   </>
 }

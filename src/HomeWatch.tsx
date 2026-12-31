@@ -12,6 +12,8 @@ import {workspaceOwner} from './workspace-intent.ts'
 import {productionSample} from './workspace-samples.ts'
 import {request} from './live-request.ts'
 import {badgeChanged} from './live-badges.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './home-watch.css'
 
 type Props={
@@ -72,13 +74,13 @@ function WatchEditor({goal:original,minutes,meeting,busy,start,onClose}:EditorPr
           <label>跟进目标<textarea rows={2} maxLength={300} value={goal} placeholder="要跟进什么？何时提醒你？"
             onChange={e=>{setGoal(e.target.value);if(chosen==='calendar')setPeriod(undefined)}}/></label>
           <div>
-            <label>复查频率<select value={period} onChange={e=>setPeriod(e.target.value)}>
-              <option disabled value="">请核对时间</option>
-              {plan.calendar&&<option value="calendar">{calendarLabel(plan.calendar)}</option>}
+            <label>复查频率<NexusSelect value={period} onChange={e=>setPeriod(e.target.value)}>
+              <NexusOption disabled value="">请核对时间</NexusOption>
+              {plan.calendar&&<NexusOption value="calendar">{calendarLabel(plan.calendar)}</NexusOption>}
               {[...new Set([60,1440,10080,minutes??plan.minutes])].filter(n=>n>0).map(n=>
-                <option key={n} value={String(n)}>{interval(n)}</option>)}
-              <option value="custom">自定义间隔</option>
-            </select></label>
+                <NexusOption key={n} value={String(n)}>{interval(n)}</NexusOption>)}
+              <NexusOption value="custom">自定义间隔</NexusOption>
+            </NexusSelect></label>
             {period==='custom'&&<label>间隔分钟数<input type="number" min={1} max={10080} step={1}
               required value={custom} onChange={e=>setCustom(e.target.value)}/></label>}
           </div>

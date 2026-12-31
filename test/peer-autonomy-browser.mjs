@@ -14,6 +14,8 @@ import {chromium} from 'playwright'
 import {openHub} from '../server/peers/hub.ts'
 import {peerClarification,peerFollowUps} from '../shared/peer-autonomy.ts'
 import {workspaceStamp} from '../shared/workspace-stamp.ts'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 const host='127.0.0.1',endpoint='/v1/chat/peers'
 const ticket=(box,id)=>box.tickets.find(item=>item.id===id)
@@ -132,7 +134,7 @@ console.log(JSON.stringify({type:'turn.completed'}))
     }
     async function ask(question,followUp){
       await compose.fill(question)
-      if(followUp)await page.getByLabel('自动追问',{exact:true}).selectOption(followUp)
+      if(followUp)await nxSelectOption(page.getByLabel('自动追问',{exact:true}),followUp)
       await button(page,'预览发送').click()
       if(followUp)await page.getByRole('dialog').getByText(peerFollowUps[followUp],{exact:true}).waitFor()
       const cmd=await submit('确认发送问题','ask')
@@ -163,7 +165,7 @@ console.log(JSON.stringify({type:'turn.completed'}))
     const fits=element=>element.scrollWidth<=element.clientWidth+1
     assert.ok(await b.page.getByRole('log').evaluate(fits),'窄屏对话无需横向滚动')
     await button(message,'交给管家').click()
-    await b.page.getByLabel('允许自动答复的范围').selectOption('both')
+    await nxSelectOption(b.page.getByLabel('允许自动答复的范围'),'both')
     await b.page.getByLabel('同时处理这条来信').check()
     await button(b.page,'预览授权').click()
     assert.ok(await b.page.getByRole('dialog').evaluate(fits),'窄屏授权预览无需横向滚动')

@@ -7,6 +7,8 @@ import {readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {chromium} from 'playwright'
 import {build} from 'vite'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 const result=await build({configFile:false,logLevel:'silent',publicDir:false,
   define:{'process.env.NODE_ENV':JSON.stringify('production')},
@@ -105,6 +107,7 @@ try{
   const btn=name=>p.getByRole('button',{name,exact:true})
   const msg=p.getByLabel('给管家发消息')
   assert.match(await p.locator('.nx-model-issue summary').innerText(),/未配置本机模型/)
+  assert.equal(await p.locator('.nx-agent-activity [data-stage=understand]').getAttribute('data-state'),'blocked')
   assert.equal(await p.locator('#nx-codex-scope').count(),0)
   const toggle=()=>p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
   const back=async()=>{await p.goto(origin+'/#/assistant');await msg.waitFor()}
@@ -126,10 +129,10 @@ try{
   assert(await btn('核对跟进设置').isDisabled())
   assert.match(await p.getByRole('alert').innerText(),/删减 7 字/)
   await watch.fill('复核产线报价')
-  await p.getByLabel('复查周期').selectOption('10080')
+  await nxSelectOption(p.getByLabel('复查周期'),'10080')
   await p.getByRole('button',{name:/设备运行与报价/}).click()
   await btn('撤销替换').click()
-  assert.equal(await p.getByLabel('复查周期').inputValue(),'10080')
+  assert.equal(await p.getByLabel('复查周期').getAttribute('data-value'),'10080')
   await fits(p,320,625)
   await btn('核对跟进设置').click()
   await p.locator('#lv-goal').waitFor()
@@ -149,6 +152,7 @@ try{
   // The user owns their text and the selected data scope. Inputs are never sent by a shortcut card.
   chat.engine.state='ready'
   await back()
+  assert.equal(await p.locator('.nx-agent-activity [data-stage=understand]').getAttribute('data-state'),'idle')
   await msg.fill('正在编写')
   await selectSource(p,'general')
   await p.getByRole('button',{name:/跟进老客户/}).click()
@@ -191,6 +195,8 @@ try{
   await msg.fill('核对交期')
   await btn('发送消息').click()
   await btn('停止生成').waitFor()
+  assert.equal(await p.locator('.nx-turn .nx-agent-activity [data-stage=understand]').getAttribute('data-state'),'active')
+  assert.equal(await p.locator('.nx-turn .nx-agent-activity [data-stage=tools]').getAttribute('data-state'),'idle')
   await msg.fill('下一条提问')
   hold.resolve();hold=undefined
   await btn('核对记录').waitFor()
@@ -215,13 +221,13 @@ try{
   await openChatMenu(p)
   await btn('持续跟进').click()
   await watch.fill('只在本设备恢复')
-  await p.getByLabel('复查周期').selectOption('60')
+  await nxSelectOption(p.getByLabel('复查周期'),'60')
   offline=true;await toggle()
   await btn('重新连接').waitFor()
   offline=false;await btn('重新连接').click()
   await watch.waitFor()
   assert.equal(await watch.inputValue(),'只在本设备恢复')
-  assert.equal(await p.getByLabel('复查周期').inputValue(),'60')
+  assert.equal(await p.getByLabel('复查周期').getAttribute('data-value'),'60')
   session.localScope='another-device'
   await toggle()
   await msg.waitFor()

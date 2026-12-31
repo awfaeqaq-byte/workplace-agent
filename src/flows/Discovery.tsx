@@ -5,6 +5,8 @@ import type { FlowProps } from '../../shared/flows.ts'
 import { useState } from 'react'
 import { Confirm } from '../ui.tsx'
 import type { DiscoveryView } from '../../server/flows/discovery.ts'
+import {NexusSelect,NexusOption} from '../NexusSelect.tsx'
+
 import './discovery.css'
 
 type Props=FlowProps<DiscoveryView>
@@ -108,12 +110,12 @@ function Checks(props:Props){
   return <section className="panel nd-check">
     <div className="nd-title"><h3 className="section-title"><FileSearch size={18}/>项目核查</h3><span className="nd-scope">委托至 {data.expires}</span></div>
     {data.director ? <div className="nd-inputs">
-      <label>委托权限<select value={data.scope} disabled={busy} onChange={e=>void send({op:'scope',scope:e.currentTarget.value})}>
-        {scopes.map(([id,title])=><option key={id} value={id}>{title}</option>)}
-      </select></label>
-      <label>材料情景<select value={data.source??''} disabled={busy} onChange={e=>void send({op:'source',source:e.currentTarget.value})}>
-        {sources.map(([id,title])=><option key={id} value={id}>{title}</option>)}
-      </select></label>
+      <label>委托权限<NexusSelect value={data.scope} disabled={busy} onChange={e=>void send({op:'scope',scope:e.currentTarget.value})}>
+        {scopes.map(([id,title])=><NexusOption key={id} value={id}>{title}</NexusOption>)}
+      </NexusSelect></label>
+      <label>材料情景<NexusSelect value={data.source??''} disabled={busy} onChange={e=>void send({op:'source',source:e.currentTarget.value})}>
+        {sources.map(([id,title])=><NexusOption key={id} value={id}>{title}</NexusOption>)}
+      </NexusSelect></label>
     </div> : <p className="nd-tag"><LockKeyhole size={14}/> {grant}</p>}
     <div className="nd-search">
       <div><Globe2 size={16}/><span>{data.words ?? '不会发起外查'}</span></div>

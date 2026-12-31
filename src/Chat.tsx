@@ -37,6 +37,7 @@ import {useOpeningDraft} from './use-opening-draft.ts'
 import {hasMeetingAccess} from '../shared/meeting-links.ts'
 import './chat.css'
 import {HomeActivity,HomeIntro,HomeStart,useHomeOverview,type WorkItem} from './Home.tsx'
+import {AgentActivity} from './AgentActivity.tsx'
 import {homeAction,runtimeView,workFromLink,type RuntimeView,type HomeWork} from './home-action.ts'
 
 const computerLink=()=>new URLSearchParams(location.hash.split('?')[1]).get('computer')==='1'
@@ -50,7 +51,7 @@ type Transfer={mode:Exclude<ChatMode,'chat'>|'review'|'meeting';goal:string;minu
 type Operation='save'|'reset'|'send'|'check'
 type Notice={message:string;recover?:ComposerDraft;check?:boolean;undo?:ComposerDraft}
 const headings={
-  chat:'今天想先办哪件事？',
+  chat:'和管家继续处理工作',
   watch:'有什么需要我持续关注？',
   studio:'想把哪件事交给我做？',
 }
@@ -735,7 +736,7 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
           onClick={()=>changeWork('home')}><House size={17}/></button>}
         {view.turns.length>0&&!empty&&<button type="button" className="nx-find-button" ref={findButton} aria-label="查找当前对话" aria-pressed={find}
           title="查找当前对话" onClick={()=>setFind(!find)}><TextSearch size={17}/></button>}
-        {canUseMac&&<button type="button" className="ld-entry" disabled={disabled} aria-label="云电脑" aria-pressed={desktopShown} title={desktopShown?'收起云电脑':'打开管家的云电脑'}
+        {canUseMac&&!(home&&empty&&!desktopShown)&&<button type="button" className="ld-entry" disabled={disabled} aria-label="云电脑" aria-pressed={desktopShown} title={desktopShown?'收起云电脑':'打开管家的云电脑'}
           onClick={desktopShown?hideDesktop:openDesktop}><MonitorCog size={16}/><span>云电脑</span></button>}
         {(!canUseMac||computer||pane)&&<button type="button" className="nx-computer-toggle" disabled={!computer&&!pane&&disabled}
           aria-label={pane?'收起电脑':computer?'查看电脑':canUseMac?'网页工作区':'使用电脑'}
@@ -747,7 +748,8 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
         {(view.turns.length>0||desktopLines.length>0)&&!empty&&<button onClick={()=>setReset(true)} disabled={disabled} className="nx-reset" aria-label="新对话" title="新对话"><SquarePen size={15}/><span>新对话</span></button>}
       </div>
     </div>
-    {!empty&&<ChatHistory openDesktop={canUseMac?openDesktop:undefined} work={task} desktopLines={desktopLines} desktopShown={desktopShown} livePage={desktopShown&&!!desktopView} feedHere={feedHere} turns={view.turns} pending={pending} edits={edits} edit={edit} save={save}
+    {!empty&&<ChatHistory openDesktop={canUseMac?openDesktop:undefined} work={task} desktopLines={desktopLines} desktopShown={desktopShown} livePage={desktopShown&&!!desktopView} feedHere={feedHere} turns={view.turns} pending={pending}
+      activity={pending?<AgentActivity engine={engine} pending={pending} compact/>:undefined} edits={edits} edit={edit} save={save}
       watch={canWatch?setComparison:undefined} openDesktopDraft={canUseMac&&!view.expired?openDesktopDraft:undefined}
       find={find} closeFind={()=>{setFind(false);findButton.current?.focus()}}
       webState={workspaceOffline?null:workspace} webReady={!team&&!workspace?.fileOnly&&engine.provider==='codex'&&engine.state!=='missing'&&mode==='chat'&&(computer||source==='auto')}
@@ -756,6 +758,7 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
     <div className={empty?'nx-welcome':'nx-dock'}><div className="nx-center">
       {empty&&home&&!computer?<HomeIntro open={openWork} attention={overview.attention}
         resume={view.turns.length?()=>setLanding(false):undefined}/>:empty&&<div className="nx-hello">{mark(39)}<h1>{computer?'想让我用电脑做什么？':headings[mode]}</h1></div>}
+      {empty&&!home&&!computer&&<p className="nx-intro-copy">告诉我你想完成什么。管家会按需调用资料与工具，再把过程和结果交给你核对。</p>}
       {view.expired&&empty&&<p className="nx-expired">引用的资料或授权已更新，旧对话已隐藏。可以按最新资料重新提问。</p>}
       {!live&&!work&&!computer&&!desktopShown&&!disabled&&notices.message}
       {(notice||held&&!disabled)&&<div className="nx-alert nx-draft-alert" role={!notice||notice.undo?'status':'alert'}>
@@ -777,7 +780,7 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
         {home?<button onClick={()=>openWork({kind:'peers',goal:''})}>查看小组回执</button>:<a href="#/handoff?peers=1">查看小组回执</a>}
         <button type="button" aria-label="关闭委托回执" onClick={()=>setReceipt(undefined)}><X size={14}/></button>
       </div>}
-      <ChatComposer conversation={imageScope} webWorkspace={canUseMac&&!pane}
+      <ChatComposer conversation={imageScope} webWorkspace={canUseMac&&!pane} openDesktop={canUseMac?openDesktop:undefined}
         agency={!disabled&&!unsaved&&!computer&&!pane&&!delegation&&!meeting&&!web&&!action&&!briefPeriod&&!view.expired&&mode==='chat'&&
           <AgencyChoose text={text} revision={sessionRev}/>}
         home={home} progressQuery={progressQuery} desktopShown={desktopShown} desktopAction={inspectDesktop} browserPreview={gesture&&gesturePreview(gesture,choice)} action={action} openWork={openWork} delegation={!!delegation} period={briefPeriod} text={text} source={source} mode={mode} minutes={minutes} team={team} empty={empty} computer={computer} web={web}
@@ -787,6 +790,7 @@ export function Chat({home=false,runtime,team,localDesktop,desktopAgent,data,ses
         setMode={next=>{setMode(next);focus()}} setMinutes={setMinutes} toggleComputer={toggleComputer}
         retrying={retrying} retry={()=>{setRetrying(true);setRetry(n=>n+1)}} stop={()=>void stop()} submit={submit} fill={fill}
         reviewAddress={blocked?undefined:reviewAddress} reviewWeb={()=>leaveWithDraft({mode:'review',goal:text,stamp})}/>
+      {empty&&!home&&!computer&&<AgentActivity engine={engine}/>}
       {home&&empty&&!computer&&<HomeStart overview={overview} open={openWork} fill={s=>{setMode('chat');fill(s)}}
         showPeers={engine.provider==='codex'}/>}
     </div></div>

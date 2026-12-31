@@ -2,6 +2,8 @@ import {useEffect, useState} from 'react'
 import {Bell, Check, CheckCheck, CircleAlert, Clock3, FileCheck2, FileText, LockKeyhole, Mail, Pause, Play, Repeat2, RotateCcw, Scale, ShieldCheck, ShieldOff, SkipForward, Video} from 'lucide-react'
 import type {FlowProps} from '../../shared/flows.ts'
 import type {MeetingView} from '../../server/flows/meeting.ts'
+import {NexusSelect,NexusOption} from '../NexusSelect.tsx'
+
 import './business.css'
 
 type ActiveMeeting = Extract<MeetingView, {revoked:false}>
@@ -60,9 +62,9 @@ function MeetingDesk({data:d, actor, busy, send}: FlowProps<ActiveMeeting>) {
       </div>
       {director && <div className="bx-row bx-rule bx-attendance">
         <label className="bx-inline">会议样本
-          <select aria-label="选择会议样本" disabled={busy} value={d.sample} onChange={e=>restart({sample:e.target.value})}>
-            {Object.entries(samples).map(([id,name])=><option value={id} key={id}>{name}</option>)}
-          </select>
+          <NexusSelect aria-label="选择会议样本" disabled={busy} value={d.sample} onChange={e=>restart({sample:e.target.value})}>
+            {Object.entries(samples).map(([id,name])=><NexusOption value={id} key={id}>{name}</NexusOption>)}
+          </NexusSelect>
         </label>
         {(['sales','legal','consent'] as const).map(key=><label className="bx-check" key={key}>
           <input type="checkbox" disabled={busy} checked={key==='consent' ? d.consent : d.invited?.[key] ?? false}

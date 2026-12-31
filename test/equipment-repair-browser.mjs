@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {withTestWorkbench} from './meeting-server.mjs'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
 const sample=(await readFile('docs/examples/equipment-inspection.csv','utf8')).trim()
@@ -27,7 +29,7 @@ await withTestWorkbench(async({root,p,btn,api,settled,clip})=>{
     await field('维修报价有效至').fill(future)
     assert.equal(await field('新机报价有效至').count(),undated?1:0)
     if(undated)await field('新机报价有效至').fill(future)
-    await field('修后效果依据').selectOption('history')
+    await nxSelectOption(field('修后效果依据'),'history')
     await field('效果可维持月数').fill('24')
     assert.equal(await result.count(),0)
     await checkbox.check()
@@ -52,8 +54,15 @@ await withTestWorkbench(async({root,p,btn,api,settled,clip})=>{
   }
   const dialog=p.getByRole('dialog',{name:'设备巡检试查'})
   const pick=(scope,name)=>scope.getByRole('group',{name:'选择设备'}).getByRole('button',{name})
+  const revealLiveRepair=async()=>{
+    const analysis=p.locator('.live-results .live-analysis').first()
+    if(await analysis.getAttribute('open')===null)await analysis.locator(':scope > summary').click()
+    const report=p.locator('.live-results .nx-find-report').first()
+    if(await report.getAttribute('open')===null)await report.locator(':scope > summary').click()
+  }
   await p.goto(root+'/#/today')
   await p.getByRole('button',{name:/今天先检查哪台设备/}).click()
+  await p.locator('.it-summary .nx-find-report > summary').click()
   await open.waitFor()
   assert.equal(await open.getAttribute('aria-expanded'),'false')
   assert.equal(calls.length,1)
@@ -114,6 +123,7 @@ await withTestWorkbench(async({root,p,btn,api,settled,clip})=>{
   const {reportInput}=await import('../server/kernel/store.ts')
   const legacy=JSON.parse(JSON.stringify(job,(field,v)=>field==='costBasis'?undefined:v))
   for(const review of [true,false])assert.equal(reportInput(job,review),reportInput(legacy,review))
+  await revealLiveRepair()
   await open.waitFor()
   const sent=calls.length
   const jobBefore=JSON.stringify(job.runs[0].discovery)
@@ -134,6 +144,7 @@ await withTestWorkbench(async({root,p,btn,api,settled,clip})=>{
   assert.equal(board.tickets.length,0)
   assert.doesNotMatch(JSON.stringify(board),/costBasis|keepMonthly|replacementMonthly|replacementNet|12345\.67|AX-06/)
   await p.reload()
+  await revealLiveRepair()
   await open.click()
   assert.equal(await field('维修报价').inputValue(),'')
   await field('维修报价').fill('12345.67')
@@ -142,6 +153,7 @@ await withTestWorkbench(async({root,p,btn,api,settled,clip})=>{
   await btn('保存并重新调查').click()
   await settled(j=>j.id===job.id&&j.runs.length===2)
   await p.locator('.live-history').getByText('最近 2 轮').waitFor()
+  await revealLiveRepair()
   assert.equal(await open.getAttribute('aria-expanded'),'false')
   await open.click()
   assert.equal(await field('维修报价').inputValue(),'')

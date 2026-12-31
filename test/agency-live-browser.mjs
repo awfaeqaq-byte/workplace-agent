@@ -8,6 +8,8 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 await using temp=await mkdtempDisposable(join(tmpdir(),'nexus-agency-e2e-'))
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
@@ -101,7 +103,7 @@ try{
   assert.equal(await confirm.isDisabled(),true)
   const consent=scope.getByRole('checkbox',{name:/我有权使用/})
   await consent.check()
-  await scope.getByRole('combobox').selectOption('finance')
+  await nxSelectOption(scope.getByRole('combobox'),'finance')
   assert.equal(await consent.isChecked(),false,'接收方变化必须重新确认')
   assert.equal(requests.length,0)
   await scope.getByRole('checkbox',{name:/前台活动区间/}).check()
@@ -196,7 +198,7 @@ try{
   assert.equal(await mode.inputValue(),'version')
   assert.equal(await ruleInput.count(),0)
   await answer.fill('本版补充信息 E-372。')
-  await mode.selectOption('replace')
+  await nxSelectOption(mode,'replace')
   assert.equal(await ruleInput.inputValue(),'')
   await ruleInput.fill('按行号排序。')
   assert.equal(await submit.isDisabled(),true)
@@ -219,7 +221,7 @@ try{
   assert.match(JSON.stringify(requests.slice(prior)),/按登记日期排序/)
   assert.doesNotMatch(JSON.stringify(requests.slice(prior)),/P-614|E-372/)
   await answer.fill('新口径从本版生效。')
-  await mode.selectOption('replace')
+  await nxSelectOption(mode,'replace')
   await ruleInput.fill('按验收日期排序。')
   await remember.check()
   choices.push({op:'read_source'},{op:'sleep'})

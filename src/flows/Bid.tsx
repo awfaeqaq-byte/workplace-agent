@@ -5,6 +5,8 @@ import { ArrowRight, BadgeCheck, CalendarClock, Check, Clock3, Download, FileChe
 import type { FlowProps } from '../../shared/flows.ts'
 import type { BidDesk, State } from '../../server/flows/bid.ts'
 import { Journey } from './Oa.tsx'
+import {NexusSelect,NexusOption} from '../NexusSelect.tsx'
+
 import './oa-bid.css'
 
 type Bid = Extract<BidDesk, {surface: 'desk'}>
@@ -172,9 +174,9 @@ function ReplayControls({d,run,busy}:{d:Bid;run:Execute;busy:boolean}) {
       {btn('verbal','仅有口述')}{btn('other','同事负责')}</>}
     {['lead','watch'].includes(d.phase) && btn('calendar', d.holiday ? '恢复周一办公' : '设周一放假')}
     {['watch','candidate'].includes(d.phase) && btn('error','模拟平台出错（' + d.errors + '/3）',{},d.control !== 'bot')}
-    {canCheck && <><select aria-label="模拟回执" value={outcome} onChange={e=>setOutcome(e.target.value)}>
-      {fixtures.map(([value,label])=><option value={value} key={value}>{label}</option>)}
-    </select>{btn('reconcile','按此结果对账',{outcome},d.control !== 'bot')}</>}
+    {canCheck && <><NexusSelect aria-label="模拟回执" value={outcome} onChange={e=>setOutcome(e.target.value)}>
+      {fixtures.map(([value,label])=><NexusOption value={value} key={value}>{label}</NexusOption>)}
+    </NexusSelect>{btn('reconcile','按此结果对账',{outcome},d.control !== 'bot')}</>}
     {d.version > 0 && !['manual','closed'].includes(d.phase) && btn('expire','推进到回函截止')}
   </>
 }

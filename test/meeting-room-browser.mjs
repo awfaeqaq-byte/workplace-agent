@@ -1,6 +1,8 @@
 import {withTestWorkbench} from './meeting-server.mjs'
 import assert from 'node:assert/strict'
 import {writeFile} from 'node:fs/promises'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 await withTestWorkbench(async({root,out,browser,p,api,btn,settled,clip,session})=>{
   const course=async()=> (await api('meetings')).room
@@ -10,9 +12,9 @@ await withTestWorkbench(async({root,out,browser,p,api,btn,settled,clip,session})
     return room
   }
   const send=async text=>{
-    await p.getByLabel('追加定稿字幕',{exact:true}).fill(text)
+    await p.getByLabel('追加字幕',{exact:true}).fill(text)
     await btn('送入本场').click()
-    await p.waitForFunction(()=>document.querySelector('[aria-label="追加定稿字幕"]')?.value==='')
+    await p.waitForFunction(()=>document.querySelector('[aria-label="追加字幕"]')?.value==='')
   }
   await p.addInitScript(()=>{
     window.micStarts=0
@@ -20,30 +22,30 @@ await withTestWorkbench(async({root,out,browser,p,api,btn,settled,clip,session})
     Object.defineProperty(window,'SpeechRecognition',{value:Fake,configurable:true})
   })
   await p.goto(root+'/#/meeting-desk')
-  await btn('设置邀请').click()
-  assert.ok(await btn('邀请入会').isDisabled())
   assert.equal(await course(),undefined)
   await api('meetings',{op:'invite',grant:{auto:true,consent:false}},422)
-  await p.locator('.mr').getByLabel(/已获准/).check()
-  await btn('邀请入会').click()
+  await p.getByText('其他参会方式',{exact:true}).click()
+  await p.getByRole('button',{name:/只用字幕/}).click()
+  await btn('开始记录').click()
   await send('许宁：我来核对合同，明天下午三点前给林岚意见。')
   assert.equal((await course()).notes[0].state,'suggested')
   assert.equal((await api('live')).jobs.length,0)
   await btn('结束接收，保留提醒').click()
-  await btn('邀请入会').waitFor()
+  await btn('开始记录').waitFor()
   const input={goal:'本地库存复核',notes:'库存量(件)\n22\n23\n22\n11',everyMinutes:1440,urls:[],query:''}
   await api('live',{op:'create',input})
   const original=await settled(j=>j.goal===input.goal)
   await p.reload()
-  await btn('设置邀请').click()
+  await p.getByText('高级设置',{exact:true}).click()
   const room=p.locator('.mr')
-  await room.locator('select').selectOption(original.id)
+  await nxSelectOption(room.locator('[role=combobox]'),original.id)
   await room.locator('input[type=text]').fill('库存表')
-  await room.getByLabel(/自动复查一次/).check()
-  await room.getByLabel(/允许为明确承诺/).check()
-  await room.getByLabel(/我已获准/).check()
+  await room.getByLabel(/复查一次/).check()
+  await room.getByLabel(/为明确承诺建提醒/).check()
   await clip('meeting-allow',room)
-  await btn('邀请入会').click()
+  await p.getByText('其他参会方式',{exact:true}).click()
+  await p.getByRole('button',{name:/只用字幕/}).click()
+  await btn('开始记录').click()
   await send('许宁：我来核对合同，明天下午三点前给林岚意见。\n周怡：如果收到资料，我明天下午四点核对报价。\n李然：我明天上午九点提交报告。')
   const live=await settled(j=>j.goal.includes('许宁'))
   assert.equal((await course()).created,1)
@@ -92,7 +94,7 @@ await withTestWorkbench(async({root,out,browser,p,api,btn,settled,clip,session})
   await clip('meeting-narrow',room.locator('.mr-notes'))
   await btn('撤销会议授权').click()
   await btn('确认撤销并暂停提醒').click()
-  await btn('邀请入会').waitFor()
+  await btn('开始记录').waitFor()
   const final=await course()
   assert.equal(final.state,'revoked')
   assert.equal((await api('live')).jobs.find(j=>j.id===live.id).status,'paused')

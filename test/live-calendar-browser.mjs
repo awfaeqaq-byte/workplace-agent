@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict'
 import {openChatMenu} from './chat-menu.mjs'
 import {withTestWorkbench} from './meeting-server.mjs'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
 await withTestWorkbench(async({root,p,api,btn,clip,settled})=>{
@@ -34,7 +36,7 @@ await withTestWorkbench(async({root,p,api,btn,clip,settled})=>{
   const verifyCalendar=async expected=>{
     await clock.waitFor()
     assert.equal(await clock.inputValue(),expected.at)
-    assert.equal(await timeZone.inputValue(),expected.timeZone)
+    assert.equal(await timeZone.getAttribute('data-value'),expected.timeZone)
     assert.equal(await minutes.count(),0)
     const selected=await p.locator('.lv-clock-days button').evaluateAll(nodes=>nodes.flatMap((n,i)=>n.getAttribute('aria-pressed')==='true'?[i+1]:[]))
     assert.deepEqual(selected,expected.weekdays)
@@ -52,7 +54,7 @@ await withTestWorkbench(async({root,p,api,btn,clip,settled})=>{
   assert.ok(await disabled())
   await btn('周三').click()
   await clock.fill('15:00')
-  await timeZone.selectOption('America/New_York')
+  await nxSelectOption(timeZone,'America/New_York')
   const custom={weekdays:[3],at:'15:00',timeZone:'America/New_York'}
   await verifyCalendar(custom)
   await goal.fill('每天上午8点查看更新，采用手动设定的时刻')
@@ -94,7 +96,7 @@ await withTestWorkbench(async({root,p,api,btn,clip,settled})=>{
   await btn('持续跟进').click()
   await p.getByLabel('填写跟进目标').fill(weekly)
   await p.getByText('每周三 15:00 · Asia/Shanghai',{exact:true}).last().waitFor()
-  await p.getByLabel('复查周期').selectOption('60')
+  await nxSelectOption(p.getByLabel('复查周期'),'60')
   await p.getByText(/已改用手选固定间隔/).waitFor()
   await fits(320)
   await btn('核对跟进设置').click()
@@ -130,7 +132,7 @@ await withTestWorkbench(async({root,p,api,btn,clip,settled})=>{
   await btn('自选星期').click()
   await btn('周三').click()
   await clock.fill('15:00')
-  await timeZone.selectOption('America/New_York')
+  await nxSelectOption(timeZone,'America/New_York')
   await verifyCalendar(custom)
   await p.locator('.lv-clock-next').getByText(/本机 .*Asia\/Shanghai/).waitFor()
   await btn('取消').click()
@@ -139,7 +141,7 @@ await withTestWorkbench(async({root,p,api,btn,clip,settled})=>{
   await verifyCalendar(plan)
   await btn('自选星期').click()
   await btn('周三').click()
-  await timeZone.selectOption('America/New_York')
+  await nxSelectOption(timeZone,'America/New_York')
   await clock.fill('15:00')
   await verifyCalendar(custom)
   assert.match(await summary.innerText(),/每周三 15:00.*America\/New_York/)
@@ -180,7 +182,7 @@ await withTestWorkbench(async({root,p,api,btn,clip,settled})=>{
   await btn('新建职责').click()
   await goal.fill(weekly)
   await btn('工作区文件').click()
-  await p.getByRole('combobox',{name:'工作区文件'}).selectOption(file.version)
+  await nxSelectOption(p.getByRole('combobox',{name:'工作区文件'}),file.version)
   const grant=p.getByRole('checkbox',{name:/允许本职责持续只读/})
   await grant.check()
   assert.ok(!await disabled())
@@ -188,7 +190,7 @@ await withTestWorkbench(async({root,p,api,btn,clip,settled})=>{
   assert.ok(!await grant.isChecked())
   assert.ok(await disabled())
   await grant.check()
-  await timeZone.selectOption('UTC')
+  await nxSelectOption(timeZone,'UTC')
   assert.ok(!await grant.isChecked())
   await grant.check()
   await btn('周五').click()

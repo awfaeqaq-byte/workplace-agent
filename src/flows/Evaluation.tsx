@@ -98,7 +98,7 @@ function EvaluationTable({data,send,busy}:Props) {
   return <>
     <section className="panel ev-report">
       <div className="ev-head">
-        <div className="ev-switch" aria-label="选择答卷">
+        <div className="ev-switch nx-segmented" aria-label="选择答卷" data-segment-count={options.length} data-segment-index={options.findIndex(([id])=>id===data.selected)}>
           {options.map(([selected,title])=><button key={selected} type="button" data-measured={['measured','thinking'].includes(selected)} aria-pressed={data.selected===selected}
             disabled={busy} onClick={()=>{setMessage(''); void send({op:'select',selected})}}>{title}</button>)}
         </div>
@@ -186,7 +186,7 @@ function Gateway({data,send,busy}:Props){
       <h3 className="section-title">合同条款抽取</h3>
       <span className="tag">模拟选路</span>
     </div>
-    <div className="ev-switch" aria-label="切换模型状态">
+    <div className="ev-switch nx-segmented" aria-label="切换模型状态" data-segment-count={modes.length} data-segment-index={modes.findIndex(([id])=>id===data.scenario)}>
       {modes.map(([mode,value])=><button key={mode} disabled={busy} type="button" aria-pressed={data.scenario===mode}
         onClick={()=>void send({op:'route',scenario:mode})}>{value}</button>)}
     </div>

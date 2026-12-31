@@ -5,6 +5,8 @@ import {withTestWorkbench} from './meeting-server.mjs'
 import {dayAt} from '../shared/meeting-room.ts'
 import {localMinutes,minutesMarkdown} from '../shared/meeting-minutes.ts'
 import {identify,meetingDraft} from '../shared/meeting-desk.ts'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 const sample=[
   '林岚：我明天下午三点前核对库存。',
@@ -123,12 +125,12 @@ async function archiveFlow({root,p,api,btn,clip,settled}){
     await archive.locator('.ma-duty').first().waitFor()
   }
   await p.goto(root+'/#/meeting-desk')
-  await btn('设置邀请').click()
-  await p.getByLabel(/我已获准将本场/).check()
-  await btn('邀请入会').click()
+  await p.getByText('其他参会方式',{exact:true}).click()
+  await p.getByRole('button',{name:/只用字幕/}).click()
+  await btn('开始记录').click()
   await btn('结束并生成纪要').waitFor()
   const room=(await api('meetings')).room
-  await p.getByLabel('追加定稿字幕').fill(sample)
+  await p.getByLabel('追加字幕').fill(sample)
   await btn('送入本场').click()
   await p.locator('.mc-lines').getByText(/核对库存/).waitFor()
   await btn('结束并生成纪要').click()
@@ -229,14 +231,14 @@ async function archiveFlow({root,p,api,btn,clip,settled}){
   assert.doesNotMatch(JSON.stringify(receipt),/不应进入任何草稿|会议跟进 |"notes"|"runs"|"content"/)
   await action('返回纪要').click()
   await archive.getByRole('button',{name:/只看引用原话/}).click()
-  await archive.getByLabel('定位原文行号').selectOption('2')
+  await nxSelectOption(archive.getByLabel('定位原文行号'),'2')
   await action('核对第 2 行').click()
   await followed.waitFor()
   assert.equal(await archive.locator('.ma-duty').count(),1)
   assert.match(await followed.innerText(),/第 1 行/)
   assert.match(await followed.innerText(),/第 2 行/)
   await action('返回纪要').click()
-  assert.equal(await archive.getByLabel('定位原文行号').inputValue(),'2')
+  assert.equal(await archive.getByLabel('定位原文行号').getAttribute('data-value'),'2')
   await action('核对第 2 行').click()
   await followed.waitFor()
   await action('全部事项').click()

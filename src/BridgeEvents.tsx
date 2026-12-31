@@ -4,6 +4,8 @@ import {eventLabels,type BridgeState} from '../shared/bridge.ts'
 import {Overlay} from './ui.tsx'
 import {validTarget} from './BridgeSend.tsx'
 import {when} from './BridgeReceipts.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 export type AccessCommand={op:'issue';job:string;rev:number;target:string;confirmed:true}|{op:'revoke';id:string}
 type Props={
@@ -30,7 +32,7 @@ export function BridgeEvents({state,initialJob,busy,secret,hide,send}:Props){
   const [review,setReview]=useState<Review>()
   const selected=jobs.find(j=>j.id===job)
   const access=keys.find(k=>k.job===job)
-  const scope=useRef<HTMLSelectElement>(null)
+  const scope=useRef<HTMLButtonElement>(null)
   const reveal=useRef<HTMLDivElement>(null)
   const stale=!!review&&(review.previous!==access?.id||review.job!==selected?.id||review.rev!==selected.rev)
   useEffect(()=>{if(secret)reveal.current?.focus()},[secret])
@@ -48,10 +50,10 @@ export function BridgeEvents({state,initialJob,busy,secret,hide,send}:Props){
         <p>请先建立一项调查，再设置要接收哪个业务编号的更新。</p>
         <a className="btn primary" href="#/live">前往主动调查 <ArrowUpRight size={14}/></a>
       </div>:<fieldset disabled={busy}>
-        <label>关联职责<select ref={scope} aria-label="关联职责" value={selected?.id||''} onChange={e=>choose(e.target.value)}>
-          <option value="">选择本人职责</option>
-          {jobs.map(j=><option value={j.id} key={j.id}>{j.goal}</option>)}
-        </select></label>
+        <label>关联职责<NexusSelect ref={scope} aria-label="关联职责" value={selected?.id||''} onChange={e=>choose(e.target.value)}>
+          <NexusOption value="">选择本人职责</NexusOption>
+          {jobs.map(j=><NexusOption value={j.id} key={j.id}>{j.goal}</NexusOption>)}
+        </NexusSelect></label>
         {selected&&<>
           {access&&<div className="br-binding">
             <strong>已绑定 {access.target}</strong>

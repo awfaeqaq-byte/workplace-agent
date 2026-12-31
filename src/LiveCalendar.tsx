@@ -2,6 +2,8 @@ import {useEffect,useMemo,useState} from 'react'
 import {CalendarClock,ChevronDown} from 'lucide-react'
 import {calendarLabel,calendarStamp,isCalendarSchedule,isCalendarZone,nextCalendarAt,type CalendarSchedule} from '../shared/live-calendar.ts'
 import type {WatchPlan} from './watch-intent.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './live-calendar.css'
 
 export type PeriodDraft={minutes:string;calendar?:CalendarSchedule;note?:string}
@@ -75,10 +77,10 @@ function ClockFields({calendar,change,paused}:{calendar:CalendarSchedule;change:
     </label>
     <label className="lv-clock-zone" htmlFor="lv-clock-zone">
       <span className="live-label">计划时区</span>
-      <select id="lv-clock-zone" required value={timeZone} onChange={e=>change({...calendar,timeZone:e.target.value})}>
-        <option value="" disabled>选择时区</option>
-        {choices.map(zone=><option key={zone} value={zone}>{zone}{zone===local?'（本机）':''}</option>)}
-      </select>
+      <NexusSelect id="lv-clock-zone" required value={timeZone} onChange={e=>change({...calendar,timeZone:e.target.value})}>
+        <NexusOption value="" disabled>选择时区</NexusOption>
+        {choices.map(zone=><NexusOption key={zone} value={zone}>{zone}{zone===local?'（本机）':''}</NexusOption>)}
+      </NexusSelect>
     </label>
     <PlannedClock calendar={calendar} local={local}/>
     <p className="live-fine">{paused?'保存后保持暂停，恢复时':'确认保存后'}立即检查一次。额外复查不会推迟计划时刻。</p>
@@ -95,12 +97,12 @@ export function LiveCalendar({value,change,paused}:{value:PeriodDraft;change:(ne
   const setClock=(next:CalendarSchedule)=>change({calendar:next,minutes:''})
   return <>
     {note&&<p className="lv-clock-warning" role="status">{note}</p>}
-    <div className="lv-presets lv-period-mode" role="group" aria-label="复查方式">
+    <div className="lv-presets lv-period-mode nx-segmented" role="group" aria-label="复查方式" data-segment-count={2} data-segment-index={calendar?1:0}>
       <button type="button" aria-pressed={!calendar} onClick={()=>{if(calendar)change({minutes:''})}}>固定间隔</button>
       <button type="button" aria-pressed={!!calendar} onClick={()=>{if(!calendar)setClock({at:'',timeZone:deviceZone(),weekdays:all})}}>指定时刻</button>
     </div>
     {calendar?<ClockFields calendar={calendar} paused={paused} change={setClock}/>:<>
-      <div className="lv-presets" role="group" aria-label="常用复查周期">
+      <div className="lv-presets nx-segmented" role="group" aria-label="常用复查周期" data-segment-count={3} data-segment-index={[60,1440,10080].indexOf(Number(minutes))}>
         {[[60,'每小时'],[1440,'每天'],[10080,'每周']].map(([n,label])=><button key={n} type="button"
           aria-pressed={Number(minutes)===n} onClick={()=>change({minutes:String(n)})}>{label}</button>)}
       </div>

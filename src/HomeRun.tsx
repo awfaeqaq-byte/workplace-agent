@@ -13,6 +13,8 @@ import {Result} from './StudioReport.tsx'
 import {StudioAnswer} from './StudioAnswer.tsx'
 import {SelectionPreview,useReportSelection} from './StudioSelection.tsx'
 import {Overlay} from './ui.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './studio.css'
 import './home-run.css'
 
@@ -154,17 +156,17 @@ function RunInput({d,set,state,rev,busy,warn,start,reload}:EditorProps){
       <label>执行目标<input aria-label="执行目标" type="text" value={d.goal} maxLength={600}
         onChange={e=>set({...d,goal:e.target.value})}/></label>
       <div className="hr-line">
-        {state.files.length||state.jobs.length||!note?<select aria-label="选择执行资料" value={note?'note':job?'job:'+d.job:'file:'+d.file}
+        {state.files.length||state.jobs.length||!note?<NexusSelect aria-label="选择执行资料" value={note?'note':job?'job:'+d.job:'file:'+d.file}
           onChange={e=>{
             const [kind,version]=e.target.value.split(':')
             set({...d,kind:kind as Draft['kind'],job:kind==='job'?version:'',file:kind==='file'?version:'',model:''})
           }}>
-          <option value="note">本次输入</option>
-          {d.kind==='file'&&!state.files.some(f=>f.version===d.file)&&<option value={'file:'+d.file} disabled>文件已变化，请重新选择</option>}
-          {job&&!state.jobs.some(j=>j.id+'@'+j.rev===d.job)&&<option value={'job:'+d.job} disabled>调查已变化，请重新选择</option>}
-          {state.files.map(f=><option key={f.version} value={'file:'+f.version}>文件 · {f.name}</option>)}
-          {state.jobs.map(j=><option key={j.id} value={'job:'+j.id+'@'+j.rev}>调查 · {j.goal}</option>)}
-        </select>:<b>执行资料</b>}
+          <NexusOption value="note">本次输入</NexusOption>
+          {d.kind==='file'&&!state.files.some(f=>f.version===d.file)&&<NexusOption value={'file:'+d.file} disabled>文件已变化，请重新选择</NexusOption>}
+          {job&&!state.jobs.some(j=>j.id+'@'+j.rev===d.job)&&<NexusOption value={'job:'+d.job} disabled>调查已变化，请重新选择</NexusOption>}
+          {state.files.map(f=><NexusOption key={f.version} value={'file:'+f.version}>文件 · {f.name}</NexusOption>)}
+          {state.jobs.map(j=><NexusOption key={j.id} value={'job:'+j.id+'@'+j.rev}>调查 · {j.goal}</NexusOption>)}
+        </NexusSelect>:<b>执行资料</b>}
         {note&&<div className="hr-tools">
           {!d.text&&<button className="text-button" type="button" disabled={imports.blocked}
             onClick={()=>set({...d,goal:sample.goal!,text:sample.text!,model:'rules'})}>填入停机示例</button>}
@@ -182,11 +184,11 @@ function RunInput({d,set,state,rev,busy,warn,start,reload}:EditorProps){
         <RecordPreview text={d.text} onGoal={model==='rules'?goal=>set({...d,goal}):undefined}/>
       </div>:job&&<SelectionPreview selection={selected} refresh={reload}/>}
       <div className="hr-line">
-        <select value={model} aria-label="执行引擎" onChange={e=>set({...d,model:e.target.value})}>
-          {!engine&&<option disabled value={model}>请选择可用引擎</option>}
-          {state.models.map(m=><option value={m.id} disabled={!m.available||job&&m.id==='rules'} key={m.id}>
-            {m.title} · {m.model}{m.available?'':'（不可用）'}</option>)}
-        </select>
+        <NexusSelect value={model} aria-label="执行引擎" onChange={e=>set({...d,model:e.target.value})}>
+          {!engine&&<NexusOption disabled value={model}>请选择可用引擎</NexusOption>}
+          {state.models.map(m=><NexusOption value={m.id} disabled={!m.available||job&&m.id==='rules'} key={m.id}>
+            {m.title} · {m.model}{m.available?'':'（不可用）'}</NexusOption>)}
+        </NexusSelect>
         <button type="button" className="btn primary" disabled={!ready} onClick={submit}>
           <Play size={14}/>{busy?'提交中…':engine?.location==='operator'?'核对发送范围':'确认执行'}</button>
       </div>

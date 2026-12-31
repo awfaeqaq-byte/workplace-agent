@@ -1,7 +1,10 @@
-import {useState} from 'react'
+import {useEffect,useState} from 'react'
 import {ArrowRight,Building2,KeyRound,Laptop,ShieldCheck,UserPlus} from 'lucide-react'
 import {people} from '../shared/flows.ts'
 import {teamRoles,type TeamAction,type TeamRole} from '../shared/team.ts'
+import {SwipeDeck} from './SwipeDeck.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 type Props={loginOnly:boolean;busy:boolean;submit:(cmd:TeamAction)=>Promise<unknown>;clearError:()=>void}
 
@@ -36,6 +39,13 @@ export function TeamEntry({loginOnly,busy,submit,clearError}:Props){
   const [name,setName]=useState('')
   const [actor,setActor]=useState<TeamRole>('boss')
   const [code,setCode]=useState('')
+  const [orientation,setOrientation]=useState<'horizontal'|'vertical'>(()=>matchMedia('(max-width:620px)').matches?'vertical':'horizontal')
+  useEffect(()=>{
+    const query=matchMedia('(max-width:620px)')
+    const update=()=>setOrientation(query.matches?'vertical':'horizontal')
+    query.addEventListener('change',update)
+    return ()=>query.removeEventListener('change',update)
+  },[])
   const local=location.protocol==='http:'
   const recovery=!create&&/^NR-/i.test(code.trim())
   const ready=!!label.trim()&&!!(create?name:code).trim()
@@ -52,20 +62,35 @@ export function TeamEntry({loginOnly,busy,submit,clearError}:Props){
       if(create)void submit({op:'create',name:name.trim(),label:label.trim(),actor})
       else void submit({op:'join',code:code.trim(),label:label.trim()})
     }}>
-      {!loginOnly&&<div className="tm-modes" role="group" aria-label="进入团队的方式">
+      {!loginOnly&&<div className="tm-modes" role="group" aria-label="进入团队的方式" data-mode={create?'create':'join'} data-orientation={orientation}
+        onKeyDown={event=>{
+          let next=create?0:1
+          if(event.key==='ArrowRight'||event.key==='ArrowDown')next=Math.min(1,next+1)
+          else if(event.key==='ArrowLeft'||event.key==='ArrowUp')next=Math.max(0,next-1)
+          else if(event.key==='Home')next=0
+          else if(event.key==='End')next=1
+          else return
+          event.preventDefault()
+          switchMode(next===0)
+          event.currentTarget.querySelectorAll('button')[next]?.focus()
+        }}>
         <button type="button" disabled={busy} aria-pressed={create} onClick={()=>switchMode(true)}>新建工作区</button>
         <button type="button" disabled={busy} aria-pressed={!create} onClick={()=>switchMode(false)}>使用凭证加入</button>
       </div>}
-      <div className="tm-heading">
-        <h2>{create?<Building2 size={20}/>:<KeyRound size={20}/>}{create?'创建团队工作区':'登录这台设备'}</h2>
-        <p>{create?'你将成为管理员。新空间从空白开始，本机演示资料保留在原处。':'粘贴完整凭证。邀请码和配对码只可使用一次，10 分钟内有效。'}</p>
-      </div>
-      {create?<><label>工作区名称<input disabled={busy} maxLength={40} autoComplete="off" value={name} onChange={e=>setName(e.target.value)} placeholder="团队或企业名称"/></label>
-        <label>我的固定岗位<select disabled={busy} aria-label="我的固定岗位" value={actor} onChange={e=>setActor(e.target.value as TeamRole)}>
-          {teamRoles.map(a=><option key={a} value={a}>{people[a][1]}</option>)}
-        </select></label></>:
-        <label>邀请码、配对码或管理员恢复码<input disabled={busy} type="password" autoComplete="off" autoCapitalize="none" spellCheck={false}
-          maxLength={60} value={code} onChange={e=>setCode(e.target.value)} placeholder="请粘贴完整凭证"/></label>}
+      <SwipeDeck index={create?0:1} orientation={orientation} label="工作区进入方式" disabled={busy} onChange={next=>switchMode(next===0)} pages={[
+        <div className="tm-mode-page">
+          <div className="tm-heading"><h2><Building2 size={20}/>创建团队工作区</h2><p>你将成为管理员。新空间从空白开始，本机演示资料保留在原处。</p></div>
+          <label>工作区名称<input disabled={busy} maxLength={40} autoComplete="off" value={name} onChange={e=>setName(e.target.value)} placeholder="团队或企业名称"/></label>
+          <label>我的固定岗位<NexusSelect disabled={busy} aria-label="我的固定岗位" value={actor} onChange={e=>setActor(e.target.value as TeamRole)}>
+            {teamRoles.map(a=><NexusOption key={a} value={a}>{people[a][1]}</NexusOption>)}
+          </NexusSelect></label>
+        </div>,
+        <div className="tm-mode-page">
+          <div className="tm-heading"><h2><KeyRound size={20}/>登录这台设备</h2><p>粘贴完整凭证。邀请码和配对码只可使用一次，10 分钟内有效。</p></div>
+          <label>邀请码、配对码或管理员恢复码<input disabled={busy} type="password" autoComplete="off" autoCapitalize="none" spellCheck={false}
+            maxLength={60} value={code} onChange={e=>setCode(e.target.value)} placeholder="请粘贴完整凭证"/></label>
+        </div>,
+      ]}/>
       <label>本设备名称<input disabled={busy} autoComplete="off" maxLength={40} value={label} onChange={e=>setLabel(e.target.value)} placeholder="例如 办公室电脑"/></label>
       {recovery&&<p className="tm-caution" role="alert">恢复登录会使所有旧管理设备退出，并消耗此恢复码。请在进入后重新生成。</p>}
       <button className="btn primary" type="submit" disabled={busy||!ready}>
@@ -73,6 +98,9 @@ export function TeamEntry({loginOnly,busy,submit,clearError}:Props){
       </button>
       {loginOnly&&local&&<button type="button" className="text-button" disabled={busy} onClick={()=>void submit({op:'clear'})}>清除失效登录并返回本机演示</button>}
     </form>
-    <Instructions create={create} local={local}/>
+    <SwipeDeck index={create?0:1} orientation={orientation} label="工作区说明" disabled={busy} onChange={next=>switchMode(next===0)} pages={[
+      <Instructions create={true} local={local}/>,
+      <Instructions create={false} local={local}/>,
+    ]}/>
   </section>
 }

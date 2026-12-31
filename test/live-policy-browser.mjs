@@ -28,6 +28,8 @@ await withTestWorkbench(async({p,api,root,clip,btn,settled,out})=>{
   assert.equal(first.stage,'dated')
   assert.equal(first.clauses.length,4)
   const panel=p.locator('.live-results .nx-law').first()
+  const openAnalysis=async()=>{const analysis=p.locator('.live-results .live-analysis').first();if(await analysis.getAttribute('open')===null)await analysis.locator(':scope > summary').click()}
+  await openAnalysis()
   const total=panel.locator('.nx-clause').filter({hasText:'应付合计'}).first()
   await panel.getByText('表述冲突').first().waitFor()
   await clip('policy-before',panel)
@@ -36,6 +38,8 @@ await withTestWorkbench(async({p,api,root,clip,btn,settled,out})=>{
   await total.getByRole('button',{name:'保存本版记录'}).click()
   await total.locator('.nx-law-record').waitFor()
   await p.reload()
+  await total.locator('.nx-law-record').waitFor({state:'attached'})
+  await openAnalysis()
   await total.locator('.nx-law-record').waitFor()
   const recorded=(await api('live')).jobs[0]
   assert.equal(recorded.policyReviews.length,1)
@@ -52,6 +56,8 @@ await withTestWorkbench(async({p,api,root,clip,btn,settled,out})=>{
   assert.notEqual(updated.version,first.version)
   assert.ok(updated.clauses.every(c=>c.state==='similar'))
   assert.equal(current.policyReviews.length,1)
+  await panel.getByText('文字相近').first().waitFor({state:'attached'})
+  await openAnalysis()
   await panel.getByText('文字相近').first().waitFor()
   assert.equal(await panel.locator('.nx-law-record').count(),0)
   const {at:_at,...entry}=current.policyReviews[0]

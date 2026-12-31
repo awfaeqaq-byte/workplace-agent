@@ -2,24 +2,21 @@
 @media(max-width:920px){
   .studio .st-jump{display:inline-flex}
 }
-.st-starters{padding:19px 16px 16px}
-.st-starters header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin:0 2px 10px}
+.st-starters{padding:8px 0 0}
+.st-starters header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin:0 4px 6px}
 .st-starters h3{font-size:15px;font-weight:620}
 .st-starters header small,.st-starters button small,.st-starters p{color:var(--dim);font-size:12px;line-height:1.55}
-.st-starters button{width:100%;display:grid;align-items:center;grid-template-columns:36px 1fr 16px;gap:11px;border-radius:11px;padding:12px 4px;text-align:left;color:var(--ink)}
+.st-starters button{width:100%;display:grid;align-items:center;grid-template-columns:30px minmax(0,1fr) 16px;gap:12px;border-radius:8px;padding:12px 8px;text-align:left;color:var(--ink)}
+.st-starters button+button{border-top:1px solid var(--rule)}
 .st-starters button:hover,.st-starters button:focus-visible{background:var(--soft)}
-.st-starters button>svg{color:#809892}
-.st-starters button:hover>svg{color:var(--green)}
+.st-starters button>svg{color:var(--dim)}
+.st-starters button:hover>svg,.st-starters button:focus-visible>svg{color:var(--green)}
 .st-try-copy{display:grid;gap:3px;min-width:0}
 .st-try-copy b{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;font-weight:600}
 .st-starters .st-try-copy b{font-size:14px}
 .st-starters .st-try-copy small{display:block}
-.st-try-copy em{font-size:11px;font-style:normal;font-weight:500;color:#815023;background:#fbf3dc;padding:1px 4px;border-radius:4px}
-.st-try-icon{width:36px;height:36px;display:grid;place-items:center;border-radius:10px}
-.st-try-icon.mint{color:#086250;background:#e1f2eb}
-.st-try-icon.indigo{color:#3f5d9d;background:#ebf0fb}
-.st-try-icon.clay{color:#904c2c;background:#fcf0e6}
-.st-try-icon.leaf{color:#4b6936;background:#eff4e5}
+.st-try-copy em{font-size:11px;font-style:normal;font-weight:500;color:var(--warm);padding:1px 0}
+.st-try-icon{width:30px;height:30px;display:grid;place-items:center;color:var(--dim)}
 .st-starters p{padding:13px 2px 0;border-top:1px solid var(--rule);margin-top:7px}
 .st-model-needed .st-link{margin-top:4px;color:var(--deep);min-height:34px;padding:0 8px 0 0}
 .st-model-needed small{display:block}

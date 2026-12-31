@@ -8,6 +8,8 @@ import {identify,nextCheck} from '../shared/meeting-desk.ts'
 import {dayAt,wall,type RoomView} from '../shared/meeting-room.ts'
 import type {TeamRole} from '../shared/team.ts'
 import {guestLimits,guestTTL,ownLocalJob,type GuestCard,type GuestCommand,type GuestView,type Minutes} from '../shared/meeting-guests.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 type Act=(command:GuestCommand,done:string)=>Promise<boolean>
 type Draft=(goal:string,notes:string,reviewAt?:string)=>void
@@ -133,15 +135,15 @@ function Invite({stage,roles,busy,act}:{stage:NonNullable<GuestView['stage']>;ro
       !stage.lines.length?<small>送入本场字幕后，在这里选择要披露的原话。疑似含凭据、链接或超过 {guestLimits.chars} 字的长句不会列出。</small>:
         preview===undefined?<><div className="meet-pair">
           <label>邀请哪个岗位
-            <select value={peer} onChange={e=>choose(e.target.value as TeamRole|'')}>
-              <option value="">选择岗位</option>
-              {roles.map(role=><option key={role} value={role}>{office(role)}</option>)}
-            </select>
+            <NexusSelect value={peer} onChange={e=>choose(e.target.value as TeamRole|'')}>
+              <NexusOption value="">选择岗位</NexusOption>
+              {roles.map(role=><NexusOption key={role} value={role}>{office(role)}</NexusOption>)}
+            </NexusSelect>
           </label>
           <label>允许查看时长
-            <select value={minutes} onChange={e=>duration(Number(e.target.value) as Minutes)}>
-              {guestTTL.map(m=><option key={m} value={m}>{m} 分钟</option>)}
-            </select>
+            <NexusSelect value={minutes} onChange={e=>duration(Number(e.target.value) as Minutes)}>
+              {guestTTL.map(m=><NexusOption key={m} value={m}>{m} 分钟</NexusOption>)}
+            </NexusSelect>
           </label>
         </div>
         <small>从最近 {guestLimits.recent} 句中最多选 {guestLimits.max} 句。后续发言不会自动追加，会议结束即停止访问。</small>
@@ -211,10 +213,10 @@ function Participant({card,sessionRev,act,busy,onDraft,today}:{card:GuestCard;se
       {card.checkedJob?<a href={'#/live?job='+card.checkedJob} className="text-button">已提交一次复查，核对本岗结果 <ArrowUpRight size={14}/></a>:
         using?<div className="mg-own">
           {sending?<small>核对本岗位资料…</small>:error?<p className="meet-warning">{error}</p>:jobs.length?<label>本人本机职责
-            <select value={selected} onChange={e=>select(e.target.value)}>
-              <option value="">请选择要复查的资料</option>
-              {jobs.map(j=><option key={j.id} value={j.id}>{j.goal}</option>)}
-            </select>
+            <NexusSelect value={selected} onChange={e=>select(e.target.value)}>
+              <NexusOption value="">请选择要复查的资料</NexusOption>
+              {jobs.map(j=><NexusOption key={j.id} value={j.id}>{j.goal}</NexusOption>)}
+            </NexusSelect>
           </label>:<small>没有正在跟进的本机资料。可以另立职责，单独填写自己的资料。</small>}
           {choice&&<><small>将重新读取{choice.feed?'职责原先获准的本机文件':'该职责中的材料'}一次，结果保留在本岗位。</small>
             <button className="btn primary" disabled={busy} onClick={()=>void act({...base,op:'check',job:choice.id,jobRev:choice.rev},'已将本岗职责加入复查队列。')}>确认复查一次</button></>}

@@ -32,7 +32,7 @@ export function Team({actor,sessionRev,team}:Props){
     show(undefined)
     const trigger=issuer.current
     if(!trigger?.isConnected)return
-    if(trigger.matches(':disabled'))trigger.closest('.tm-action')?.querySelector('select')?.focus()
+    if(trigger.matches(':disabled'))trigger.closest('.tm-action')?.querySelector<HTMLElement>('[role=combobox]')?.focus()
     else trigger.focus()
   }
   const refresh=useCallback(async()=>{

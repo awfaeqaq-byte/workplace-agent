@@ -2,6 +2,8 @@ import {useState} from 'react'
 import {ChevronDown,Compass} from 'lucide-react'
 import {catalog,providerNames,topicNames,researchSeconds} from '../shared/research.ts'
 import type {ResearchGrant,ResearchReport} from '../shared/research.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './discovery.css'
 
 const defaults:ResearchGrant={confirmed:true,topic:'equipment',subject:'',domains:[],provider:'bing',budget:8}
@@ -24,12 +26,12 @@ export function ResearchSettings({value,onChange}:{value?:ResearchGrant;onChange
     <div className="nx-setup">
       <p>每次复查，管家按照本地读数和原文线索选词，查找公开来源，再查更正或反证。没有内部资料也可追踪公开主题。</p>
       <div className="nx-options">
-        <label>调查范围<select value={current.topic} onChange={e=>update({topic:e.target.value as ResearchGrant['topic']})}>
-          {Object.entries(topicNames).map(([id,title])=><option key={id} value={id}>{title}</option>)}
-        </select></label>
-        <label>公开搜索服务<select value={current.provider} onChange={e=>update({provider:e.target.value as ResearchGrant['provider']})}>
-          {Object.entries(providerNames).map(([id,title])=><option key={id} value={id}>{title}</option>)}
-        </select></label>
+        <label>调查范围<NexusSelect value={current.topic} onChange={e=>update({topic:e.target.value as ResearchGrant['topic']})}>
+          {Object.entries(topicNames).map(([id,title])=><NexusOption key={id} value={id}>{title}</NexusOption>)}
+        </NexusSelect></label>
+        <label>公开搜索服务<NexusSelect value={current.provider} onChange={e=>update({provider:e.target.value as ResearchGrant['provider']})}>
+          {Object.entries(providerNames).map(([id,title])=><NexusOption key={id} value={id}>{title}</NexusOption>)}
+        </NexusSelect></label>
       </div>
       <label>公开主题或型号{current.topic==='public'?'（必填）':'（选填）'}
         <input type="text" value={current.subject} maxLength={48} placeholder={scope.base||'只填可公开的名称'} onChange={e=>update({subject:e.target.value})}/>
@@ -41,9 +43,9 @@ export function ResearchSettings({value,onChange}:{value?:ResearchGrant;onChange
         }}/>
       </label>
       <p>用逗号分隔完整域名，不含路径。仅匹配指定域名，搜索服务单独授权。</p>
-      <label>每轮请求上限<select value={current.budget} onChange={e=>update({budget:Number(e.target.value)})}>
-        {Array.from({length:9},(_,i)=>4+i).map(n=><option key={n} value={n}>{n} 次 · 最长 {researchSeconds} 秒</option>)}
-      </select></label>
+      <label>每轮请求上限<NexusSelect value={current.budget} onChange={e=>update({budget:Number(e.target.value)})}>
+        {Array.from({length:9},(_,i)=>4+i).map(n=><NexusOption key={n} value={n}>{n} 次 · 最长 {researchSeconds} 秒</NexusOption>)}
+      </NexusSelect></label>
       <div className="nx-permit">
         <b>可发给{providerNames[current.provider]}的查询</b>
         <p>{subject?scope.terms.map(term=>[subject,term].filter(Boolean).join(' ')).join('、'):'请填写公开主题'}</p>

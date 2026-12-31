@@ -93,7 +93,7 @@ await withTestWorkbench(async({p,root,api,btn,clip})=>{
   assert.equal(created.length,0)
   await btn('改用本机核算缺口').click()
   assert.match(await data.inputValue(),/确认数量/)
-  assert.equal(await p.getByLabel('使用的引擎').inputValue(),'rules')
+  assert.equal(await p.getByLabel('使用的引擎').getAttribute('data-value'),'rules')
   assert.ok(!await p.getByText(/客户要 30 套支架/).count())
   await btn('交给管家').click()
   await p.locator('.st-report table tbody tr').first().waitFor()

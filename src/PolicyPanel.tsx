@@ -3,6 +3,8 @@ import {ChevronDown,Scale} from 'lucide-react'
 import type {LiveJob,LiveCommand} from '../shared/live.ts'
 import {policyDecisions,policyLabels,policyStages,type PolicyReport,type PolicyInput,type PolicyClause,type PolicyReview} from '../shared/policy.ts'
 import {PolicyVerification} from './PolicyProof.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './policy.css'
 
 const fictional={
@@ -60,9 +62,9 @@ function Clause({data,job,busy,submit,item}:{item:PolicyClause}&PanelProps){
     {submit&&job.status==='active'&&<button className="text-button" type="button" disabled={busy} onClick={()=>edit(!editing)}>
       {editing?'收起核查记录':latest?'更新核查记录':'登记人工复核'}</button>}
     {editing&&<div className="nx-law-edit">
-      <select aria-label="复核状态" value={action} onChange={e=>setAction(e.target.value as PolicyReview['action'])}>
-        {Object.entries(policyDecisions).map(([k,v])=><option key={k} value={k}>{v}</option>)}
-      </select>
+      <NexusSelect aria-label="复核状态" value={action} onChange={e=>setAction(e.target.value as PolicyReview['action'])}>
+        {Object.entries(policyDecisions).map(([k,v])=><NexusOption key={k} value={k}>{v}</NexusOption>)}
+      </NexusSelect>
       <textarea aria-label="复核依据" rows={2} maxLength={400} value={reason} onChange={e=>setReason(e.target.value)} placeholder="写明核查依据、版本号或待补材料，至少四个字"/>
       <button className="btn" disabled={busy||reason.trim().length<4} onClick={()=>void save()}>保存本版记录</button>
     </div>}

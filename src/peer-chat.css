@@ -2,7 +2,7 @@
 .nx-peer-review label{gap:6px;font-weight:600}
 .nx-peer-review label>span,.nx-peer-path,.nx-peer-review a,.nx-peer-error button,.nx-peer-receipt a{display:flex;align-items:center;gap:6px}
 .nx-peer-review label>span{justify-content:space-between;flex-wrap:wrap}
-.nx-peer-review :is(select,textarea){width:100%;min-width:0;font-weight:400}
+.nx-peer-review :is(.nx-select,textarea){width:100%;min-width:0;font-weight:400}
 .nx-peer-review textarea{resize:vertical;min-height:96px;max-height:34dvh}
 .nx-peer-review p,.nx-peer-review small{font-size:13px;font-weight:400;color:var(--text)}
 .nx-peer-path{background:var(--light);color:var(--green);padding:10px 13px;flex-wrap:wrap;border-radius:10px}

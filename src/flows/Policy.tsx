@@ -2,6 +2,8 @@ import {useState} from 'react'
 import {ArrowRight, BadgeCheck, CalendarDays, Check, ChevronRight, CircleAlert, ClipboardCheck, FileCheck2, FileText, History, ReceiptText, ShieldCheck} from 'lucide-react'
 import type {FlowProps} from '../../shared/flows.ts'
 import type {PolicyView,OrderResult} from '../../server/flows/policy.ts'
+import {NexusSelect,NexusOption} from '../NexusSelect.tsx'
+
 import './business.css'
 import './policy.css'
 
@@ -91,9 +93,9 @@ function Work({data:d,busy,actor,send}:FlowProps<Active>) {
           {blocked && <p className="bx-warning bx-gap">有页面未通过，需在新版本重新复验。</p>}
           <div className="bx-row bx-gap">
             <label className="bx-inline">测试版
-              <select value={variant} disabled={busy} onChange={e=>setVariant(e.target.value)}>
-                {Object.entries(options).map(([id,label])=><option key={id} value={id}>{label}</option>)}
-              </select>
+              <NexusSelect value={variant} disabled={busy} onChange={e=>setVariant(e.target.value)}>
+                {Object.entries(options).map(([id,label])=><NexusOption key={id} value={id}>{label}</NexusOption>)}
+              </NexusSelect>
             </label>
             <button className="btn primary" disabled={busy} onClick={()=>{setSource('latest');setSelected(variant==='complete'?'fleet':'renewal');void send({op:'test',variant})}}>检查 3 个测试页</button>
           </div>
@@ -121,9 +123,9 @@ function Work({data:d,busy,actor,send}:FlowProps<Active>) {
       </div>
       <div className="bx-row bx-spread bx-gap">
         <span className="bx-caption">按页面顺序复原模拟元素。灰色标记为付款后的区域。</span>
-        {captures.length>0 && <select value={source!=='latest' && captures.some(c=>c.key===source)?source:'latest'} aria-label="快照版本" onChange={e=>setSource(e.target.value)}>
-          <option value="latest">最近一次核查</option>{captures.map(item=><option key={item.key} value={item.key}>{item.name}</option>)}
-        </select>}
+        {captures.length>0 && <NexusSelect value={source!=='latest' && captures.some(c=>c.key===source)?source:'latest'} aria-label="快照版本" onChange={e=>setSource(e.target.value)}>
+          <NexusOption value="latest">最近一次核查</NexusOption>{captures.map(item=><NexusOption key={item.key} value={item.key}>{item.name}</NexusOption>)}
+        </NexusSelect>}
       </div>
       <div className="pol-snapshots">
         <Snapshot stage="首次检查" result={original}/>

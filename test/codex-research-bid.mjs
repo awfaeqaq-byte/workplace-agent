@@ -45,6 +45,8 @@ await withTestWorkbench(async({api,p,root,btn,settled,clip,out,browser})=>{
   assert.match(b.draft,/内部草稿/)
   assert.equal(first.book.cases.length,1)
   const panel=p.locator('.live-results .nx-bid')
+  const openAnalysis=async()=>{const analysis=p.locator('.live-results .live-analysis').first();if(await analysis.getAttribute('open')===null)await analysis.locator(':scope > summary').click()}
+  await openAnalysis()
   await panel.getByText('内部私稿 · 未提交').waitFor()
   await panel.locator('summary').click()
   await clip('bid-open',panel)
@@ -75,6 +77,8 @@ await withTestWorkbench(async({api,p,root,btn,settled,clip,out,browser})=>{
   const changed=await settled(j=>j.id===id&&j.runs[0].bid.state==='review')
   assert.equal(changed.runs[0].bid.draft,undefined)
   assert.equal(changed.runs[0].replaces,r.signal)
+  await panel.getByText('需要核实').waitFor({state:'attached'})
+  await openAnalysis()
   await panel.getByText('需要核实').waitFor()
   assert.equal(await panel.locator('.nx-bid-draft').count(),0)
   // Use only the unique UUID assigned by this isolated test service. Never
@@ -97,6 +101,8 @@ await withTestWorkbench(async({api,p,root,btn,settled,clip,out,browser})=>{
     assert.equal(stopped.runs[0].bid.records[0].kind,'withdrawn')
     assert.ok(Date.parse(stopped.runs[0].at)<Date.parse(reminded.periodAt))
     await p.reload()
+    await panel.getByText('已暂停').waitFor({state:'attached'})
+    await openAnalysis()
     await panel.getByText('已暂停').waitFor()
     await clip('bid-withdrawn',panel)
     assert.equal((await api('live/handoffs')).tickets.length,0)

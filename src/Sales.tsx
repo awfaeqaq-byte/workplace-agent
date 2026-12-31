@@ -8,6 +8,8 @@ import { T,clock,defaultSettings,scenarios,stateLabels,type Scenario,type Settin
 import type {FlowProps} from '../shared/flows.ts'
 import {Confirm,Overlay} from './ui.tsx'
 import {Ask} from './Ask.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './sales.css'
 
 type Action=FlowProps['send']
@@ -26,9 +28,9 @@ function Samples({mode,send,close}:{mode:Scenario;send:Action;close:Close}){
       </button>)}</div>
     {selected==='custom'&&<div className="custom-form">
       <label>客户主体编号<input type="text" placeholder="空白代表缺少标识" value={cfg.subject} maxLength={32} onChange={e=>update({subject:e.target.value.replace(/[^A-Za-z0-9-]/g,'')})}/></label>
-      <label>历史询价项目<select value={cfg.project} onChange={e=>update({project:e.target.value})}><option value="L1">一号线</option><option value="L2">二号线</option><option value="L4">四号线</option></select></label>
-      <label>询价品名<select value={cfg.product} onChange={e=>update({product:e.target.value})}>{['输送机','订书机','起重机'].map(v=><option key={v}>{v}</option>)}</select></label>
-      <label>物料编码<select value={cfg.material} onChange={e=>update({material:e.target.value})}>{['conveyor','stapler','crane'].map(v=><option key={v}>{v}</option>)}</select></label>
+      <label>历史询价项目<NexusSelect value={cfg.project} onChange={e=>update({project:e.target.value})}><NexusOption value="L1">一号线</NexusOption><NexusOption value="L2">二号线</NexusOption><NexusOption value="L4">四号线</NexusOption></NexusSelect></label>
+      <label>询价品名<NexusSelect value={cfg.product} onChange={e=>update({product:e.target.value})}>{['输送机','订书机','起重机'].map(v=><NexusOption key={v}>{v}</NexusOption>)}</NexusSelect></label>
+      <label>物料编码<NexusSelect value={cfg.material} onChange={e=>update({material:e.target.value})}>{['conveyor','stapler','crane'].map(v=><NexusOption key={v}>{v}</NexusOption>)}</NexusSelect></label>
       {([['callback','到期时回调'],['available','有历史询价'],['canDraft','允许私下备稿']] as const).map(([key,title])=>
         <label key={key}><input type="checkbox" checked={cfg[key]} onChange={e=>update({[key]:e.target.checked})}/>{title}</label>)}
     </div>}

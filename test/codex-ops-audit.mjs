@@ -13,6 +13,8 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
 import {openTicketService} from '../scripts/ticket-bridge.mjs'
 import {redact} from '../shared/bridge.ts'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 const build=process.env.NEXUS_UI_DIR ?? 'dist'
 await access(build+'/index.html')
@@ -104,9 +106,9 @@ try{
   assert.equal((await uploaded).status(),200)
   await openFile('返工.csv')
   await p.getByRole('button',{name:/分析这张表/}).click()
-  await p.getByRole('combobox',{name:'分组'}).selectOption('车间')
-  await p.getByLabel('统计方式').selectOption('sum')
-  await p.getByLabel('数值列').selectOption('')
+  await nxSelectOption(p.getByRole('combobox',{name:'分组'}),'车间')
+  await nxSelectOption(p.getByLabel('统计方式'),'sum')
+  await nxSelectOption(p.getByLabel('数值列'),'')
   await p.getByLabel('算式',{exact:true}).fill('[返工数] * [单件成本]')
   await p.getByText('查看并复用分析方案').click()
   await click('保存方案')

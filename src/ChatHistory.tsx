@@ -55,7 +55,7 @@ function DesktopProgress({task,reopen}:{task:DesktopTask;reopen?:()=>void}){
 }
 type Props={
   desktopLines?:DesktopLine[];desktopShown?:boolean;feedHere?:boolean;livePage?:boolean;openDesktop?:()=>void
-  turns:Turn[];pending?:Live;disabled:boolean;edits:ReadonlyMap<string,string>
+  turns:Turn[];pending?:Live;activity?:ReactNode;disabled:boolean;edits:ReadonlyMap<string,string>
   find:boolean;closeFind:()=>void;computer:boolean;browserOnly:boolean;chatting:boolean
   edit:(key:string,value?:string)=>void;save:(turn:Turn,content:string)=>void
   fill:(text:string)=>void;useComputer:()=>void
@@ -66,7 +66,7 @@ type Props={
 }
 
 export function ChatHistory({
-  turns,pending,disabled,edits,find,closeFind,computer,browserOnly,chatting,
+  turns,pending,activity,disabled,edits,find,closeFind,computer,browserOnly,chatting,
   edit,save,fill,useComputer,webState,webReady,watch,work,desktopLines,desktopShown,feedHere,livePage,openDesktop,openDesktopDraft,
 }:Props){
   const list=useRef<HTMLDivElement>(null)
@@ -202,7 +202,7 @@ export function ChatHistory({
             {mark(23)}<div className="nx-reply"><div className="nx-byline"><strong>Nexus 管家</strong></div>
               {livePage?'告诉我想查看什么，或按页面上的链接名称让我打开。':'我的云电脑已展开。你可以在这里让我打开网页、处理文件或运行脚本。'}</div>
           </div>}
-          {pending&&<ChatTurn turn={pending} key="active" disabled canSave={false} save={save}/>}
+          {pending&&<ChatTurn turn={pending} key="active" disabled canSave={false} save={save} activity={activity}/>}
           {!pending&&desktopShown&&chatting&&!work&&recent?.anchor===last?.key&&recent?.task?.state!=='running'&&<div className="nx-prompts" aria-label="云电脑操作">
             {(feedHere?['上一条','下一条','现在在播放吗']:livePage?['看看当前网页','当前有哪些链接','总结这个页面的内容']:
               ['看看文件','用 Python 生成一个 hello.txt 文件']).map(q=><button key={q} disabled={disabled} onClick={()=>fill(q)}>{q}</button>)}

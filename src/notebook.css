@@ -9,6 +9,8 @@
 .nb-editor textarea{resize:vertical;min-height:75px}
 .nb-editor [role=alert]{color:#963219}
 .nb-panel .actions-row{display:flex;flex-wrap:wrap;gap:10px}
+.nb-case-meta,.nb-memory-body{display:grid;gap:9px;padding-top:9px}
+.nb-case-meta{min-width:100%}
 .nb-log{font-size:13px;display:grid;gap:3px;padding:8px 0;border-top:1px solid #e0e9e3}
 .nx-process{display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px;font-size:12px;color:#386359}
 .nx-process>span{padding:4px 0}

@@ -28,8 +28,7 @@ async function cancelReload(page){
   await dialog.dismiss()
 }
 async function prepare(page){
-  await page.getByRole('checkbox',{name:/已取得参会人同意/}).check()
-  await click(page,'打开本机会议室')
+  await click(page,'开始记录')
 }
 async function speak(page){
   await page.getByLabel('我的参会姓名').fill('合成发言人')
@@ -102,7 +101,7 @@ await withTestWorkbench(async({ctx,p,root,api})=>{
   assert.equal(await live(p),0)
   assert.equal((await api('meetings')).room.state,'listening')
   await p.getByRole('link',{name:'会议管家',exact:true}).click()
-  assert.equal(await p.getByRole('checkbox',{name:/已取得参会人同意/}).isChecked(),false)
+  assert.equal(await p.getByRole('checkbox',{name:/已取得参会人同意/}).count(),0)
   assert.equal(await live(guest),0)
   await prepare(p)
   await click(p,'请管家入会')
@@ -119,7 +118,7 @@ await withTestWorkbench(async({ctx,p,root,api})=>{
   await navigation
   await stopped(guest)
   await guest.getByText('管家尚未入会',{exact:true}).waitFor()
-  assert.equal(await p.getByRole('checkbox',{name:/已取得参会人同意/}).isChecked(),false)
+  assert.equal(await p.getByRole('checkbox',{name:/已取得参会人同意/}).count(),0)
   assert.equal(await live(p),0)
   console.log('✓ 取消浏览器刷新不会断线，确认刷新后真实 pagehide 释放发言页音轨')
   assert.deepEqual(errors,[])

@@ -6,6 +6,8 @@ import {chromium} from 'playwright'
 import {build} from 'vite'
 import {emptyNotices} from './fixtures/empty-notices.mjs'
 import {currentSource,openChatMenu,selectSource} from './chat-menu.mjs'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 const result=await build({configFile:false,envFile:false,logLevel:'silent',publicDir:false,
   define:{'process.env.NODE_ENV':JSON.stringify('production')},
@@ -75,7 +77,7 @@ try{
   await selectSource(p,'auto')
   await openChatMenu(p)
   await button('持续跟进').click()
-  await p.getByLabel('复查周期').selectOption('10080')
+  await nxSelectOption(p.getByLabel('复查周期'),'10080')
   // A transient page failure after reconciliation must not discard the
   // failed question, nor revive it with this watch's new source and mode.
   offline=true;await toggle()
@@ -89,7 +91,7 @@ try{
   assert.equal(await currentSource(p),'general','恢复上条提问不得扩大资料范围')
   await button('撤销替换').click()
   assert.equal(await watch.inputValue(),'稍后要跟进的事')
-  assert.equal(await p.getByLabel('复查周期').inputValue(),'10080')
+  assert.equal(await p.getByLabel('复查周期').getAttribute('data-value'),'10080')
   await button('恢复上条提问').click()
   await field.fill('整理这个问题，分成两点')
   assert.equal(sent.length,1)
@@ -101,7 +103,7 @@ try{
   await p.setViewportSize({width:320,height:568})
   await button('交换草稿').click()
   assert.equal(await watch.inputValue(),'稍后要跟进的事')
-  assert.equal(await p.getByLabel('复查周期').inputValue(),'10080')
+  assert.equal(await p.getByLabel('复查周期').getAttribute('data-value'),'10080')
   assert(await p.locator('.nx-chat, .nx-alert, .nx-box').evaluateAll(els=>els.every(el=>el.scrollWidth<=el.clientWidth+1)))
   offline=true;await toggle()
   await button('重新连接').waitFor()

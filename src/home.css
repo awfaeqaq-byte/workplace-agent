@@ -9,17 +9,27 @@
   min-height:105px;isolation:isolate;padding:4px 3px 23px;gap:10px}
 .hm-intro h1{font-weight:600;font-size:clamp(27px,3.6cqw,35px);line-height:1.35;letter-spacing:-.03em;color:var(--ink)}
 .hm-intro h1 span{white-space:nowrap}
+.hm-horizon{position:absolute;right:1%;bottom:9px;width:35%;max-width:306px;z-index:-1;overflow:visible;pointer-events:none}
+.hm-orbit{transform-origin:193px 57px;animation:hm-rise .7s var(--ease-out)}
+.hm-sun{transform-origin:193px 57px;animation:hm-sun-float 7s ease-in-out infinite}
+.hm-orbit-ring{transform-origin:193px 57px;animation:hm-orbit-spin 18s linear infinite}
+.hm-waves{animation:hm-wave-drift 9s ease-in-out infinite}
+.hm-waves path{animation:hm-wave-pulse 5.8s ease-in-out infinite;animation-delay:calc(var(--wave)*-.32s)}
+.hm-current path{animation:hm-current-flow 3.8s linear infinite;animation-delay:calc(var(--wave)*-.4s)}
+@keyframes hm-rise{from{transform:translateY(9px);opacity:.52}to{transform:translateY(0);opacity:1}}
+@keyframes hm-sun-float{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-3px) rotate(3deg)}}
+@keyframes hm-orbit-spin{to{transform:rotate(360deg)}}
+@keyframes hm-current-flow{to{stroke-dashoffset:-68}}
+@keyframes hm-wave-drift{0%,100%{transform:translate3d(0,0,0)}50%{transform:translate3d(-4px,-1px,0)}}
+@keyframes hm-wave-pulse{0%,100%{opacity:.66;transform:translateY(0)}50%{opacity:1;transform:translateY(-1.4px)}}
 .hm-date,.hm-row,.hm-quick,.hm-byline,.hm-error{display:flex;align-items:center}
 .hm-date{flex-wrap:wrap;gap:2px 14px;line-height:1.6;color:var(--muted);font-size:13px}
 .hm-date time{word-spacing:4px}
 .hm-date button{color:var(--green);font-weight:550;gap:3px;min-height:26px}
 .hm-date button:before{content:"";display:block;width:1px;height:12px;background:#ccd9d4;margin-right:10px}
 .hm-date button:hover,.hm-row button:hover{color:#004338;text-decoration:underline;text-underline-offset:4px}
-.hm-horizon{position:absolute;right:1%;bottom:9px;width:35%;max-width:306px;z-index:-1;overflow:visible;pointer-events:none}
-.hm-orbit{transform-origin:193px 57px;animation:hm-rise .7s var(--ease-out)}
-@keyframes hm-rise{from{transform:translateY(9px);opacity:.52}to{transform:translateY(0);opacity:1}}
-.nx-home .nx-box{border:1px solid #cbd9d2;border-radius:17px;background:var(--paper);box-shadow:none}
-.nx-home.nx-empty .nx-box{padding:20px 19px 16px;box-shadow:0 9px 31px #214f4009,0 1px 2px #183a3106}
+.nx-home .nx-box{border:1px solid #cbd9d2;border-radius:17px;background:var(--paper);box-shadow:var(--shadow-raised)}
+.nx-home.nx-empty .nx-box{padding:20px 19px 16px;box-shadow:var(--shadow-raised)}
 .nx-home.nx-empty .nx-box textarea{font-size:17px;line-height:1.75;min-height:74px}
 .nx-home .nx-box:focus-within{border-color:#438f78;box-shadow:0 0 0 3px #047c5910}
 .nx-home .nx-controls{gap:7px;justify-content:flex-start}
@@ -38,17 +48,41 @@
 .hm-quick button:nth-child(4) svg{color:#86639e}
 .hm-quick button:nth-child(5) svg{color:#41758d}
 .hm-quick button:hover{border-color:#adc9be;color:var(--green);background:var(--surface-soft)}
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){
+  .hm-quick button svg{transition:transform .18s var(--ease-out)}
+  .hm-quick button:hover svg,.hm-quick button:focus-visible svg{transform:translateY(-2px) rotate(-6deg) scale(1.08)}
+  .hm-quick button:nth-child(even):hover svg,.hm-quick button:nth-child(even):focus-visible svg{transform:translateY(-2px) rotate(6deg) scale(1.08)}
+}
 .hm-continue{margin-top:clamp(27px,5.5vh,68px)}
 .hm-row{gap:12px;justify-content:space-between;margin-bottom:7px;padding-inline:3px}
 .hm-row h2{font-size:15px;font-weight:610;letter-spacing:0;color:var(--ink)}
 .hm-row button{font-size:13px;color:var(--muted);min-height:32px}
 .hm-list{list-style:none;padding:0;margin:0;min-width:0}
+.hm-continue>.hm-list{padding:4px 10px;background:var(--paper);border:1px solid #e0e9e4;border-radius:14px;box-shadow:var(--shadow-panel)}
+.hm-continue>.hm-list>li:first-child{border-top:0}
 .hm-list li{min-width:0;border-top:1px solid #e2eae5}
-.nx-home .hm-list li>:is(button,a){padding:11px 4px;min-height:49px;display:flex;width:100%;gap:13px;align-items:center;text-align:left;
+.nx-home .hm-list li>:is(button,a){padding:11px 7px;min-height:49px;display:flex;width:100%;gap:13px;align-items:center;text-align:left;border-radius:9px;
   color:#39554e;font-size:14px;line-height:1.6}
 .nx-home .hm-list li>:is(button,a):hover{color:#005744;background:#edf5f1}
 .hm-list svg:first-child{color:var(--green)}
 .hm-list svg:last-child{color:#738b80}
+.hm-list .nx-module-arrow{position:relative;display:inline-block;width:34px;min-width:34px;height:28px;flex:0 0 34px;opacity:.62}
+.nx-module-arrow-track{position:absolute;left:0;top:7px;width:25px;height:14px;border-radius:999px;background:var(--green);opacity:.1;transform:scaleX(.45);transform-origin:left center}
+.nx-module-arrow-blob{position:absolute;top:3px;right:2px;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#e4eee9;transform:translateX(-4px) scale(.86)}
+.nx-module-arrow-blob:before{content:"";position:absolute;left:-7px;top:6px;width:12px;height:10px;border-radius:50%;background:inherit;transform:scaleX(.35);transform-origin:right center}
+.hm-list .nx-module-arrow-blob svg{color:var(--green)}
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){
+  .nx-module-arrow{transition:opacity .18s var(--ease-out)}
+  .nx-module-arrow-track{transition:transform .3s var(--ease-out)}
+  .nx-module-arrow-blob{transition:transform .34s cubic-bezier(.22,1.25,.36,1),background-color .18s ease-out}
+  .nx-module-arrow-blob:before{transition:transform .28s var(--ease-out),opacity .12s}
+  .hm-list .nx-module-arrow-blob svg{transition:transform .28s var(--ease-out),color .18s ease-out}
+  .hm-list li>:is(button,a):is(:hover,:focus-visible) .nx-module-arrow{opacity:1}
+  .hm-list li>:is(button,a):is(:hover,:focus-visible) .nx-module-arrow-track{transform:scaleX(1)}
+  .hm-list li>:is(button,a):is(:hover,:focus-visible) .nx-module-arrow-blob{background:var(--green);transform:translateX(2px) scale(1)}
+  .hm-list li>:is(button,a):is(:hover,:focus-visible) .nx-module-arrow-blob:before{transform:translateX(-5px) scaleX(1.45);opacity:0}
+  .hm-list li>:is(button,a):is(:hover,:focus-visible) .nx-module-arrow-blob svg{color:#fff;transform:rotate(45deg)}
+}
 .hm-list span{flex:1;min-width:0;overflow-wrap:anywhere}
 .hm-list b,.hm-list small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hm-list b{font-weight:550;color:var(--ink)}
@@ -66,7 +100,7 @@
 .hm-byline .hm-overview:hover{text-decoration:underline;text-underline-offset:3px}
 .hm-byline .hm-overview+button{margin-left:0}
 .hm-byline button:hover{background:#e5eeea;color:var(--ink)}
-.hm-content{min-width:0;padding:19px 21px;background:var(--paper);border:1px solid var(--rule);border-radius:14px}
+.hm-content{min-width:0;padding:19px 21px;background:var(--paper);border:1px solid var(--rule);border-radius:14px;box-shadow:var(--shadow-panel)}
 .hm-content .hm-list>li:first-child{border-top:none}
 .hm-content .peer-page{margin:0;padding:0}
 .hm-content .peer-page .page-header{display:none}
@@ -79,7 +113,7 @@
 .nx-home .nx-dock .nx-box textarea{font-size:15px}
 @container(max-width:760px){
   .hm-horizon{width:31%}
-  .hm-quick{gap:7px}
+.hm-quick{gap:7px}
   .hm-quick button{padding:5px 10px;gap:6px}
   .nx-home .nx-toolbar{padding-inline:var(--nx-gutter)}
 }
@@ -87,7 +121,7 @@
   .hm-intro{min-height:86px;padding-bottom:18px}
   .hm-intro h1{font-size:clamp(21px,5.3cqw,27px)}
   .hm-horizon{width:25%;bottom:5px;right:0}
-  .hm-quick{gap:7px;margin-top:12px}
+.hm-quick{gap:7px;margin-top:12px}
   .hm-quick button{min-height:36px}
   .nx-home .hm-continue{margin-top:27px}
   .nx-home .hm-list li>:is(button,a){gap:10px;padding-block:12px}
@@ -111,13 +145,13 @@
 @container(max-width:445px){
   .hm-horizon{width:29%;bottom:6px}
   .hm-intro:has(.hm-date button+button) .hm-horizon{display:none}
-  .hm-quick{gap:6px}
+.hm-quick{gap:6px}
   .hm-quick button{padding-inline:9px;font-size:12.5px}
   .nx-home .nx-next{font-size:12px;padding-inline:9px}
   .nx-home .nx-controls .nx-chat-source{font-size:12px}
 }
 @container(max-width:355px){.hm-horizon{display:none}}
-@media(prefers-reduced-motion:reduce){.hm-orbit{animation:none}}
+@media(prefers-reduced-motion:reduce){.hm-orbit,.hm-sun,.hm-orbit-ring,.hm-waves,.hm-waves path,.hm-current path{animation:none}}
 
 .hm-list time{display:block;font-size:12px;color:var(--green);margin-top:2px}
 .hm-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:0 0 6px}

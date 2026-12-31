@@ -72,21 +72,18 @@ async function addMic(page,base,...audio){
   else await page.goto(base+'/#/meeting-desk',{waitUntil:'domcontentloaded'})
 }
 async function prepare(page){
+  await page.getByText('其他参会方式',{exact:true}).click()
   const room=page.getByRole('group',{name:'选择听会方式'}).getByRole('button',{name:/独立入会/})
   await room.waitFor()
   if(await room.getAttribute('aria-pressed')!=='true')await room.click()
-  const start=button(page,'打开本机会议室')
-  assert.equal(await start.isDisabled(),true)
-  await page.getByRole('checkbox',{name:/已取得参会人同意/}).check()
+  const start=button(page,'开始记录')
+  assert.equal(await start.isEnabled(),true)
   await start.click()
   await page.getByRole('region',{name:'本机语音会议'}).waitFor()
   assert.equal(await page.evaluate(()=>window.meetingFixture.tracks.length),0)
 }
 async function invite(page){
-  await button(page,'设置邀请').click()
-  assert.equal(await button(page,'邀请入会').isDisabled(),true)
-  await page.getByRole('checkbox',{name:/我已获准将本场/}).check()
-  await button(page,'邀请入会').click()
+  await button(page,'开始记录').click()
   await prepare(page)
   await button(page,'请管家入会').waitFor()
   assert.equal(await button(page,'以本人身份开麦').count(),0)

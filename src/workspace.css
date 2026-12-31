@@ -103,18 +103,18 @@
 }
 @container(max-width:510px){
   .ws-head{min-height:49px;padding-block:7px;gap:2px}
-  .ws-owner{margin-left:7px;font-size:11.5px}
+  .ws-owner{margin-left:7px;font-size:12px}
   .ws-status{padding:7px 8px 7px 10px;gap:5px}
-  .ws-nav{gap:0;justify-content:space-between;min-height:41px}
-  .ws-nav button{gap:5px;font-size:12.5px;height:41px}
-  .ws .btn{padding-inline:9px;font-size:12px}
+  .ws-nav{gap:0;justify-content:space-between;min-height:44px}
+  .ws-nav button{gap:5px;font-size:12.5px;height:44px;min-height:44px}
+  .ws .btn{min-height:44px;padding-inline:9px;font-size:12px}
   .ws-address{padding:6px}
   .ws-address .icon{width:25px}
   .ws-entry{padding:9px;gap:8px}
   .ws-entry form,.ws-keys{gap:5px}
-  .ws-keys button{min-height:31px;padding:4px 8px}
+  .ws-keys button{min-height:44px;padding:4px 8px}
   .ws .ws-now{gap:5px;font-size:12px}
-  .ws-note,.ws-footer{font-size:11.5px}
+  .ws-note,.ws-footer{font-size:12px}
   .ws-location,.ws-entry label{padding-inline:7px}
   .ws-entry label svg,.ws-location svg{display:none}
 }

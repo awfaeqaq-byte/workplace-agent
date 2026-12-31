@@ -1,6 +1,8 @@
 import {withTestWorkbench} from './meeting-server.mjs'
 import assert from 'node:assert/strict'
 import {writeFile} from 'node:fs/promises'
+import {nxSelectOption} from './nexus-select.mjs'
+
 for(const f of Object.keys(process.env))if(f.startsWith('NEXUS_')&&f!=='NEXUS_UI_DIR')delete process.env[f]
 const notes='4.2 用户确认订单前，应同时看到收费明细和应付总额。'
 const text='第一条 本办法适用于临时仓位预订。\n第二条 本办法自2025年5月1日起生效。\n第五条 用户确认订单前，应同时看到收费明细和应付总额。'
@@ -20,6 +22,8 @@ await withTestWorkbench(async({api,p,root,settled,clip,out,browser})=>{
   }
   const attempt=async()=>api('live',await command({action:'complete',reason:'本人核对正式发布及所有页面。'}),409)
   await p.goto(root+'/#/live')
+  const analysis=p.locator('.live-results .live-analysis').first()
+  await analysis.locator(':scope > summary').click()
   const row=p.locator('.live-results .nx-clause').filter({hasText:'应付合计'}).first()
   const inside=row.locator('.nx-proof')
   const open=async()=>{
@@ -27,7 +31,7 @@ await withTestWorkbench(async({api,p,root,settled,clip,out,browser})=>{
   }
   const press=async(loc,name)=>loc.getByRole('button',{name,exact:true}).click()
   await press(row,'登记人工复核')
-  await row.getByLabel('复核状态').selectOption('checked')
+  await nxSelectOption(row.getByLabel('复核状态'),'checked')
   await row.getByLabel('复核依据').fill('已按正式版本检查受检条款。')
   await press(row,'保存本版记录')
   await row.locator('.nx-law-record').waitFor()
@@ -61,7 +65,7 @@ await withTestWorkbench(async({api,p,root,settled,clip,out,browser})=>{
   await attempt()
   assert.equal(await inside.getByRole('button',{name:'确认本版页面验收'}).count(),0)
   await press(inside,'调整清单或登记正式版本')
-  await inside.getByLabel('受检环境').selectOption('production')
+  await nxSelectOption(inside.getByLabel('受检环境'),'production')
   await inside.getByLabel('发布版本').fill('REL-B9')
   await inside.getByLabel('实际上线时间').fill('2025-07-26T12:00')
   await inside.getByLabel('正式发布凭证').fill('产线发布归档单 PR-5562')
@@ -93,6 +97,7 @@ await withTestWorkbench(async({api,p,root,settled,clip,out,browser})=>{
   assert.ok(done.completed&&done.pages.every(n=>n.snapshot.confirmation))
   await clip('proof-pass',inside)
   await p.reload()
+  if(!await analysis.evaluate(n=>n.open))await analysis.locator(':scope > summary').click()
   await open()
   await inside.getByText(/本版页面已验收/).waitFor()
   await checkPage(2,true)

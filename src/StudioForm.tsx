@@ -7,6 +7,8 @@ import {SelectionPreview,useReportSelection} from './StudioSelection.tsx'
 import {RecordPreview} from './RecordPreview.tsx'
 import {Overlay} from './ui.tsx'
 import {draftFileTypes,useDraftFiles} from './DraftFiles.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 type Props={reload:()=>Promise<void>;state:StudioState;rev:number;d:Draft;set:(d:Draft)=>void;busy:boolean;start:(i:Intent)=>void;warn:(s:string)=>void;tryShortfall:()=>void}
 const help:Record<Mode,string>={
@@ -40,16 +42,16 @@ function Remote({state,d,rev,set,warn}:Props){
     <a href="#/bridge">查看企业事件与业务办理 <ArrowRight size={14}/></a></div>
   return <div className="st-stack">
     <div className="st-actions"><label className="st-fill">服务
-      <select disabled={reading} value={d.service} onChange={e=>{setTools([]);set({...d,service:e.target.value,remote:undefined,params:''})}}>
-        <option value="">选择已连接的服务</option>{state.servers.map(s=><option key={s.id} value={s.id} disabled={!s.ready}>{s.title} · {s.host}{s.ready?'':' · 暂不可用'}</option>)}
-      </select></label>
+      <NexusSelect disabled={reading} value={d.service} onChange={e=>{setTools([]);set({...d,service:e.target.value,remote:undefined,params:''})}}>
+        <NexusOption value="">选择已连接的服务</NexusOption>{state.servers.map(s=><NexusOption key={s.id} value={s.id} disabled={!s.ready}>{s.title} · {s.host}{s.ready?'':' · 暂不可用'}</NexusOption>)}
+      </NexusSelect></label>
       <button type="button" className="btn" onClick={inspect} disabled={!d.service||reading}><Search size={14}/>{reading?'读取中':'读取工具'}</button>
     </div>
-    {(tools.length>0||d.remote)&&<label>工具<select value={d.remote?.fingerprint??''} onChange={e=>{
+    {(tools.length>0||d.remote)&&<label>工具<NexusSelect value={d.remote?.fingerprint??''} onChange={e=>{
       const tool=tools.find(t=>t.fingerprint===e.target.value)
       set({...d,remote:tool,params:tool?.example??''})
-    }}><option value="">选择授权范围内的工具</option>
-      {(tools.length?tools:d.remote?[d.remote]:[]).map(t=><option key={t.name} value={t.fingerprint}>{t.name} · {t.description}</option>)}</select></label>}
+    }}><NexusOption value="">选择授权范围内的工具</NexusOption>
+      {(tools.length?tools:d.remote?[d.remote]:[]).map(t=><NexusOption key={t.name} value={t.fingerprint}>{t.name} · {t.description}</NexusOption>)}</NexusSelect></label>}
     {d.remote&&<>
       <details><summary>查看服务提供的参数说明</summary><p>{d.remote.description}</p><pre>{JSON.stringify(JSON.parse(d.remote.schema),null,2)}</pre></details>
       <label>发送的参数 · JSON<textarea className="st-script" value={d.params} onChange={e=>set({...d,params:e.target.value})} rows={5} maxLength={16000}/></label>
@@ -95,23 +97,23 @@ export function StudioForm(props:Props){
     }catch(e){warn((e as Error).message)}
   }}>
     <div className="st-line"><h2>新委托</h2><label className="st-mode">
-      <select aria-label="执行方式" value={d.mode} onChange={e=>choose(e.target.value as Mode)}>
-        {Object.entries(modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
-      </select><ChevronDown size={14}/></label></div>
-    <textarea ref={goalInput} className="st-goal" maxLength={600} required aria-label="委托目标" value={d.goal} autoComplete="off" rows={2}
-      onChange={e=>set({...d,goal:e.target.value})} placeholder={remote?'用一句话记录调用目的':'想让管家完成什么？'}/>
+      <NexusSelect aria-label="执行方式" value={d.mode} onChange={e=>choose(e.target.value as Mode)}>
+        {Object.entries(modes).map(([key,label])=><NexusOption key={key} value={key}>{label}</NexusOption>)}
+      </NexusSelect><ChevronDown size={14}/></label></div>
+    <div className="st-goal-wrap nx-box"><textarea ref={goalInput} className="st-goal" maxLength={600} required aria-label="委托目标" value={d.goal} autoComplete="off" rows={2}
+      onChange={e=>set({...d,goal:e.target.value})} placeholder={remote?'用一句话记录调用目的':'想让管家完成什么？'}/></div>
     <p className="st-muted">{help[d.mode]}</p>
     {remote?<Remote {...props}/>:<>
       {d.mode==='skill'&&<div>
-        <label>选择已保存的工具<select value={d.skill} onChange={e=>set({...d,skill:e.target.value})} required>
-          <option value="">{enabled.length?'请选择':'还没有启用的工具'}</option>
-          {enabled.map(s=><option key={s.id} value={s.id+'@'+s.rev}>{s.title}{s.columns.length?' · '+s.columns.join('、'):''}</option>)}
-        </select></label>
+        <label>选择已保存的工具<NexusSelect value={d.skill} onChange={e=>set({...d,skill:e.target.value})} required>
+          <NexusOption value="">{enabled.length?'请选择':'还没有启用的工具'}</NexusOption>
+          {enabled.map(s=><NexusOption key={s.id} value={s.id+'@'+s.rev}>{s.title}{s.columns.length?' · '+s.columns.join('、'):''}</NexusOption>)}
+        </NexusSelect></label>
         {!enabled.length&&<button type="button" className="st-link" onClick={()=>choose('author')}>先生成一个工具 <ArrowRight size={13}/></button>}
       </div>}
       <div className="st-source">
         <div className="st-line">
-          <div className="st-tabs" aria-label="资料来源">{(['note','file','job'] as const).map((k,i)=>
+          <div className="st-tabs nx-segmented" aria-label="资料来源" data-segment-count={3} data-segment-index={['note','file','job'].indexOf(d.kind)}>{(['note','file','job'] as const).map((k,i)=>
             <button key={k} type="button" aria-pressed={d.kind===k} onClick={()=>set({...d,kind:k})}>{['本次输入','工作区文件','调查结果'][i]}</button>)}</div>
           {d.kind==='note'&&<>
             <input hidden type="file" ref={file} accept={draftFileTypes} onChange={e=>{
@@ -121,11 +123,11 @@ export function StudioForm(props:Props){
         </div>
         {d.kind==='note'?<textarea className="st-data" aria-label="本次资料" value={d.text} required={needsText} rows={5} maxLength={100000} {...imports.drop}
           onChange={e=>set({...d,text:e.target.value})} placeholder={'粘贴文字或拖入 Excel (.xlsx)、CSV、JSON 等文件。'+(supportsWeb&&d.lookup?'仅查公开资料时可留空。':'')}/>:
-          d.kind==='file'?state.files.length?<label>文件版本<select required value={d.file} onChange={e=>set({...d,file:e.target.value})}><option value="">从我的电脑中选择</option>
-            {state.files.map(f=><option key={f.version} value={f.version}>{f.name} · {Math.ceil(f.size/1024)} KB</option>)}</select></label>:
+          d.kind==='file'?state.files.length?<label>文件版本<NexusSelect required value={d.file} onChange={e=>set({...d,file:e.target.value})}><NexusOption value="">从我的电脑中选择</NexusOption>
+            {state.files.map(f=><NexusOption key={f.version} value={f.version}>{f.name} · {Math.ceil(f.size/1024)} KB</NexusOption>)}</NexusSelect></label>:
             <p>暂无文件。<a href="#/assistant?computer=1">打开管家电脑 <ArrowRight size={13}/></a></p>:
-          state.jobs.length?<label>选择一份完成的调查<select required value={currentJob?d.job:''} onChange={e=>set({...d,job:e.target.value})}>
-            <option value="">选择最新一轮</option>{state.jobs.map(j=><option key={j.id} value={j.id+'@'+j.rev}>{j.goal} · {j.summary}</option>)}</select></label>:
+          state.jobs.length?<label>选择一份完成的调查<NexusSelect required value={currentJob?d.job:''} onChange={e=>set({...d,job:e.target.value})}>
+            <NexusOption value="">选择最新一轮</NexusOption>{state.jobs.map(j=><NexusOption key={j.id} value={j.id+'@'+j.rev}>{j.goal} · {j.summary}</NexusOption>)}</NexusSelect></label>:
           <p>还没有可用的调查。<a href="#/live">发起主动调查 <ArrowRight size={13}/></a></p>}
         {reading&&<SelectionPreview selection={selection} refresh={props.reload}/>}
         {d.kind==='note'&&<RecordPreview text={d.text} onGoal={engine.id==='rules'&&(d.mode==='agent'||d.mode==='author')?goal=>{
@@ -143,10 +145,10 @@ export function StudioForm(props:Props){
         <p className="st-muted">可用 rows（记录数组）、headers（列名）、text（原文）。请用 return 返回可转为 JSON 的值。CSV 的单元格是字符串。</p>
       </div>}
       {!scripted&&<div className="st-engine">
-        <label>使用的引擎<select aria-label="使用的引擎" disabled={needsModel&&!hasModel} value={needsModel?'':engine.id} onChange={e=>set({...d,model:e.target.value,lookup:e.target.value==='rules'?false:d.lookup})}>
-          {needsModel&&<option value="" disabled>{hasModel?'请明确选择一个模型':'暂无可用模型'}</option>}
-          {state.models.map(m=><option key={m.id} value={m.id} disabled={!m.available||m.id==='rules'&&(d.mode==='summarize'||supportsWeb&&d.lookup)}>{m.title} · {m.model}{m.host?' · '+m.host:''}{m.available?'':'（不可用）'}</option>)}
-        </select></label>
+        <label>使用的引擎<NexusSelect aria-label="使用的引擎" disabled={needsModel&&!hasModel} value={needsModel?'':engine.id} onChange={e=>set({...d,model:e.target.value,lookup:e.target.value==='rules'?false:d.lookup})}>
+          {needsModel&&<NexusOption value="" disabled>{hasModel?'请明确选择一个模型':'暂无可用模型'}</NexusOption>}
+          {state.models.map(m=><NexusOption key={m.id} value={m.id} disabled={!m.available||m.id==='rules'&&(d.mode==='summarize'||supportsWeb&&d.lookup)}>{m.title} · {m.model}{m.host?' · '+m.host:''}{m.available?'':'（不可用）'}</NexusOption>)}
+        </NexusSelect></label>
         {needsModel?<div className="st-model-needed" role="status"><p className="st-muted">整理与核查需要可用的模型。{hasModel?'选择引擎后再核对资料范围。':'可先用本机工具对表格做计算。'}</p>
           {!hasModel&&reading?<a className="st-link" href="#/live">回到主动调查 <ArrowRight size={14}/></a>:!hasModel&&<button className="st-link" type="button" disabled={busy} onClick={props.tryShortfall}>
             改用本机核算缺口 <ArrowRight size={14}/>

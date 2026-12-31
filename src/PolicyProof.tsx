@@ -3,6 +3,8 @@ import type {LiveJob,LiveCommand} from '../shared/live.ts'
 import type {PolicyClause,PolicyReport} from '../shared/policy.ts'
 import {policyBlockers,type Inspection,type ProofCommand,type PolicyProof,type Requirement} from '../shared/policy-proof.ts'
 import {people,type Actor} from '../shared/flows.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 type Props={job:LiveJob;data:PolicyReport;item:PolicyClause;busy?:boolean;submit?:(cmd:LiveCommand)=>Promise<boolean>}
 type NameAndFields={name:string;terms:string}
@@ -29,9 +31,9 @@ function Configure({plan,item,send,busy}:{plan?:PolicyProof;item:PolicyClause;se
   const ok=release.trim().length>=2&&required.every(p=>p.name.trim().length>=2&&p.required.length>=1&&p.required.length<=6&&p.required.every(t=>t.length>=2))&&
     (!checked||issuer.trim().length>=2&&reference.trim().length>=4)
   return <div className="nx-proof-form">
-    <label>受检环境<select value={test?'test':'production'} onChange={e=>trial(e.target.value==='test')}>
-      <option value="test">测试环境 · 仅预检</option><option value="production">正式环境 · 上线复验</option>
-    </select></label>
+    <label>受检环境<NexusSelect value={test?'test':'production'} onChange={e=>trial(e.target.value==='test')}>
+      <NexusOption value="test">测试环境 · 仅预检</NexusOption><NexusOption value="production">正式环境 · 上线复验</NexusOption>
+    </NexusSelect></label>
     <label>发布版本<input maxLength={60} value={release} onChange={e=>setRelease(e.target.value)} placeholder="版本编号或构建批次"/></label>
     {!test&&<>
       <label>实际上线时间<input type="datetime-local" value={time} onChange={e=>when(e.target.value)}/></label>
@@ -79,9 +81,9 @@ function Page({page,plan,send,editable}:{page:Inspection;plan:PolicyProof;send:S
     {editable&&<details open={!s} className="nx-snapshot">
       <summary>{s?'更新取证，原确认失效':'提供本页证据'}</summary>
       <div className="nx-proof-form">
-        <label>取证方式<select value={web?'url':'local'} onChange={e=>{remote(e.target.value==='url');change('');allow(false)}}>
-          <option value="local">粘贴本机脱敏快照</option><option value="url">只读公开网页</option>
-        </select></label>
+        <label>取证方式<NexusSelect value={web?'url':'local'} onChange={e=>{remote(e.target.value==='url');change('');allow(false)}}>
+          <NexusOption value="local">粘贴本机脱敏快照</NexusOption><NexusOption value="url">只读公开网页</NexusOption>
+        </NexusSelect></label>
         {web?<>
           <label>公开 HTTPS 地址<input type="url" value={raw} maxLength={1200} onChange={e=>{change(e.target.value);allow(false)}}/></label>
           <label className="live-feed-toggle"><input type="checkbox" checked={consent} onChange={e=>allow(e.target.checked)}/><span>授权单次读取此公开页面，不登录、不提交</span></label>

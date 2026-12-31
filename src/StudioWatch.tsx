@@ -6,6 +6,8 @@ import {Overlay,Confirm} from './ui.tsx'
 import {timeLabel} from './studio-client.ts'
 import {checkedFromLink} from './review-link.ts'
 import {Result,type Command} from './StudioReport.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 export function Schedule({skill,state,cmd,close,busy,error}:{error:string;skill:Skill;state:StudioState;cmd:Command;close:()=>void;busy:boolean}){
   const [file,setFile]=useState('')
@@ -22,14 +24,14 @@ export function Schedule({skill,state,cmd,close,busy,error}:{error:string;skill:
     }}>
       {error&&<div role="alert" className="st-issue">{error}</div>}
       <p>首次计算建立基准。文件有新版本时立即复算，结果没变就保持安静。到期仍会提醒你核实。</p>
-      <label>工作区文件<select value={file} required onChange={e=>{setGrant(false);setFile(e.target.value)}}>
-        <option value="">选择可持续更新的文件</option>
-        {state.files.map(f=><option key={f.version} value={f.version}>{f.name}</option>)}
-      </select></label>
+      <label>工作区文件<NexusSelect value={file} required onChange={e=>{setGrant(false);setFile(e.target.value)}}>
+        <NexusOption value="">选择可持续更新的文件</NexusOption>
+        {state.files.map(f=><NexusOption key={f.version} value={f.version}>{f.name}</NexusOption>)}
+      </NexusSelect></label>
       {!state.files.length&&<a className="st-link" href="#/assistant?computer=1">先将原始数据放进管家电脑</a>}
-      <label>定期复算<select value={interval} onChange={e=>{setGrant(false);setInterval(Number(e.target.value))}}>
-        {[[15,'每 15 分钟'],[60,'每小时'],[360,'每 6 小时'],[1440,'每天'],[10080,'每周']].map(([n,v])=><option key={n} value={n}>{v}</option>)}
-      </select></label>
+      <label>定期复算<NexusSelect value={interval} onChange={e=>{setGrant(false);setInterval(Number(e.target.value))}}>
+        {[[15,'每 15 分钟'],[60,'每小时'],[360,'每 6 小时'],[1440,'每天'],[10080,'每周']].map(([n,v])=><NexusOption key={n} value={n}>{v}</NexusOption>)}
+      </NexusSelect></label>
       <label>额外复核时间（可选）<input type="datetime-local" value={due} onChange={e=>{setGrant(false);setDue(e.target.value)}}/></label>
       <p>已用字段 · {skill.columns.join('、')||'文本'}<br/>仅在本机计算。停用工具、撤销设备或删除文件会停止这项跟踪。恢复文件后需重新授权。</p>
       <label className="st-check"><input type="checkbox" required checked={grant} onChange={e=>setGrant(e.target.checked)}/>允许此版本的程序持续读取上述同名文件，包括后续更新。</label>

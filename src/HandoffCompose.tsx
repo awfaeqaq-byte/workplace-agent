@@ -3,6 +3,8 @@ import {ArrowRight,ChevronRight,Lightbulb,LockKeyhole,Send} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import {appendQuestion,handoffQuestions,type HandoffState,type Ticket} from '../shared/handoff.ts'
 import {confirmBy,Disclosure,role,time,type SendCommand} from './HandoffScope.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 type Props={state:HandoffState;busy:boolean;initialJob:string;send:SendCommand;questionOnly?:boolean}
 type Preview={ticket:Ticket;revision:number}
@@ -92,25 +94,25 @@ export function HandoffCompose({state,busy,initialJob,send,questionOnly=false}:P
     </fieldset>:<fieldset disabled={busy}>
       {questionOnly?<div className="ho-scope-job"><small>仅本人可见的关联调查</small><p>{selected?.goal}</p></div>:
       <label className="live-field">关联我的职责
-        <select value={selected?.id||''} onChange={e=>{
+        <NexusSelect value={selected?.id||''} onChange={e=>{
           if(job)clearText(question||excerpt?'已更换职责，原问题和摘录已清除。':'')
           setJob(e.target.value)
         }}>
-          <option value="">选择一项职责</option>
-          {jobs.map(j=><option key={j.id} value={j.id}>{j.goal}</option>)}
-        </select>
+          <NexusOption value="">选择一项职责</NexusOption>
+          {jobs.map(j=><NexusOption key={j.id} value={j.id}>{j.goal}</NexusOption>)}
+        </NexusSelect>
       </label>}
       <div className="ho-fields">
-        <label className="live-field">接收岗位<select aria-label="接收岗位" value={recipient} disabled={!recipients.length} onChange={e=>{
+        <label className="live-field">接收岗位<NexusSelect aria-label="接收岗位" value={recipient} disabled={!recipients.length} onChange={e=>{
           if(recipient)clearText(question||excerpt?'已更换接收岗位，原问题和摘录已清除。':'')
           setRecipient(e.target.value as Actor|'')
         }}>
-          <option value="">{recipients.length?'请选择':'暂无可接收岗位'}</option>
-          {recipients.map(a=><option key={a} value={a}>{role(a,team)}</option>)}
-        </select></label>
-        <label className="live-field">有效期<select value={hours} onChange={e=>setHours(Number(e.target.value))}>
-          {[1,8,24,72,168].map(h=><option key={h} value={h}>{h<24?h+' 小时':h/24+' 天'}</option>)}
-        </select></label>
+          <NexusOption value="">{recipients.length?'请选择':'暂无可接收岗位'}</NexusOption>
+          {recipients.map(a=><NexusOption key={a} value={a}>{role(a,team)}</NexusOption>)}
+        </NexusSelect></label>
+        <label className="live-field">有效期<NexusSelect value={hours} onChange={e=>setHours(Number(e.target.value))}>
+          {[1,8,24,72,168].map(h=><NexusOption key={h} value={h}>{h<24?h+' 小时':h/24+' 天'}</NexusOption>)}
+        </NexusSelect></label>
       </div>
       {team&&!recipients.length&&<p className="ho-invite">请管理员在<a href="#/team">成员与设备</a>邀请同事。对方加入并有有效设备后，就能选择岗位。</p>}
       {card&&<div className="ho-suggestions">

@@ -4,6 +4,8 @@ import {minuteReferences,type StoredMinutes} from '../shared/meeting-minutes.ts'
 import {meetingRequest} from './meeting-audio.ts'
 import {Overlay} from './ui.tsx'
 import {workspaceOwner} from './workspace-intent.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './minutes-archive.css'
 
 const MinutesFollowup=lazy(()=>import('./MinutesFollowup.tsx'))
@@ -72,9 +74,9 @@ function Reader({content,follow,disabled,hidden}:{content:string;follow?:(line:s
       <div className="ma-inline">
         {quotes.size>0?<button className="ma-scope" aria-pressed={quotesOnly} onClick={()=>{toggle(!quotesOnly);locate('');seek(0)}}>
           {quotesOnly?'查看完整纪要':'只看引用原话 · '+quotes.size}</button>:<small>这份纪要没有可定位的引用。</small>}
-        {quotesOnly&&<select aria-label="定位原文行号" value={line} onChange={e=>{locate(e.target.value);seek(0)}}>
-          <option value="">全部引用</option>{[...quotes.keys()].map(n=><option key={n} value={n}>第 {n} 行</option>)}
-        </select>}
+        {quotesOnly&&<NexusSelect aria-label="定位原文行号" value={line} onChange={e=>{locate(e.target.value);seek(0)}}>
+          <NexusOption value="">全部引用</NexusOption>{[...quotes.keys()].map(n=><NexusOption key={n} value={n}>第 {n} 行</NexusOption>)}
+        </NexusSelect>}
         {follow&&quotes.size>0&&<button className="btn primary ma-open" disabled={disabled} onClick={()=>follow(line)}>
           <ListChecks size={16}/>{line?'核对第 '+line+' 行':'会后跟进'}</button>}
         {quotes.size>0&&<small>存档仅含原话摘录，长句可能省略。</small>}
@@ -245,16 +247,16 @@ function ArchiveSession({sessionRev,onRemoved,onDraft,download,close}:Props&{clo
         <div className="ma-filters">
           <label className="ma-search"><Search size={16}/><input type="search" autoComplete="off" aria-label="筛选已存纪要"
             placeholder="搜索标题、日期或编号" value={query} maxLength={100} onChange={e=>{search(e.target.value);resetPosition()}}/></label>
-          <select aria-label="按会议日期筛选" value={day} onChange={e=>{date(e.target.value);resetPosition()}}>
-            <option value="">全部会议日期</option>{dates.map(value=><option key={value}>{value}</option>)}
-          </select>
+          <NexusSelect aria-label="按会议日期筛选" value={day} onChange={e=>{date(e.target.value);resetPosition()}}>
+            <NexusOption value="">全部会议日期</NexusOption>{dates.map(value=><NexusOption key={value}>{value}</NexusOption>)}
+          </NexusSelect>
         </div>
         <div className="ma-inline ma-facts">
           <small role="status">{clearing?'找到 '+filtered.length+' 份，共 '+records.length+' 份':'已保存 '+records.length+' / 50 份'}</small>
           {clearing&&<button className="text-button" onClick={clear}>清空筛选</button>}
-          <select aria-label="纪要排序" value={sort} onChange={e=>{order(e.target.value);resetPosition()}}>
-            <option value="saved">最近保存</option><option value="day">最近开会</option>
-          </select>
+          <NexusSelect aria-label="纪要排序" value={sort} onChange={e=>{order(e.target.value);resetPosition()}}>
+            <NexusOption value="saved">最近保存</NexusOption><NexusOption value="day">最近开会</NexusOption>
+          </NexusSelect>
           <button className="icon" aria-label="刷新列表" title="刷新列表" disabled={!!pending} onClick={()=>void run('list')}><RefreshCw size={15}/></button>
         </div>
       </>}

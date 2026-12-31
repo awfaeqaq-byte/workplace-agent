@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import {withTestWorkbench} from './meeting-server.mjs'
 import {launchPeer} from './studio-servers.mjs'
 import {productionSample} from '../src/workspace-samples.ts'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
 const peer=await launchPeer()
@@ -53,12 +55,12 @@ try{await withTestWorkbench(async({p,ctx,session,root,api,btn,settled,browser,cl
   await p.goto(root+'/#/live?job='+id)
   await ask.click()
   await review.locator('blockquote').waitFor({state:'attached'})
-  assert.equal(await source.inputValue(),preview.version)
+  assert.equal(await source.getAttribute('data-value'),preview.version)
   assert.ok(await target.evaluate(e=>e.scrollHeight<=e.clientHeight+1))
   assert.equal(await review.locator('blockquote').textContent(),preview.excerpt)
-  assert.equal(await p.getByLabel('执行方式').inputValue(),'summarize')
+  assert.equal(await p.getByLabel('执行方式').getAttribute('data-value'),'summarize')
   assert.match(await target.inputValue(),/维修|换新|购置/)
-  assert.equal(await engine.inputValue(),'')
+  assert.equal(await engine.getAttribute('data-value'),'')
   assert.equal(p.url(),root+'/#/studio')
   assert.equal(await action.isDisabled(),true)
   assert.equal(peer.prompts.length,0)
@@ -68,7 +70,7 @@ try{await withTestWorkbench(async({p,ctx,session,root,api,btn,settled,browser,cl
   assert.equal(await p.getByLabel('本次资料',{exact:true}).inputValue(),priorText)
   await p.goto(root+'/#/live?job='+id)
   await ask.click()
-  await engine.selectOption('lab')
+  await nxSelectOption(engine,'lab')
   await review.locator('summary').click()
   for(const width of [320,390,768,1360]){
     await p.setViewportSize({width,height:width<700?800:940})
@@ -107,7 +109,7 @@ try{await withTestWorkbench(async({p,ctx,session,root,api,btn,settled,browser,cl
     if(req.method()==='POST'&&req.url().includes('/live/handoffs/question?'))questionPosts.push(req.postDataJSON())
   })
   await questionOnly.click()
-  await role.selectOption('buyer')
+  await nxSelectOption(role,'buyer')
   assert.equal(await field.inputValue(),'')
   assert.equal(await modal.locator('textarea').count(),1)
   assert.deepEqual(questionPosts,[])
@@ -116,9 +118,9 @@ try{await withTestWorkbench(async({p,ctx,session,root,api,btn,settled,browser,cl
   await suggestion.click()
   const approved=await field.inputValue()
   assert.match(approved,/安装/)
-  await role.selectOption('finance')
+  await nxSelectOption(role,'finance')
   assert.equal(await field.inputValue(),'')
-  await role.selectOption('buyer')
+  await nxSelectOption(role,'buyer')
   await suggestion.click()
   await p.setViewportSize({width:320,height:730})
   assert.ok(await modal.evaluate(n=>n.scrollWidth<=n.clientWidth+1))
@@ -151,7 +153,7 @@ try{await withTestWorkbench(async({p,ctx,session,root,api,btn,settled,browser,cl
   // Lose only the response, after PostgreSQL accepted this second, different
   // question. Neither closing the preview nor checking status may re-post it.
   await p.setViewportSize({width:1310,height:960})
-  await role.selectOption('finance')
+  await nxSelectOption(role,'finance')
   await modal.getByRole('button',{name:/旧机可变现残值/}).click()
   await modal.screenshot({path:out+'/report-question-desktop.png'})
   await btn('预览对方可见内容').click()
@@ -187,7 +189,7 @@ try{await withTestWorkbench(async({p,ctx,session,root,api,btn,settled,browser,cl
   await ask.click()
   await review.locator('blockquote').waitFor({state:'attached'})
   await target.fill('这轮数据能否证明应该换新？')
-  await engine.selectOption('lab')
+  await nxSelectOption(engine,'lab')
   await api('live',{op:'run',id,rev:first.rev})
   await settled(j=>j.id===id&&j.rev>first.rev)
   await api(path,undefined,409)
@@ -195,7 +197,7 @@ try{await withTestWorkbench(async({p,ctx,session,root,api,btn,settled,browser,cl
   await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
   await review.getByText(/已变化|已更新/).waitFor()
   assert.equal(await review.locator('blockquote').count(),0)
-  assert.equal(await source.inputValue(),'')
+  assert.equal(await source.getAttribute('data-value'),'')
   assert.equal(await target.inputValue(),'这轮数据能否证明应该换新？')
   assert.equal(await action.isDisabled(),true)
   assert.equal(peer.prompts.length,1)

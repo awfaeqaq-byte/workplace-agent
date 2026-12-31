@@ -15,6 +15,7 @@ import {readChat} from './chat-client.ts'
 import './base.css'
 import './shell.css'
 import {PeerContacts,type PeerDirectory,type PeerTarget} from './PeerContacts.tsx'
+import {usePressFeedback} from './usePressFeedback.ts'
 const PeerConversation=lazy(async()=>({default:(await import('./PeerConversation.tsx')).PeerConversation}))
 const refreshContacts=()=>window.dispatchEvent(new Event('nexus-peers-changed'))
 import { QuickFind } from './QuickFind.tsx'
@@ -78,6 +79,7 @@ const current=()=>{
   if(!name||name==='home')return 'home'
   return name==='assistant'||Object.hasOwn(personal,name)||Object.hasOwn(pages,name)?name:'today'
 }
+let pageTransition:ViewTransition|undefined
 type Session={rev:number;actor:Actor;workers:number;runtime?:RuntimeState;team?:TeamIdentity|null;localScope?:string;uiBuild?:string;peerContacts?:boolean;localDesktop?:boolean;desktopAgent?:boolean}
 function sessionKey(s?:Session){
   return JSON.stringify([s?.team?.device,s?.localScope,s?.actor,s?.rev])
@@ -243,6 +245,7 @@ function Sidebar({page,open,close,guide,chatHref,revision,team,find,compact,togg
   </>
 }
 function App(){
+  usePressFeedback()
   const [page,setPage]=useState(current)
   const [session,sessionSet]=useState<Session>()
   const [selected,selectContact]=useState<PeerTarget&{scope:string}>()
@@ -355,8 +358,14 @@ function App(){
   useEffect(()=>{
     alive.current=true
     const route=()=>{
-      selectContact(undefined);setPage(current());setFinding(false);setConfirm(false);setMobile(false);setGuide(false);setToast('');setError('')
-      window.scrollTo(0,0)
+      const update=()=>{
+        selectContact(undefined);setPage(current());setFinding(false);setConfirm(false);setMobile(false);setGuide(false);setToast('');setError('')
+        window.scrollTo(0,0)
+      }
+      if(document.startViewTransition&&!pageTransition&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+        const transition=pageTransition=document.startViewTransition(update)
+        void transition.finished.then(()=>{if(pageTransition===transition)pageTransition=undefined},()=>{if(pageTransition===transition)pageTransition=undefined})
+      }else update()
     }
     window.addEventListener('hashchange',route)
     const stale=()=>{

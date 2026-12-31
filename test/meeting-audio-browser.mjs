@@ -23,14 +23,12 @@ header.writeUInt32LE(body.length+36,4);header.writeUInt32LE(body.length,40)
 const testWave=Buffer.concat([header,body])
 await writeFile(file,testWave)
 const getButton=(page,name)=>page.getByRole('button',{name,exact:true})
-const grant=async page=>page.getByRole('checkbox',{name:/已取得参会人同意/}).check()
+const grant=async()=>{}
 async function room(page,root,method){
   await page.goto(root+'/#/meeting-desk')
-  await getButton(page,'设置邀请').click()
-  await page.getByLabel(/允许为明确承诺/).check()
-  await page.getByLabel(/我已获准将本场/).check()
-  await getButton(page,'邀请入会').click()
+  await page.getByText('其他参会方式',{exact:true}).click()
   await page.getByRole('button',{name:method}).click()
+  await getButton(page,'开始记录').click()
   await page.locator('.mc-ready').waitFor()
 }
 async function verifyMinutes(page){
@@ -60,7 +58,7 @@ await withTestWorkbench(async({root,p,api,btn,clip,out,settled})=>{
   await api('meetings/speech',{...args,pcm:'ABCD'},422)
   await api('meetings/speech',{...args,speaker:'许宁'},422)
   await api('meetings/speech',{...args,id:crypto.randomUUID()},404)
-  assert.ok(await btn('选择本机录音').isDisabled())
+  assert.ok(await btn('开始记录').isEnabled())
   const fake=resolve(tmp.path,'check.wav')
   const upload=async(bytes,message)=>{
     await writeFile(fake,bytes)
@@ -96,8 +94,7 @@ await withTestWorkbench(async({root,p,api,btn,clip,out,settled})=>{
   await btn('结束并生成纪要').click()
   await verifyMinutes(p);await jobs()
   await api('meetings/speech',args,409)
-  await p.getByLabel(/我已获准将本场/).check()
-  await btn('邀请入会').click()
+  await btn('开始记录').click()
   await btn('结束并生成纪要').waitFor()
   const second=(await api('meetings')).room
   const event={...args,id:second.id,source:'room',speaker:'小刘'}
@@ -121,13 +118,13 @@ await withTestWorkbench(async({root,p,api,btn,clip,out,settled})=>{
   assert.equal(correctedText.lines[0].reviewed,true)
   await btn('撤销会议授权').click()
   await btn('确认撤销并暂停提醒').click()
-  await btn('邀请入会').waitFor()
+  await btn('开始记录').waitFor()
   await api('meetings/transcript/'+second.id,undefined,409)
   assert.equal((await api('meetings')).room.state,'revoked');await jobs()
   console.log('PASS 录音转写 · 单场授权 · 拒绝伪造来源 · 幂等 · 收回后不可访问')
-  await p.getByLabel(/允许为明确承诺/).check()
-  await p.getByLabel(/我已获准将本场/).check()
-  await btn('邀请入会').click()
+  await p.getByText('高级设置',{exact:true}).click()
+  await p.getByLabel(/为明确承诺建提醒/).check()
+  await btn('开始记录').click()
   await btn('结束并生成纪要').waitFor()
   const third=(await api('meetings')).room
   const spoken='我明天下午三点核对库存。'
@@ -150,7 +147,7 @@ await withTestWorkbench(async({root,p,api,btn,clip,out,settled})=>{
   await clip('meeting-speech-followup',p.locator('.mr'))
   await btn('撤销会议授权').click()
   await btn('确认撤销并暂停提醒').click()
-  await btn('邀请入会').waitFor()
+  await btn('开始记录').waitFor()
   assert.equal((await api('live')).jobs.find(j=>j.id===followed.id).status,'paused')
   console.log('PASS 校对后建立本机职责 · 同一段无重复 · 撤销后暂停')
 
@@ -197,21 +194,38 @@ await withTestWorkbench(async({root,p,api,btn,clip,out,settled})=>{
         await page.bringToFront()
       }
       await room(page,root,method==='mic'?/现场听会/:/共享会议声音/)
-      const start=button(method==='mic'?'开启麦克风':'选择会议标签页')
-      assert.ok(await start.isDisabled())
+      const start=button('开始记录')
+      assert.ok(await start.isEnabled())
       await grant(page)
       await start.click()
       await button('停止采集').waitFor()
+      const waveform=page.locator('.mc-voice-wave')
+      await waveform.waitFor()
+      assert.equal(await waveform.getAttribute('data-active'),'true')
       if(method==='mic'){
         const second=await ctx.newPage()
         await second.goto(root+'/#/meeting-desk')
         await second.getByRole('button',{name:/现场听会/}).click()
         await grant(second)
-        await getButton(second,'开启麦克风').click()
+        await getButton(second,'开始记录').click()
         await second.getByText(/另一标签页正在采集/).waitFor({timeout:4200})
         await second.close()
       }
       if(voice){await voice.bringToFront();await voice.evaluate(()=>window.play())}
+      await page.bringToFront()
+      const changed=await waveform.evaluate(async canvas=>{
+        const first=canvas.toDataURL()
+        return new Promise(resolve=>{
+          let attempts=0
+          const check=()=>{
+            if(canvas.toDataURL()!==first)return resolve(true)
+            if(++attempts>=120)return resolve(false)
+            requestAnimationFrame(check)
+          }
+          requestAnimationFrame(check)
+        })
+      })
+      assert.ok(changed,'实时波形应随麦克风输入变化')
       await page.locator('.mc-lines').filter({hasText:'测试方案'}).waitFor({timeout:17000})
       await page.bringToFront()
       await page.locator('.mc-capture').screenshot({path:out+'/meeting-'+method+'.png'})

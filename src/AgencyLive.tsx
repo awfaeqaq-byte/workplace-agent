@@ -8,6 +8,8 @@ import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import {agencyDraft} from './AgencyChoose.tsx'
 import {useOpeningDraft} from './use-opening-draft.ts'
 import {Confirm} from './ui.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './agency-live.css'
 
 const stamp=(at:string)=>new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
@@ -184,10 +186,10 @@ function Enroll({job,board,run,busy,draft}:{job:LiveJob;board:AgencyBoard;run:Su
       <label>需要什么结果？<textarea aria-label="助理委托目标" rows={2} value={goal} maxLength={500} required onChange={e=>change(e.target.value)}/></label>
       <div className="ag-fields">
         <label>截止时间（本机时区）<input type="datetime-local" value={dueAt} required onChange={e=>schedule(e.target.value)}/></label>
-        <label>允许准备核查问题的岗位<select value={recipient} onChange={e=>choose(e.target.value as Actor|'')}>
-          <option value="">仅交给我，不跨岗</option>
-          {board.recipients.map(r=><option key={r} value={r}>{people[r][1]}</option>)}
-        </select></label>
+        <label>允许准备核查问题的岗位<NexusSelect value={recipient} onChange={e=>choose(e.target.value as Actor|'')}>
+          <NexusOption value="">仅交给我，不跨岗</NexusOption>
+          {board.recipients.map(r=><NexusOption key={r} value={r}>{people[r][1]}</NexusOption>)}
+        </NexusSelect></label>
       </div>
       {!allowed&&<p className="ag-warn">原岗位已不可用，请重新选择。</p>}
       {job.workFile&&job.onFileChange&&<label className="ag-check"><input type="checkbox" checked={updates} onChange={e=>watch(e.target.checked)}/>
@@ -224,11 +226,11 @@ function Reply({item,run,disabled}:ReplyProps){
     </label>
     {item.updates&&<>
       <label>后续版本
-        <select value={mode} disabled={disabled} onChange={e=>{choose(e.target.value);confirm(false);edit('')}}>
-          <option value="version">{item.rule?'答复仅用于本版，保留已有口径':'答复仅用于本版'}</option>
-          <option value="replace">{item.rule?'替换已有口径':'另写一条跨版核对口径'}</option>
-          {item.rule&&<option value="clear">同时清除已有口径</option>}
-        </select>
+        <NexusSelect value={mode} disabled={disabled} onChange={e=>{choose(e.target.value);confirm(false);edit('')}}>
+          <NexusOption value="version">{item.rule?'答复仅用于本版，保留已有口径':'答复仅用于本版'}</NexusOption>
+          <NexusOption value="replace">{item.rule?'替换已有口径':'另写一条跨版核对口径'}</NexusOption>
+          {item.rule&&<NexusOption value="clear">同时清除已有口径</NexusOption>}
+        </NexusSelect>
       </label>
       {replace&&<div className="ag-rule">
         <label>跨版核对口径

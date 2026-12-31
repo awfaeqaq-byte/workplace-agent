@@ -39,6 +39,11 @@
 .live-form .lv-schedule .live-actions {border:0;padding:0}
 .lv-setup .lv-schedule .live-actions button.primary {flex:1}
 .lv-modal-form .lv-schedule {border-top:1px solid var(--rule);padding-top:17px}
+@media(min-width:851px){
+  .live-page .live-form.lv-setup{align-items:stretch}
+  .live-form.lv-setup .lv-schedule{display:flex;flex-direction:column}
+  .lv-setup .lv-schedule .live-actions{margin-top:auto}
+}
 @media(min-width:851px) and (min-height:800px){
   .lv-setup .lv-schedule {position:sticky;top:84px;max-height:calc(100dvh - 103px);overflow:auto;overscroll-behavior:contain}
 }

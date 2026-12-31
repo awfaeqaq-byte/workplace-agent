@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {withTestWorkbench} from './meeting-server.mjs'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 async function archiveRound({p,root,btn,clip,api}){
   const saved=[]
@@ -66,9 +68,9 @@ async function archiveRound({p,root,btn,clip,api}){
   await search.fill('11月15日')
   assert.equal(await main.locator('.mm-saved').count(),1)
   await search.fill('供应商')
-  await main.getByLabel('纪要排序').selectOption('day')
+  await nxSelectOption(main.getByLabel('纪要排序'),'day')
   assert.equal(await main.locator('.mm-saved').first().getAttribute('data-entry'),saved[16].id)
-  await date.selectOption('2026-11-14')
+  await nxSelectOption(date,'2026-11-14')
   assert.equal(await main.locator('.mm-saved').count(),15)
   assert.deepEqual(requests,['list','list'])
   await clip('meeting-archive-filter',p.locator('dialog[open]'))
@@ -94,7 +96,7 @@ async function archiveRound({p,root,btn,clip,api}){
   await main.getByText('未找到',{exact:true}).waitFor()
   await inside.fill('尾款')
   await main.getByRole('button',{name:/只看引用原话/}).click()
-  await main.getByLabel('定位原文行号').selectOption('26')
+  await nxSelectOption(main.getByLabel('定位原文行号'),'26')
   assert.equal(await main.locator('mark').textContent(),'尾款')
   assert.doesNotMatch(await main.locator('pre').textContent(),/西区方案/)
   await clip('meeting-archive-reference',p.locator('dialog[open]'))
@@ -106,8 +108,8 @@ async function archiveRound({p,root,btn,clip,api}){
   assert.ok(await inside.isVisible())
   await btn('返回全部纪要').click()
   assert.equal(await search.inputValue(),'供应商')
-  assert.equal(await date.inputValue(),'2026-11-14')
-  assert.equal(await main.getByLabel('纪要排序').inputValue(),'day')
+  assert.equal(await date.getAttribute('data-value'),'2026-11-14')
+  assert.equal(await main.getByLabel('纪要排序').getAttribute('data-value'),'day')
   assert.ok(await row.evaluate(e=>document.activeElement===e))
   assert.ok(Math.abs((await scroll())-previous)<4)
   assert.equal(requests.length,4)
@@ -165,6 +167,15 @@ await withTestWorkbench(async({p,ctx,browser,root,btn,clip,api,settled})=>{
   if(process.argv.includes('--archive-only'))return archiveRound({p,root,btn,clip,api})
   const posts=[]
   p.on('request',r=>{if(r.method()==='POST')posts.push({path:new URL(r.url()).pathname,body:r.postData()})})
+  await p.addInitScript(()=>{
+    Object.defineProperty(navigator.mediaDevices,'getDisplayMedia',{configurable:true,value:async()=>{
+      const context=new AudioContext();await context.resume()
+      const stream=document.createElement('canvas').captureStream()
+      stream.addTrack(context.createMediaStreamDestination().stream.getAudioTracks()[0])
+      return stream
+    }})
+  })
+  await p.route('**/v1/meetings/speech',route=>route.request().method()==='GET'?route.fulfill({json:{ready:true,model:'synthetic',detail:'测试语音就绪'}}):route.continue())
   await p.goto(root+'/#/assistant')
   const msg=p.getByRole('textbox',{name:'给管家发消息'})
   await msg.fill('来参加这个腾讯会议并整理纪要 https://meeting.tencent.com/dm/fixture?pwd=FakeAdmission')
@@ -175,14 +186,13 @@ await withTestWorkbench(async({p,ctx,browser,root,btn,clip,api,settled})=>{
   assert.equal(await p.getByRole('link',{name:'打开腾讯会议'}).getAttribute('rel'),'noopener noreferrer')
   assert.ok(!p.url().includes('FakeAdmission'))
   assert.equal((await api('meetings')).room,undefined)
-  await p.getByLabel(/我已获准将本场/).check()
-  await btn('邀请入会').click()
+  await btn('开始记录').click()
   await btn('结束并生成纪要').waitFor()
   const mac=await p.evaluate(()=>/Mac/.test(navigator.platform)&&navigator.maxTouchPoints<2)
-  assert.equal(await p.getByRole('button',{name:mac?/Mac 应用.*腾讯会议/:/共享会议声音/}).getAttribute('aria-pressed'),'true')
+  assert.equal(await p.getByRole('button',{name:mac?/Mac 应用/:/共享会议声音/}).getAttribute('aria-pressed'),'true')
   const first=(await api('meetings')).room
   const sample='林岚：会议决定分两批交付。\n许宁：我明天下午三点前核对库存。\n许宁：更正，库存改到后天下午四点。\n周怡：如果审批通过，我会提交报告。\n李然：是否允许提前交货？'
-  await p.getByLabel('追加定稿字幕').fill(sample)
+  await p.getByLabel('追加字幕').fill(sample)
   await btn('送入本场').click()
   await p.locator('.mc-lines').getByText(/会议决定/).waitFor()
   const second=await browser.newContext()
@@ -250,7 +260,7 @@ await withTestWorkbench(async({p,ctx,browser,root,btn,clip,api,settled})=>{
   await p.getByRole('button',{name:/采购复核会议/}).click()
   assert.match(await p.locator('.mm-library pre').textContent(),/后天下午四点/)
   await p.getByRole('button',{name:/只看引用原话/}).click()
-  await p.getByLabel('定位原文行号').selectOption('3')
+  await nxSelectOption(p.getByLabel('定位原文行号'),'3')
   assert.match(await p.locator('.mm-library pre').textContent(),/许宁：更正/)
   assert.doesNotMatch(await p.locator('.mm-library pre').textContent(),/优先确认发货条款/)
   await btn('删除').click()

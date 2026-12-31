@@ -39,6 +39,8 @@ import {bidLines} from '../shared/bid.ts'
 import {CrmSettings} from './ResearchCrm.tsx'
 import {crmLines} from '../shared/research-crm.ts'
 import {downloadTool} from './live-export.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './live.css'
 
 type Props={sessionRev:number;actor:Actor}
@@ -412,45 +414,46 @@ function Metric({metric:m}:{metric:LiveMetric}){
 function Results({run,job,past=false,busy,submit,ask}:{run:LiveRun;job:LiveJob;past?:boolean;busy?:boolean;submit?:Submit;ask?:()=>void}){
   const raw=run.metrics.length>0&&<div className="live-metrics">{run.metrics.map((m,i)=><Metric key={i} metric={m}/>)}</div>
   const prominent=run.discovery&&(run.discovery.priority!=='quiet'||!!run.discovery.crm||!!run.discovery.equipmentReview)
+  const hasAnalysis=!!((past||run.goal!==job.goal)&&run.goal||run.workVersion||run.steps?.length||run.bid||run.policy||run.research||run.researched||
+    run.changes.length||run.metrics.length||run.findings.length||run.next.length||past&&run.tool)
   return <section className={'live-stack'+(past?'':' panel live-results')}>
     <div className="live-line">
       <h2><SearchCheck size={19} className="live-panel-icon"/>{past?'历史结论':job.status==='active'?'本次调查':'最近一次完成的调查'}</h2>
       <button className="text-button" onClick={()=>report(job,run)}><Download size={15}/>导出报告</button>
     </div>
-    {run.goal&&(past||run.goal!==job.goal)&&<p className="live-fine">本轮调查目标　{run.goal}</p>}
-    {run.workVersion&&<p className="live-fine">本轮工作文件版本 <WorkVersion value={run.workVersion}/></p>}
-    {!!run.steps?.length&&<div className="nx-process" aria-label="本轮检查路径">{run.steps.map((step,i)=><span key={i}>{step}</span>)}</div>}
     <div className="live-summary">
       <p>{run.summary}</p>
       <div className="live-line"><span><time dateTime={run.at}>{when(run.at)}</time> · {run.model||'本地规则'}{run.reused?' · 已复用工具':''}</span>
         {ask&&<button type="button" className="text-button" onClick={ask} disabled={busy} title="在执行中心预览资料，再向模型提问">追问这轮结果 <ArrowRight size={14}/></button>}
       </div>
     </div>
-    {run.bid&&<BidPanel data={run.bid} current={!past&&job.status==='active'}/>}
-    {run.policy&&<PolicyPanel data={run.policy} job={job} busy={busy} submit={past?undefined:submit}/>}
     {prominent&&run.discovery&&<DiscoveryPanel data={run.discovery} hideSummary={run.summary.includes(run.discovery.summary)}/>}
-    {run.research&&<ResearchPanel data={run.research}/>}
-    {run.researched&&<div className="live-fine">本轮已按授权检索「{run.researched}」。请在原始依据中核对出处。</div>}
     {run.warnings.length>0&&<div className="live-warning"><AlertCircle size={16}/><Items rows={run.warnings}/></div>}
-    {run.changes.length>0&&<div className="live-delta"><h3>比上次有哪些变化</h3><Items rows={run.changes}/></div>}
-    {prominent&&run.metrics.length>3?<details className="live-trace">
-      <summary>核对全部 {run.metrics.length} 项指标与记录 <ChevronDown size={16}/></summary>
-      {raw}
-      {run.findings.length>0&&<Items rows={run.findings}/>}
-    </details>:<>
-      {raw}
-      {!run.policy&&run.findings.length>0&&<div><h3>调查发现</h3><Items rows={run.findings}/></div>}
-    </>}
-    {run.next.length>0&&<div><h3>{prominent?'补充核查':'建议下一步'}</h3><Items rows={run.next}/></div>}
-    {run.evidence.length>0&&<div className="live-evidence">
-      <h3>原始依据 <span>{run.evidence.length}</span></h3>
-      {run.evidence.map((s,i)=><Evidence key={i} source={s} n={i+1}/>)}
-    </div>}
+    {hasAnalysis&&<details className="live-analysis">
+      <summary>查看全部指标与调查记录 <ChevronDown size={16}/></summary>
+      <div className="live-analysis-body">
+        {run.goal&&(past||run.goal!==job.goal)&&<p className="live-fine">本轮调查目标　{run.goal}</p>}
+        {run.workVersion&&<p className="live-fine">本轮工作文件版本 <WorkVersion value={run.workVersion}/></p>}
+        {!!run.steps?.length&&<div className="nx-process" aria-label="本轮检查路径">{run.steps.map((step,i)=><span key={i}>{step}</span>)}</div>}
+        {run.bid&&<BidPanel data={run.bid} current={!past&&job.status==='active'}/>}
+        {run.policy&&<PolicyPanel data={run.policy} job={job} busy={busy} submit={past?undefined:submit}/>}
+        {run.research&&<ResearchPanel data={run.research}/>}
+        {run.researched&&<div className="live-fine">本轮已按授权检索「{run.researched}」。请在原始依据中核对出处。</div>}
+        {run.changes.length>0&&<div className="live-delta"><h3>比上次有哪些变化</h3><Items rows={run.changes}/></div>}
+        {raw}
+        {!run.policy&&run.findings.length>0&&<div><h3>调查发现</h3><Items rows={run.findings}/></div>}
+        {run.next.length>0&&<div><h3>{prominent?'补充核查':'建议下一步'}</h3><Items rows={run.next}/></div>}
+        {past&&run.tool&&<div><h3>{run.tool.name}</h3><p className="live-fine">版本 {run.tool.version}</p><Items rows={run.tool.rules}/></div>}
+      </div>
+    </details>}
+    {run.evidence.length>0&&<details className="live-evidence live-analysis">
+      <summary><h3>原始依据 <span>{run.evidence.length}</span></h3><ChevronDown size={16}/></summary>
+      <div className="live-analysis-body">{run.evidence.map((s,i)=><Evidence key={i} source={s} n={i+1}/>)}</div>
+    </details>}
     {run.trace.length>0&&<details className="live-trace">
-      <summary><SquareTerminal size={16}/>查看执行记录 <ChevronDown size={16}/></summary>
+      <summary><SquareTerminal size={16}/>查看调查执行过程 <ChevronDown size={16}/></summary>
       <ol>{run.trace.map((step,i)=><li key={i}>{step}</li>)}</ol>
     </details>}
-    {past&&run.tool&&<div><h3>{run.tool.name}</h3><p className="live-fine">版本 {run.tool.version}</p><Items rows={run.tool.rules}/></div>}
   </section>
 }
 function ToolPanel({job,busy,approve}:{job:LiveJob;busy:boolean;approve:()=>void}){
@@ -459,11 +462,8 @@ function ToolPanel({job,busy,approve}:{job:LiveJob;busy:boolean;approve:()=>void
   if(!tool)return null
   const ok=job.approved===tool.version
   const active=job.status==='active'
-  return <section className="panel live-tool">
-    <div className="live-line">
-      <h2><Wrench size={18} className="live-panel-icon"/>管家生成的工具</h2>
-      <span className={'tag '+(ok?'':active?'alert':'dim')}>{ok?'已批准':active?'待审批':'未启用'}</span>
-    </div>
+  return <details className="panel live-tool live-tool-collapsible">
+    <summary><h2 title="管家生成的工具"><Wrench size={18} className="live-panel-icon"/>{tool.name}</h2><span className={'tag '+(ok?'':active?'alert':'dim')}>{ok?'已批准':active?'待审批':'未启用'}</span><ChevronDown size={15}/></summary>
     <div className="live-tool-title">
       {tool.kind==='table'?<Table2 size={22}/>:<Radar size={22}/>}
       <div><h3>{tool.name}</h3><small>版本 {tool.version}</small></div>
@@ -482,7 +482,7 @@ function ToolPanel({job,busy,approve}:{job:LiveJob;busy:boolean;approve:()=>void
         ?'离线 HTML 内含字段名、关注词和规则，不含原始数据。导出后可独立运行，请妥善保管。':'此版本缺少离线规则，请先复查。'}</p>
       {ok&&failedVersion===tool.version&&<p role="alert" className="live-error">规则不完整或含网址，未导出。请检查资料后复查。</p>}
     </div>}
-  </section>
+  </details>
 }
 
 const actions={
@@ -588,13 +588,13 @@ function JobCard({job,busy,run,show,submit,sessionRev,actor}:{submit:Submit;sess
         {(job.workFile||job.bindingLost)&&<WorkSourceCard job={job}/>}
         {!stopped&&<Notebook job={job} submit={submit} busy={busy} sessionRev={sessionRev} actor={actor}/>}
         <ToolPanel job={job} busy={busy} approve={()=>show({kind:'review',action:'approve',job})}/>
-        {job.runs.length>0&&<section className="panel live-history">
-          <div className="live-line"><h2><History size={18} className="live-panel-icon"/>调查历史</h2><span className="live-fine">最近 {job.runs.length} 轮</span></div>
-          {job.runs.map((r,i)=><button key={r.at} onClick={()=>show({kind:'history',job,run:r})}>
+        {job.runs.length>0&&<details className="panel live-history">
+          <summary><h2><History size={18} className="live-panel-icon"/>调查历史</h2><span className="live-fine">最近 {job.runs.length} 轮 <ChevronDown size={15}/></span></summary>
+          <div className="live-history-body">{job.runs.map((r,i)=><button key={r.at} onClick={()=>show({kind:'history',job,run:r})}>
             <span><small><time dateTime={r.at}>{when(r.at)}</time>{!i?'　最近完成':''}{r.reused?'　已复用':''}</small><span>{r.summary}</span></span>
             <ArrowUpRight size={16}/>
-          </button>)}
-        </section>}
+          </button>)}</div>
+        </details>}
         <section className="panel live-controls">
           <h2><LockKeyhole size={17} className="live-panel-icon"/>管理职责</h2>
           <p className="live-fine">创建于 {when(job.createdAt)}。{stopped?'删除后资料和历史将一并清除。':'撤权后停止跟进，保留原有记录。'}</p>
@@ -811,9 +811,9 @@ export function Live({sessionRev,actor}:Props){
     </div>:<>
       {jobs.length>1&&<div className="live-picker">
         <label htmlFor="lv-selected">切换职责 · {jobs.length}</label>
-        <select id="lv-selected" value={job.id} onChange={e=>{setSelected(e.target.value);setProblem('');setNotice('')}} disabled={busy}>
-          {jobs.map(j=><option key={j.id} value={j.id}>{statusFor(j)}　{j.goal}</option>)}
-        </select>
+        <NexusSelect id="lv-selected" value={job.id} onChange={e=>{setSelected(e.target.value);setProblem('');setNotice('')}} disabled={busy}>
+          {jobs.map(j=><NexusOption key={j.id} value={j.id}>{statusFor(j)}　{j.goal}</NexusOption>)}
+        </NexusSelect>
       </div>}
       <JobCard actor={actor} sessionRev={sessionRev} submit={submit} job={job} key={job.id} busy={busy} run={op=>void submit({id:job.id,rev:job.rev,op})} show={show}/>
     </>}

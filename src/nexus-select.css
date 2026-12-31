@@ -1,0 +1,21 @@
+.nx-select{position:relative;display:block;min-width:0;max-width:100%}
+.nx-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:38px;padding:8px 11px;border:1px solid var(--rule);border-radius:9px;background:var(--paper);color:var(--ink);text-align:left;font:inherit;line-height:1.5}
+.nx-select-trigger>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nx-select-trigger>svg{flex:none;color:var(--muted);transition:transform .16s}
+.nx-select-trigger:disabled{background:var(--surface-soft);color:var(--muted);cursor:default}
+.nx-select-trigger:hover:not(:disabled){background:var(--surface-soft)}
+.nx-select-trigger[aria-expanded=true]>svg{transform:rotate(180deg)}
+.nx-select-menu{position:absolute;z-index:60;top:calc(100% + 6px);left:0;min-width:100%;width:max-content;max-width:min(360px,calc(100vw - 24px));max-height:320px;overflow:auto;padding:6px;border:1px solid var(--rule);border-radius:12px;background:var(--paper);box-shadow:var(--shadow-overlay);animation:nx-select-in .16s var(--ease-out)}
+.nx-select-menu.nx-select-closing{animation:nx-select-out .12s ease-in both}
+.nx-select-option{display:flex;align-items:center;gap:8px;width:100%;padding:9px 10px;border-radius:8px;color:var(--text);font:inherit;font-size:13px;line-height:1.5;text-align:left}
+.nx-select-option>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.nx-select-option>svg{flex:none}
+.nx-select-option:hover,.nx-select-option[data-active=true]{background:var(--surface-soft);color:var(--ink)}
+.nx-select-option[aria-selected=true]{color:var(--green);font-weight:600}
+.nx-select-option[aria-disabled=true]{opacity:.45;cursor:not-allowed}
+.nx-select-filter{padding:2px 2px 7px;border-bottom:1px solid var(--rule);margin-bottom:4px}
+.nx-select-filter input{width:100%;min-width:0;padding:7px 9px;border:1px solid var(--rule);border-radius:8px;background:var(--paper);color:var(--ink);font:inherit;font-size:13px}
+.nx-select-empty{padding:12px 10px;color:var(--muted);font-size:13px}
+@keyframes nx-select-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+@keyframes nx-select-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-3px)}}
+@media(prefers-reduced-motion:reduce){.nx-select-menu{animation:none!important}}

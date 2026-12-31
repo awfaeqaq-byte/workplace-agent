@@ -6,6 +6,8 @@ import {mkdir,mkdtempDisposable} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {chromium} from 'playwright'
+import {nxSelectOption} from './nexus-select.mjs'
+
 await using dir=await mkdtempDisposable(join(tmpdir(),'nexus-workbench-home-'))
 for(const k of Object.keys(process.env))if(k.startsWith('NEXUS_')&&k!=='NEXUS_UI_DIR')delete process.env[k]
 Object.assign(process.env,{NEXUS_DISABLE_LOCAL_MODEL:'1',NEXUS_LIVE_MODEL:'0',NEXUS_DATA_DIR:dir.path})
@@ -191,6 +193,8 @@ try {
   await shot('live-sample-phone',true)
   await width(1440)
   await click('开始调查')
+  const openResults=async()=>{const report=page.locator('.live-results .nx-find-report').first();if(await report.getAttribute('open')===null)await report.locator(':scope > summary').click()}
+  await openResults()
   const results=page.locator('.live-results .nx-find-cost').first()
   await results.waitFor()
   assert.match(await results.innerText(),/76,000/)
@@ -205,12 +209,14 @@ try {
   await shot('find-investigation')
   await page.keyboard.press('Enter')
   await page.waitForURL('**/#/live?job='+first.id)
+  await openResults()
   await results.waitFor()
   const unavailable='dad79c96-dfb3-46ca-80f8-b88173ab3659'
   await page.goto(site+'/#/live?job='+unavailable)
   await page.getByText('当前岗位找不到这项职责').waitFor()
   assert.equal(await results.count(),0)
   await page.goto(site+'/#/live?job='+first.id)
+  await openResults()
   await results.waitFor()
   pass('机械臂草稿需自行确认，计算为净投入 76,000、月节省 7,800、回本 9.74 个月。同页切换失效链接不显示无关职责。')
 
@@ -231,11 +237,11 @@ try {
   assert.equal(await table.locator('tbody tr').count(),5)
   await draft.fill('按产线汇总停机时间')
   const builder=page.getByRole('group',{name:'按列设置目标'})
-  await builder.getByLabel('分组',{exact:true}).selectOption('产线')
-  await builder.getByLabel('数值列').selectOption('停机分钟')
-  await builder.getByLabel('计算方式').selectOption('平均值')
+  await nxSelectOption(builder.getByLabel('分组',{exact:true}),'产线')
+  await nxSelectOption(builder.getByLabel('数值列'),'停机分钟')
+  await nxSelectOption(builder.getByLabel('计算方式'),'平均值')
   await builder.getByText('按产线计算停机分钟的平均值').waitFor()
-  await builder.getByLabel('计算方式').selectOption('汇总')
+  await nxSelectOption(builder.getByLabel('计算方式'),'汇总')
   await width(320)
   await width(1440)
   await shot('table-preview',true)
@@ -350,6 +356,7 @@ try {
   await page.locator('.td-switch button').last().click()
   await page.locator('.td-board a').first().waitFor()
   await page.locator('.td-board a').first().click()
+  await openResults()
   await results.waitFor()
   stage='同岗位同版本切换工作区'
   await width(1440)

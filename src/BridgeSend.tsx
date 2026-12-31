@@ -2,6 +2,8 @@ import {ArrowRight,ArrowUpRight,Check,ClipboardList,FileText,LockKeyhole,Users} 
 import {actionLabels,objectName,redact,type BridgeState,type Kind} from '../shared/bridge.ts'
 import type {ReportRef} from '../shared/computer.ts'
 import {ComputerReport} from './ComputerReport.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 export type Draft={
   job:string;caseId:string;kind?:Kind;target:string;text:string;report?:ReportRef
@@ -67,13 +69,13 @@ export function BridgeSend({state,sessionRev,busy,draft,edit,preview,events}:Pro
         <a className="text-button" href="#/live">前往主动调查 <ArrowUpRight size={14}/></a>
       </p>}
       {jobs.length>0&&<>
-        <label>关联职责<select aria-label="关联职责" value={selected?.id||''} onChange={e=>updateBasis(e.target.value)}>
-          <option value="">{reports?'选择本人职责，或仅用报告':'选择本人职责'}</option>
-          {jobs.map(j=><option value={j.id} key={j.id}>{j.goal}</option>)}
-        </select></label>
-        {selected&&selected.cases.length>0&&<label>办理来源<select value={caseId} onChange={e=>updateBasis(job,e.target.value)}>
-          <option value="">最新调查</option>{selected.cases.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}
-        </select></label>}
+        <label>关联职责<NexusSelect aria-label="关联职责" value={selected?.id||''} onChange={e=>updateBasis(e.target.value)}>
+          <NexusOption value="">{reports?'选择本人职责，或仅用报告':'选择本人职责'}</NexusOption>
+          {jobs.map(j=><NexusOption value={j.id} key={j.id}>{j.goal}</NexusOption>)}
+        </NexusSelect></label>
+        {selected&&selected.cases.length>0&&<label>办理来源<NexusSelect value={caseId} onChange={e=>updateBasis(job,e.target.value)}>
+          <NexusOption value="">最新调查</NexusOption>{selected.cases.map(c=><NexusOption key={c.id} value={c.id}>{c.title}</NexusOption>)}
+        </NexusSelect></label>}
       </>}
       {job&&!selected&&<div className="br-warning">原职责已不可用。
         <button className="text-button" onClick={()=>updateBasis('')}>清除原依据和草稿</button></div>}

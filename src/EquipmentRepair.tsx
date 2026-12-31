@@ -4,6 +4,8 @@ import type {Economics} from '../shared/discovery.ts'
 import {horizons,type Horizon} from './discovery-scenario.ts'
 import {beijingDate,choices,compareRepair,emptyRepair,evidenceKinds,repairBasis,
   type Option,type RepairDraft,type RepairResult} from './equipment-repair.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './equipment-repair.css'
 
 type Base=NonNullable<ReturnType<typeof repairBasis>['value']>
@@ -88,10 +90,10 @@ function Comparison({source,today}:{source:Base;today:string}){
             onChange={e=>fill('replacementThrough',e.target.value)}/>
         </label>}
       <label>修后效果依据
-        <select aria-label="修后效果依据" value={draft.basis} autoComplete="off" onChange={e=>fill('basis',e.target.value as RepairDraft['basis'])}>
-          <option value="">请选择已核实的依据</option>
-          {Object.entries(evidenceKinds).map(([id,name])=><option key={id} value={id}>{name}</option>)}
-        </select>
+        <NexusSelect aria-label="修后效果依据" value={draft.basis} autoComplete="off" onChange={e=>fill('basis',e.target.value as RepairDraft['basis'])}>
+          <NexusOption value="">请选择已核实的依据</NexusOption>
+          {Object.entries(evidenceKinds).map(([id,name])=><NexusOption key={id} value={id}>{name}</NexusOption>)}
+        </NexusSelect>
       </label>
       <label>效果可维持月数
         <input type="text" inputMode="numeric" maxLength={3} autoComplete="off" value={draft.coverage}

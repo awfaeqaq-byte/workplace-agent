@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {workbook} from './workbook-fixture.ts'
 import {withTestWorkbench} from './meeting-server.mjs'
+import {nxSelectOption} from './nexus-select.mjs'
+
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
 const day=n=>new Date(Date.now()+8*3600000+86400000*n).toISOString().slice(0,10)
 const valid=day(7)
@@ -65,7 +67,7 @@ await withTestWorkbench(async({p,api,btn,root,clip})=>{
   const file=panel.locator('input[type=file]')
   const sheet=p.getByRole('dialog',{name:'选择工作表'})
   await file.setInputFiles(excel)
-  await sheet.getByRole('combobox',{name:'工作表'}).selectOption({label:'报价选页'})
+  await nxSelectOption(sheet.getByRole('combobox',{name:'工作表'}),{label:'报价选页'})
   await sheet.getByRole('button',{name:'导入草稿'}).click()
   await confirm(2).waitFor()
   assert.equal(await notes.inputValue(),ledger)

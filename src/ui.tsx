@@ -67,7 +67,7 @@ const mapping=[
 export function Guide({close}:{close:()=>void}){
   const [details,setDetails]=useState(false)
   return <Overlay title="演示指南" sub="NEXUS / 0.15" close={close} wide>
-    <div className="mini-tabs">
+    <div className="mini-tabs nx-segmented" data-segment-count={2} data-segment-index={details?1:0}>
       <button className={!details?'on':''} onClick={()=>setDetails(false)}><CircleHelp size={16}/>快速上手</button>
       <button className={details?'on':''} onClick={()=>setDetails(true)}><BookOpenCheck size={16}/>架构对照</button>
     </div>

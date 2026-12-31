@@ -19,13 +19,13 @@
 .crm-rows{padding-top:8px;gap:4px;font-size:13px}
 .crm-rows .btn{justify-self:center}
 .crm-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:8px;margin-bottom:4px}
-.crm-filters :is(input,select){width:100%;font-size:13px;padding:8px;line-height:1.5}
+.crm-filters :is(input,.nx-select-trigger){width:100%;font-size:13px;padding:8px;line-height:1.5}
 .nx-crm .nx-crm-bars{padding-block:5px;border-top:1px solid var(--rule);font-size:13px}
 .nx-crm .nx-crm-bars>div:first-of-type i{opacity:.52}
 @container(max-width:500px){
   .crm-periods,.crm-filters{grid-template-columns:minmax(0,1fr)}
   .crm-periods>div{padding:9px}
   .crm-region{padding:10px}
-  .crm-filters :is(input,select){font-size:16px}
+  .crm-filters :is(input,.nx-select-trigger){font-size:16px}
   .crm-ledger summary{min-height:36px}
 }

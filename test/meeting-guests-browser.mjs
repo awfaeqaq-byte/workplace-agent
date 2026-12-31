@@ -6,6 +6,8 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 await using dir=await mkdtempDisposable(join(tmpdir(),'nexus-meeting-guests-'))
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
@@ -88,12 +90,12 @@ try{
   await outside.api('team',{op:'create',name:'独立组织乙',actor:'legal',label:'乙法务'})
   await outside.api('session')
   await main.page.getByLabel('工作区名称').fill('全新协作验收团队')
-  await main.page.getByLabel('我的固定岗位').selectOption('lin')
+  await nxSelectOption(main.page.getByLabel('我的固定岗位'),'lin')
   await main.page.getByLabel('本设备名称').fill('销售部电脑')
   await main.btn('创建并进入').click()
   await main.btn('生成邀请码').waitFor()
   assert.equal((await main.api('session')).actor,'lin')
-  await main.page.getByLabel('分配岗位').selectOption('legal')
+  await nxSelectOption(main.page.getByLabel('分配岗位'),'legal')
   await main.btn('生成邀请码').click()
   const code=await main.page.getByLabel('一次性凭证').textContent()
   await main.btn('隐藏凭证').click()
@@ -107,20 +109,21 @@ try{
   const seller=await main.add('销售核对返点台账','渠道,返点\n甲,8')
   await main.page.goto(base+'/#/meeting-desk')
   await guest.page.goto(base+'/#/meeting-desk')
-  await main.btn('设置邀请').click()
-  const enable=main.page.getByLabel(/本场按选段邀请/)
+  await main.page.getByText('高级设置',{exact:true}).click()
+  const enable=main.page.getByLabel(/邀请其他岗位查看选中的原话/)
   assert.equal(await enable.isChecked(),false)
   await enable.check()
-  await main.page.getByLabel(/我已获准将本场/).check()
-  await main.btn('邀请入会').click()
-  await main.page.getByLabel('追加定稿字幕').fill(shared+'\n'+restricted)
+  await main.page.getByText('其他参会方式',{exact:true}).click()
+  await main.page.getByRole('button',{name:/只用字幕/}).click()
+  await main.btn('开始记录').click()
+  await main.page.getByLabel('追加字幕').fill(shared+'\n'+restricted)
   await main.btn('送入本场').click()
   const linesSelector=main.page.locator('.mg-lines')
   await linesSelector.getByText(restricted,{exact:true}).waitFor()
   await main.fit()
   say('两个岗位和两个组织','通过界面创建销售管理设备，用一次性邀请码让法务在 360px 浏览器登录。另一组织也建立法务岗位。演示岗位无法开启跨岗分享。')
   async function present(){
-    await main.page.getByLabel('邀请哪个岗位').selectOption('legal')
+    await nxSelectOption(main.page.getByLabel('邀请哪个岗位'),'legal')
     await linesSelector.getByLabel(shared,{exact:true}).check()
     await main.btn('预览邀请').click()
     const panel=main.page.locator('[aria-label="岗位参会"]')
@@ -175,7 +178,7 @@ try{
   await guest.guests({...check,job:seller.id,jobRev:seller.rev},409)
   await guest.guests({...check,job:privateJob.id,jobRev:privateJob.rev+1},409)
   await guest.btn('使用本岗位资料复查').click()
-  await guest.page.getByLabel('本人本机职责').selectOption(privateJob.id)
+  await nxSelectOption(guest.page.getByLabel('本人本机职责'),privateJob.id)
   await guest.action('确认复查一次')
   const next=await guest.active(j=>j.id===privateJob.id&&j.runs.length===2)
   assert.equal(next.notes,notes)

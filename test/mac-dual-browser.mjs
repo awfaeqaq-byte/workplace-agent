@@ -99,17 +99,22 @@ try{
     window.AudioWorkletNode=class extends Worklet{
       constructor(...args){
         super(...args)
-        this.port.addEventListener('message',({data})=>{
-          if(data instanceof Float32Array&&data.some(x=>x>.4))state.frames++
+        let receive
+        Object.defineProperty(this.port,'onmessage',{
+          get:()=>event=>{
+            if(event.data instanceof Float32Array&&event.data.some(x=>x>.4))state.frames++
+            receive?.call(this.port,event)
+          },
+          set:fn=>{receive=fn}
         })
       }
     }
   })
   await p.goto(url)
   const btn=name=>p.getByRole('button',{name,exact:true})
+  await p.getByText('其他参会方式',{exact:true}).click()
   await p.getByRole('button',{name:/Mac 应用/}).click()
-  await p.getByLabel(/我已获准将本场/).check()
-  await btn('邀请入会').click()
+  await btn('开始记录').click()
   const mic=p.getByRole('checkbox',{name:/同时收录我的麦克风/})
   const consent=p.getByRole('checkbox',{name:/已获参会人许可/})
   const start=btn('确认应用并开始')
@@ -133,7 +138,7 @@ try{
   const dual=async()=>{
     await begin()
     await p.getByText('麦克风正在收音',{exact:true}).waitFor()
-    await p.waitForFunction(()=>window.fakeMic.frames>=3)
+    await p.locator('.mc-voice-wave[data-active="true"]').waitFor()
   }
   const released=async()=>{
     await Promise.race([closed,wait(2500,null,{ref:false}).then(()=>assert.fail('未释放应用采集进程'))])
@@ -170,6 +175,8 @@ try{
   assert.deepEqual(decoded,[],'两路都未到分段阈值，暂停的声音也应已丢弃')
   await btn('停止并保留尾段').click()
   await released()
+  const showAll=p.getByRole('button',{name:'查看全部转写',exact:true})
+  if(await showAll.count())await showAll.click()
   const lines=p.locator('.mc-lines')
   await lines.locator(':scope > div').filter({hasText:remote}).getByText(/会议应用/).waitFor()
   await lines.locator(':scope > div').filter({hasText:local}).getByText(/麦克风/).waitFor()

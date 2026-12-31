@@ -60,7 +60,7 @@ function TrialSheet({reset}:{reset:()=>void}){
       <section className="panel ev-trial">
         <h3 className="section-title">单独检验首次回查</h3>
         <p className="ev-subtle">10 笔登记前已公示的投标，固定模型、预算、权限和事件顺序。</p>
-        <div className="ev-switch">
+        <div className="ev-switch nx-segmented" data-segment-count={2} data-segment-index={before?0:1}>
           {[true,false].map(v=><button key={String(v)} type="button" aria-pressed={before===v} onClick={()=>setBefore(v)}>{v?'开启':'关闭'}首次回查</button>)}
         </div>
         <div className="trial-metric" aria-live="polite"><b>{missRate(10,10-lost).percent}%</b>漏检率 · 漏掉 {lost} 笔</div>

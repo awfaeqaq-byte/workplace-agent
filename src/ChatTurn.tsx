@@ -129,10 +129,10 @@ const stamp=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:
 type Props={
   turn:Turn|Live;canSave:boolean;disabled:boolean;save:(t:Turn,content:string)=>void
   onEdit?:(key:string,value?:string)=>void;edited?:string;latest?:boolean;needle?:string
-  reuse?:(prompt:string)=>void;choices?:Choices
+  reuse?:(prompt:string)=>void;choices?:Choices;activity?:ReactNode
   watch?:(turn:Turn)=>void
 }
-export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,edited,latest,needle,reuse,choices,watch}:Props){
+export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,edited,latest,needle,reuse,choices,activity,watch}:Props){
   const done='key' in turn?turn:undefined
   const review=done&&webReview(done)
   const comparison=review&&review!=='legacy'&&review.comparison
@@ -163,6 +163,7 @@ export const ChatTurn=memo(function ChatTurn({turn,canSave,disabled,save,onEdit,
           {done&&!computer&&done.desk!=='general'&&<a href={'#/'+done.desk} title="打开对应工作台">{sources[done.desk]}<ArrowUpRight size={13}/></a>}
           {done&&Number.isFinite(at)&&<time dateTime={done.created}>{stamp.format(at)}</time>}
         </div>
+        {!done&&activity}
         <Notes steps={turn.steps} refs={turn.refs} elapsed={done?.elapsed}/>
         {!turn.output&&!done&&turn.steps.length<=1&&<div className="nx-pending" role="status">{turn.steps.at(-1)?.detail||'正在接收你的任务'}<i/><i/><i/></div>}
         {turn.steps.some(s=>s.title==='等待演示员推进时钟')&&<a className="nx-saved" href="#/sales">查看跟进进度<ArrowUpRight size={14}/></a>}

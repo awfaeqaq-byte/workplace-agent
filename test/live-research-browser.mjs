@@ -7,6 +7,8 @@ import {once} from 'node:events'
 import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
+import {nxSelectOption} from './nexus-select.mjs'
+
 if(process.env.NEXUS_RESEARCH_PUBLIC!=='1')throw Error('Set NEXUS_RESEARCH_PUBLIC=1 to opt into public verification.')
 const out='.local/research-check'
 await mkdir(out,{recursive:true})
@@ -53,12 +55,12 @@ try{
   await p.locator('.nx-settings summary').click()
   const confirm=p.locator('.nx-settings input[type=checkbox]')
   assert.equal(await confirm.isChecked(),false)
-  const topic=p.locator('.nx-settings select').first()
-  await topic.selectOption('public')
+  const topic=p.locator('.nx-settings [role=combobox]').first()
+  await nxSelectOption(topic,'public')
   assert.equal(await confirm.isDisabled(),true)
   await p.locator('.nx-settings input[type=text]').first().fill('Python 3')
   await confirm.check()
-  await p.locator('.nx-settings select').last().selectOption('7')
+  await nxSelectOption(p.locator('.nx-settings [role=combobox]').last(),'7')
   assert.equal(await confirm.isChecked(),false)
   await confirm.check()
   assert.equal(await p.locator('#lv-query').inputValue(),'')

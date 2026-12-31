@@ -5,6 +5,8 @@ import {mkdtemp,rm,access} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {chromium} from 'playwright'
+import {nxSelectOption} from './nexus-select.mjs'
+
 process.env.NEXUS_UI_DIR??='dist'
 process.env.NEXUS_DISABLE_LOCAL_MODEL='1'
 for(const key of ['NEXUS_BRIDGE_CONFIG','NEXUS_INTEGRATIONS','NEXUS_FORM_CONFIG','NEXUS_LOCAL_REVIEW','NEXUS_PUBLIC_ORIGIN','NEXUS_PUBLIC_PROXY'])delete process.env[key]
@@ -46,9 +48,9 @@ try{
   await click('确认更新')
   await file('生产.csv').click()
   await p.getByRole('button',{name:/分析这张表/}).click()
-  await p.getByRole('combobox',{name:'分组'}).selectOption('产线')
-  await p.getByLabel('统计方式').selectOption('sum')
-  await p.getByLabel('数值列').selectOption('')
+  await nxSelectOption(p.getByRole('combobox',{name:'分组'}),'产线')
+  await nxSelectOption(p.getByLabel('统计方式'),'sum')
+  await nxSelectOption(p.getByLabel('数值列'),'')
   await p.getByLabel('算式',{exact:true}).fill('[单价] * [数量]')
   await p.getByText('查看并复用分析方案').click()
   await click('保存方案')

@@ -9,6 +9,8 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {chromium} from 'playwright'
+import {nxSelectOption} from './nexus-select.mjs'
+
 const ui=process.env.NEXUS_UI_DIR??'dist'
 await access(join(ui,'index.html'))
 await mkdir('.local',{recursive:true})
@@ -78,7 +80,7 @@ async function editFile(text,create=false){
       assert.equal(await modal.getByLabel('工作文件内容').inputValue(),text)
     }else{
       await click('工作区文件')
-      await p.getByLabel('文件版本').selectOption({index:1})
+      await nxSelectOption(p.getByLabel('文件版本'),{index:1})
       await click('查看与更新')
       const field=modal.getByLabel('工作文件内容')
       await until(async()=>!(await field.isDisabled())&&(await field.inputValue()).includes('返修分钟'))
@@ -90,7 +92,7 @@ async function editFile(text,create=false){
     await click(create?'保存并选择':'保存新版本')
     assert.equal((await saved).status(),200)
     await modal.waitFor({state:'hidden'})
-    assert.equal(await p.getByLabel('文件版本').inputValue(),(await state()).files[0].version)
+    assert.equal(await p.getByLabel('文件版本').getAttribute('data-value'),(await state()).files[0].version)
     await p.close()
     return
   }
@@ -134,11 +136,11 @@ try{
   note('新浏览器、新数据库，工具、委托、复算和文件均为零。通过'+(useDesk?'管家电脑':'执行中心')+'的文件编辑器创建装配工时表并关闭页面。')
   mark('执行中心自动生成工具并验算')
   await open('studio')
-  await p.getByLabel('执行方式').selectOption('author')
+  await nxSelectOption(p.getByLabel('执行方式'),'author')
   await p.getByLabel('委托目标').fill('按班组汇总返修分钟')
   await click('工作区文件')
-  await p.getByLabel('文件版本').selectOption({index:1})
-  await p.getByLabel('使用的引擎').selectOption('rules')
+  await nxSelectOption(p.getByLabel('文件版本'),{index:1})
+  await nxSelectOption(p.getByLabel('使用的引擎'),'rules')
   await p.getByText('核对样例',{exact:false}).first().click()
   await click('添加核对样例')
   await p.locator('.st-case textarea').nth(0).fill('班组,返修分钟,故障备注\n甲,1,甲\n甲,4,乙')
@@ -160,8 +162,8 @@ try{
   mark('本人授权持续复算')
   await click('持续复算')
   const modal=p.getByRole('dialog')
-  await modal.getByLabel('工作区文件').selectOption({label:name})
-  await modal.getByLabel('定期复算').selectOption('15')
+  await nxSelectOption(modal.getByLabel('工作区文件'),{label:name})
+  await nxSelectOption(modal.getByLabel('定期复算'),'15')
   const due=new Date(Math.ceil((Date.now()+40000)/60000)*60000)
   const local=new Date(due.getTime()-due.getTimezoneOffset()*60000).toISOString().slice(0,16)
   await modal.locator('[type=datetime-local]').fill(local)
@@ -252,10 +254,10 @@ try{
   await b('持续复算').waitFor()
   assert(!(await watch()).next,'重新启用工具不可恢复历史授权')
   await click('工作区文件')
-  await p.getByLabel('文件版本').selectOption({index:1})
+  await nxSelectOption(p.getByLabel('文件版本'),{index:1})
   await click('持续复算')
   const sheet=p.getByRole('dialog')
-  await sheet.getByLabel('工作区文件').selectOption({label:name})
+  await nxSelectOption(sheet.getByLabel('工作区文件'),{label:name})
   await sheet.getByLabel(/允许此版本的程序/).check()
   await click('开始持续复算')
   const newWatch=async()=>(await state()).watches.find(w=>w.id!==initial.id)

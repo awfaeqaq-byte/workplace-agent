@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {setTimeout as wait} from 'node:timers/promises'
 import {withTestWorkbench} from './meeting-server.mjs'
+import {nxSelectOption} from './nexus-select.mjs'
+
 const liveClock=process.env.NEXUS_TEST_MEETING_DUE==='1'
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
 const hide=(view,...words)=>words.forEach(word=>assert.ok(!JSON.stringify(view).includes(word),'发现超范围内容 '+word))
@@ -121,12 +123,12 @@ await withTestWorkbench(async({p,ctx,api,browser,btn,root,clip})=>{
 
   await link(panel,'请其他岗位核查').click()
   await p.locator('.ho-compose').waitFor()
-  assert.equal(await p.getByLabel('关联我的职责').inputValue(),job.id)
-  assert.equal(await p.getByLabel('接收岗位').inputValue(),'')
+  assert.equal(await p.getByLabel('关联我的职责').getAttribute('data-value'),job.id)
+  assert.equal(await p.getByLabel('接收岗位').getAttribute('data-value'),'')
   assert.equal(await p.getByLabel('要请对方核实什么？').inputValue(),'')
   assert.equal(await p.locator('.ho-compose textarea[maxlength="160"]').inputValue(),'')
   const question='请核实当前合同是否已有生效的变更文件？'
-  await p.getByLabel('接收岗位').selectOption('legal')
+  await nxSelectOption(p.getByLabel('接收岗位'),'legal')
   await p.getByLabel('要请对方核实什么？').fill(question)
   await btn('预览对方可见内容').click()
   await btn('确认发送').waitFor()
@@ -217,10 +219,10 @@ await withTestWorkbench(async({p,ctx,api,browser,btn,root,clip})=>{
     await open()
   }
   await link(panel,'查看职责与登记凭证').click()
-  await btn('登记凭证').click()
+  await btn('记录完成结果').click()
   const receipt='销售已核对补充文件及签收编号 QS-88'
   await p.getByLabel('已核对的完成凭证').fill(receipt)
-  await btn('确认办结').click()
+  await btn('确认完成').click()
   await btn('恢复跟进').waitFor()
   await p.goto(root+'/#/meeting-desk')
   await open()

@@ -6,7 +6,7 @@ import {HandoffCompose} from './HandoffCompose.tsx'
 import {HandoffItem} from './HandoffItem.tsx'
 import {HandoffRelay} from './HandoffRelay.tsx'
 import {PeerPanel} from './PeerPanel.tsx'
-import {GettingStarted,Guide,role} from './HandoffScope.tsx'
+import {GettingStarted,role} from './HandoffScope.tsx'
 import {workspaceFetch} from './workspace-intent.ts'
 import './live.css'
 import './handoff.css'
@@ -146,7 +146,7 @@ function Board({actor,sessionRev,onDraft,ticket}:Props){
     ?<HandoffCompose key={'compose-'+job} state={state} initialJob={job} busy={busy} send={load}/>
     :<section key="start" className="panel ho-start"><GettingStarted compact invite={invite}/></section>
   const inbox=<section key="inbox" className={fresh?'ho-inbox':'panel ho-inbox'} aria-label="核查工单">
-    <div className="ho-tools ho-tabs" role="group" aria-label="查看核查工单">
+    <div className="ho-tools ho-tabs nx-segmented" role="group" aria-label="查看核查工单" data-segment-count={2} data-segment-index={folder==='in'?0:1}>
       <button aria-pressed={folder==='in'} aria-description={incoming+' 项'} onClick={()=>choose('in')}><Inbox size={17}/>收到的核查<span aria-hidden="true">{incoming}</span></button>
       <button aria-pressed={folder==='out'} aria-description={tickets.length-incoming+' 项'} onClick={()=>choose('out')}><Send size={16}/>我发起的<span aria-hidden="true">{tickets.length-incoming}</span></button>
     </div>
@@ -155,7 +155,6 @@ function Board({actor,sessionRev,onDraft,ticket}:Props){
       <p>{folder==='in'?'收到邀请后，可在这里受理并答复。':'发送后，可在这里跟踪进度、查看答复。'}</p>
     </div>:visible.map(t=><HandoffItem key={edition(t)} item={t} actor={actor} state={state} send={load} busy={busy} selected={highlight===edition(t)}
       reply={replies[edition(t)]??''} setReply={value=>setReplies(prev=>({...prev,[edition(t)]:value}))} onDraft={onDraft}/>)}
-    {!fresh&&!tickets.length&&<Guide/>}
     {!!tickets.length&&<small className="ho-retention">工单到期、原职责撤权或删除后，协作内容会隐藏。</small>}
   </section>
   return <div className="live-page ho-page">
@@ -164,7 +163,7 @@ function Board({actor,sessionRev,onDraft,ticket}:Props){
     {!state.team&&(actor==='lin'||actor==='director')&&<PeerPanel actor={actor} sessionRev={sessionRev}/>}
     <HandoffRelay state={state} actor={actor} busy={busy} send={load}/>
     {target&&!tickets.some(t=>t.id===target)&&<p className="ho-hint" role="status">当前列表中没有可查看的对应工单。请核对岗位和链接。</p>}
-    {fresh?<div className="panel ho-start"><GettingStarted invite={invite}/>{inbox}</div>:
+    {fresh?<div className="panel ho-start"><GettingStarted compact invite={invite}/>{inbox}</div>:
       <div className={'ho-columns'+(writeFirst?' ho-writing':'')}>{writeFirst?[compose,inbox]:[inbox,compose]}</div>}
   </div>
 }

@@ -6,6 +6,7 @@ import {Overlay} from './ui.tsx'
 import {acquireCapture,audioContext,audioTap,captureInputs,meetingRequest,pcmBase64,readRecording,type CaptureInput,type RecordingProgress,type Tap} from './meeting-audio.ts'
 import {workspaceOwner} from './workspace-intent.ts'
 import {useMeetingActivity} from './meeting-leave.tsx'
+import {VoiceWaveform} from './VoiceWaveform.tsx'
 import type {MeetingMethod} from '../shared/meeting-links.ts'
 
 const LiveKitMeeting=lazy(()=>import('./LiveKitMeeting.tsx'))
@@ -13,18 +14,18 @@ const MacMeetingAudio=lazy(()=>import('./MacMeetingAudio.tsx'))
 export const macDesktop=/Mac/.test(navigator.platform)&&navigator.maxTouchPoints<2&&window.isSecureContext&&['127.0.0.1','localhost'].includes(location.hostname)
 type SpeechStatus={ready:boolean;detail:string;model:string}
 const sources=[
-  {id:'room',title:'独立入会',label:'本机 LiveKit',icon:UsersRound},
-  {id:'tab',title:'共享会议声音',label:'浏览器标签页',icon:MonitorSpeaker},
-  {id:'mac',title:'Mac 应用',label:'腾讯会议等',icon:AppWindow},
-  {id:'mic',title:'现场听会',label:'麦克风',icon:Mic},
-  {id:'file',title:'转写录音',label:'音频文件',icon:FileAudio},
+  {id:'room',title:'独立入会',label:'多人参会',icon:UsersRound},
+  {id:'tab',title:'共享会议声音',label:'网页声音',icon:MonitorSpeaker},
+  {id:'mac',title:'Mac 应用',label:'桌面应用',icon:AppWindow},
+  {id:'mic',title:'现场听会',label:'现场声音',icon:Mic},
+  {id:'file',title:'转写录音',label:'录音文件',icon:FileAudio},
 ] as const
-type Methods={value?:MeetingMethod|'caption'|'feishu';pick:(id:MeetingMethod)=>void;disabled:boolean;captions:()=>void;feishu?:()=>void}
-export function MeetingMethods({value,pick,disabled,captions,feishu}:Methods){
+type Methods={value?:MeetingMethod|'caption'|'feishu';pick:(id:MeetingMethod)=>void;disabled:boolean;captions:()=>void;feishu?:()=>void;exclude?:MeetingMethod}
+export function MeetingMethods({value,pick,disabled,captions,feishu,exclude}:Methods){
   return <div className="mc-methods" role="group" aria-label="选择听会方式">
     {feishu&&<button disabled={disabled} type="button" aria-pressed={value==='feishu'} onClick={feishu}>
       <Captions size={18}/><span>飞书会议<small>机器人或本人跟随</small></span>{value==='feishu'&&<Check size={15}/>}</button>}
-    {sources.filter(s=>s.id!=='mac'||macDesktop).map(({id,title,label,icon:Icon})=><button key={id} disabled={disabled} type="button"
+    {sources.filter(s=>s.id!==exclude&&(s.id!=='mac'||macDesktop)).map(({id,title,label,icon:Icon})=><button key={id} disabled={disabled} type="button"
       aria-pressed={id===value} onClick={()=>pick(id)}>
       <Icon size={18}/><span>{title}<small>{label}</small></span>{id===value&&<Check size={15}/>}</button>)}
     <button disabled={disabled} type="button" aria-pressed={value==='caption'} onClick={captions}>
@@ -48,46 +49,36 @@ function useSpeechCheck(sessionRev:number,method:MeetingMethod){
     method==='mic'&&!navigator.mediaDevices?.getUserMedia?'当前浏览器无法开启麦克风。请在本机工作台重新打开。':''
   return {status:issue&&status?.ready?{...status,ready:false,detail:issue}:status,check:()=>{setStatus(undefined);retry(n=>n+1)}}
 }
-function MissingSpeech({status,check,captions}:{status:SpeechStatus;check:()=>void;captions:()=>void}){
+function MissingSpeech({status,check,captions}:{status:SpeechStatus;check:()=>void;captions:(automatic?:boolean)=>void}){
   const [detail,command]=status.detail.split('。请在项目目录运行 ')
-  return <div className="mc-missing">
-    <div role="status"><strong>{detail.replace(/。$/,'')}</strong>
-      {command&&<small>在项目目录运行 <code>{command}</code></small>}</div>
+  return <details>
+    <summary>语音组件详情</summary>
+    <p>{detail}</p>
+    {command&&<small>安装方法 <code>{command}</code></small>}
     <div className="actions-row">
-      <button type="button" className="text-button" onClick={check}>重新检查语音组件</button>
-      <button type="button" className="btn" onClick={captions}>改用字幕</button>
+      <button type="button" className="text-button" onClick={check}>重新检查</button>
+      <button type="button" className="text-button" onClick={()=>captions()}>使用字幕</button>
     </div>
-  </div>
+  </details>
 }
-const prepare={
-  room:'仅进入本机会议室。参会者自愿开麦后，管家才能听见。',
-  tab:'共享会议标签页的音频可听到远端。自己的麦克风需另开。',
-  mic:'只听现场麦克风。要听远端发言，请选「共享会议声音」'+(macDesktop?'或「Mac 应用」。':'。'),
-  mac:'先在腾讯会议等客户端入会。选中应用后，勾选「同时收录我的麦克风」即可听到双方发言。',
-  file:'授权后选择本机录音，文件在浏览器内解码。不会使用麦克风或进入外部会议。'
-}
-export function MeetingPreparation({sessionRev,method,captions}:{sessionRev:number;method:MeetingMethod;captions:()=>void}){
+export function MeetingPreparation({sessionRev,method,captions}:{sessionRev:number;method:MeetingMethod;captions:(automatic?:boolean)=>void}){
   const {status,check}=useSpeechCheck(sessionRev,method)
-  return <div className="mc-prepare">
-    <div className="meet-line">
-      <small>{prepare[method]}</small>
-      {(!status||status.ready)&&<span role="status" className="mc-badge">{status?'本机识别可用 · 未收音':'检查本机语音组件…'}</span>}
-    </div>
-    {status&&!status.ready&&<MissingSpeech status={status} check={check} captions={captions}/>}
-  </div>
+  useEffect(()=>{if(status&&!status.ready)captions(true)},[status?.ready])
+  if(status&&!status.ready)return <MissingSpeech status={status} check={check} captions={captions}/>
+  return null
 }
 const help={
-  room:'让管家以独立身份进入本机会议室。参会者自愿开麦后，管家按人转写，不发言、不发消息。',
-  tab:'选择会议标签页并勾选「共享标签页音频」。默认只听网页播放的声音，通常不含你的发言。不读取画面，不推断说话人。',
-  mic:prepare.mic,
-  file:'选择 WAV、MP3 或 M4A 录音。浏览器在本机解码，最长 60 分钟、最大 100 MB。请每场只导入一份完整录音。',
+  room:'管家听参会者发言，自动整理会议纪要。',
+  tab:'选择正在播放会议声音的网页。',
+  mic:'听取现场发言，自动整理会议纪要。',
+  file:'选择一份 WAV、MP3 或 M4A 录音，自动整理文字。',
 }
-const startLabel={room:'打开本机会议室',tab:'选择会议标签页',mic:'开启麦克风',file:'选择本机录音'}
-export type CaptureControl={finish:()=>Promise<boolean>;cancel:()=>void}
-export type PrepareMic=(onLost:(reason:string)=>void,onCount:(n:number)=>void)=>CaptureControl&{start:()=>Promise<void>}
+const startLabel='开始记录'
+export type CaptureControl={start:()=>void|Promise<void>;finish:()=>Promise<boolean>;cancel:()=>void}
+export type PrepareMic=(onLost:(reason:string)=>void,onCount:(n:number)=>void)=>Omit<CaptureControl,'start'>&{start:()=>Promise<void>}
 type Props={
   ref:Ref<CaptureControl>;room:RoomView;sessionRev:number;name:string;preferred:MeetingMethod
-  refresh:()=>void;busy:boolean;finish:()=>void;captions:()=>void;select:(id:MeetingMethod)=>void
+  refresh:()=>void;busy:boolean;finish:()=>void;captions:(automatic?:boolean)=>void;select:(id:MeetingMethod)=>void
 }
 type Flow={
   ctx?:AudioContext;devices:AbortController;taps:Set<Tap>;abort:AbortController;owner:object
@@ -105,15 +96,15 @@ const issue=(e:unknown)=>{
     if(e.name==='NotReadableError')return '无法读取声音。请检查系统和浏览器的录音或共享权限。'
   }
   if(e instanceof TypeError)return '本机服务连接中断，已停止采集。请核对已有转写后再继续。'
-  return e instanceof Error?e.message:'未能处理声音，请检查设备或改用定稿字幕。'
+  return e instanceof Error?e.message:'未能处理声音，请检查设备或改用字幕。'
 }
-const sourceLabel={mic:'麦克风',tab:'会议标签页',file:'录音',room:'参会者',caption:'定稿字幕',mac:'会议应用',feishu:'飞书转写'}
+const sourceLabel={mic:'麦克风',tab:'会议标签页',file:'录音',room:'参会者',caption:'字幕',mac:'会议应用',feishu:'飞书转写'}
 type Channels={items:CaptureInput[];ctx:AudioContext}
 const activityLabels={
   waiting:'等候声音',sound:'收到声音',quiet:'当前安静',longPause:'连续 1 分钟以上未收到明显声音',silent:'尚未收到声音',
   weak:'音量偏低',muted:'音轨暂不可用',missing:'未收到音频数据',
 }
-function InputMonitor({channels,level,micLevel}:{channels:Channels;level:number;micLevel:number}){
+function InputMonitor({channels,active=true}:{channels:Channels;active?:boolean}){
   const {items,ctx}=channels
   const [now,tick]=useState(()=>performance.now())
   const [failed,warn]=useState(false)
@@ -148,8 +139,7 @@ function InputMonitor({channels,level,micLevel}:{channels:Channels;level:number;
       mic?'如正在发言，请靠近麦克风，检查系统输入设备和音量。':'如正在发言，请确认选中了播放声音的会议页，并共享了标签页音频。'
     return <div key={source} className={'mc-channel'+(check?' mc-check-sound':'')}>
       <small><b>{sourceLabel[source]}</b> · <span role="status">{activityLabels[state]}</span></small>
-      <meter min={0} max={1} value={state==='muted'||state==='missing'?0:extra?micLevel:level}
-        aria-label={items.length>1?sourceLabel[source]+'电平':'音频电平'}/>
+      <VoiceWaveform audio={ctx} track={track} active={active&&ctx.state==='running'&&state!=='muted'&&state!=='missing'}/>
       {(check||state==='longPause')&&<small>{hint}</small>}
       {extra&&<small>此麦克风不随会议网页静音。</small>}
     </div>
@@ -238,9 +228,9 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
   const voice=useRef<{stop:(holdUntil?:AbortSignal)=>void}>(null)
   const [macActive,setMacActive]=useState(false)
   const {status,check}=useSpeechCheck(sessionRev,method)
-  const [consent,confirm]=useState(false)
+  const pendingStart=useRef(false)
   const [withMic,includeMic]=useState(false)
-  const [micLevel,meterMic]=useState(0)
+  const [,meterMic]=useState(0)
   const [running,run]=useState<AudioSource>()
   const [starting,start]=useState(false)
   const [stopping,setStopping]=useState(false)
@@ -256,6 +246,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
   const refreshFn=useRef(refresh);refreshFn.current=refresh
   const live=(f:Flow)=>flow.current===f&&!f.abort.signal.aborted&&workspaceOwner()===f.owner
   const enabled=!!status?.ready&&!busy&&!running&&!starting&&!stopping
+  const capturing=!!running||starting
   useMeetingActivity(stopping?'finishing':macActive?'device':running==='file'||starting&&method==='file'?'file':starting&&method!=='room'?'requesting':running&&running!=='room'?'device':undefined,error)
   function reset(f:Flow,notify=true){
     if(flow.current!==f)return
@@ -267,7 +258,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
     f.taps.clear()
     void f.ctx?.close().catch(()=>{})
     if(notify){
-      run(undefined);start(false);setStopping(false);setTracks(0);meter(0);confirm(false);setQueued(0)
+      run(undefined);start(false);setStopping(false);setTracks(0);meter(0);pendingStart.current=false;setQueued(0)
       includeMic(false);meterMic(0);showChannels(undefined)
     }
   }
@@ -294,7 +285,23 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
     if(!f.micLost)note(reason+(f.count?'已停止采集，本次转写 '+f.count+' 段。':'已停止。本次没有识别到清晰发言。'))
     return true
   }
-  useImperativeHandle(ref,()=>({finish:()=>mac.current?.finish()??drain(),cancel:()=>{mac.current?.cancel();cancel()}}))
+  function startCapture(){
+    if(method==='mac'){mac.current?.start();return}
+    if(!enabled){pendingStart.current=true;return}
+    pendingStart.current=false
+    if(method==='file')fileInput.current?.click()
+    else void begin()
+  }
+  useEffect(()=>{
+    if(pendingStart.current&&enabled)startCapture()
+  },[enabled,method])
+  useEffect(()=>{
+    if(status&&!status.ready&&!capturing&&!macActive){
+      pendingStart.current=false
+      captions(true)
+    }
+  },[status?.ready,capturing,macActive])
+  useImperativeHandle(ref,()=>({start:startCapture,finish:()=>mac.current?.finish()??drain(),cancel:()=>{mac.current?.cancel();cancel()}}))
   useEffect(()=>{
     const halt=()=>cancel()
     const offline=()=>{if(flow.current){halt();setError('网络已断开，停止采集。请在恢复后核对最后一段。')}}
@@ -404,7 +411,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
     }
   }
   async function begin(file?:File){
-    if(method==='mac'||!consent||!enabled||flow.current||method==='file'&&!file)return
+    if(method==='mac'||!enabled||flow.current||method==='file'&&!file)return
     setProgress(undefined);note('');setError('');start(true)
     const f=newFlow()
     flow.current=f
@@ -419,8 +426,8 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
           reset(f);refreshFn.current()
           note(f.count?'录音已转写为 '+f.count+' 段。请结束本场并核对纪要。':
             sound==='silent'?'录音解码后没有声音。请先检查原文件和录制时的音源，再选择有声音的录音。':
-            sound==='weak'?'录音音量偏低，未能转写。请提高录音音量后再试，或补充定稿字幕。':
-            '录音中有声音，但没有识别到清晰发言。可换用更清晰的普通话录音或补充定稿字幕。')
+            sound==='weak'?'录音音量偏低，未能转写。请提高录音音量后再试，或补充字幕。':
+            '录音中有声音，但没有识别到清晰发言。可换用更清晰的普通话录音或补充字幕。')
         }
         return
       }
@@ -441,7 +448,6 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
       if(live(f)){reset(f);setError(issue(e))}
     }
   }
-  const capturing=!!running||starting
   const headline=stopping?'收尾中':starting?method==='file'?'正在读取录音':'等待授权':
     running==='file'?progress?'录音转写 '+progress.percent+'%':'正在本机解码录音':
     running==='room'?tracks?'正在听会 · 参会者':'本机会议室':'已接入 · '+(withMic?'会议标签页和麦克风':sourceLabel[method])
@@ -452,32 +458,28 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
         {!capturing&&!macActive&&'本页未接入声音 · '}{status?.ready?'本机中文识别可用':status?'语音未连接':'检查语音组件…'}</span>
     </div>
     {!capturing&&<MeetingMethods value={method} disabled={macActive||busy} captions={captions} pick={id=>{
-      if(id!==method){select(id);pick(id);confirm(false);includeMic(false);setError('');note('')}
+      if(id!==method){select(id);pick(id);pendingStart.current=false;includeMic(false);setError('');note('')}
     }}/>}
     {status&&!status.ready&&!capturing&&!macActive?<MissingSpeech status={status} check={check} captions={captions}/>:<>
       {method==='mac'?<Suspense fallback={<small>正在载入应用听会…</small>}>
         <MacMeetingAudio ref={mac} roomId={room.id} sessionRev={sessionRev} refresh={refresh} onActive={setMacActive}
           prepareMic={prepareMic} disabled={busy||!status?.ready}>
-          {channels&&!stopping&&<InputMonitor channels={channels} level={level} micLevel={micLevel}/>}
+          {channels&&<InputMonitor channels={channels} active={!stopping}/>}
         </MacMeetingAudio>
       </Suspense>:!capturing&&<><p>{help[method]}</p>
         {method==='tab'&&<label className="mr-check">
-          <input type="checkbox" disabled={!enabled} checked={withMic} onChange={e=>{includeMic(e.target.checked);confirm(false)}}/>
+          <input type="checkbox" disabled={!enabled} checked={withMic} onChange={e=>{includeMic(e.target.checked);pendingStart.current=false}}/>
           <span>同时收录我的麦克风（可选）
             <small>会议网页静音后，这里的麦克风仍会收音。两路分开转写，建议戴耳机，避免回声和重复记录。</small>
           </span>
         </label>}
         <div className="meet-line mc-cta">
-          <label className="mr-check"><input type="checkbox" checked={consent} disabled={!enabled} onChange={e=>confirm(e.target.checked)}/>
-            <span>已取得参会人同意，本次可以处理声音
-              <small>仅本机转写，不保存录音。转写需核对，不自动新建或改变职责。</small>
-            </span>
-          </label>
           <input ref={fileInput} hidden type="file" aria-label="选择会议录音" accept="audio/*,.wav,.mp3,.m4a,.aac,.webm,.ogg" onChange={e=>{
             const file=e.target.files?.[0];e.target.value=''
             if(file)void begin(file)
           }}/>
-          <button className="btn primary" disabled={!consent||!enabled} onClick={()=>method==='file'?fileInput.current?.click():void begin()}>{startLabel[method]}</button>
+          <button className="btn primary" disabled={!enabled} onClick={startCapture}>{startLabel}</button>
+          <small>点开始即表示同意本场转写由管家临时处理</small>
         </div>
       </>}
       {capturing&&<div className="meet-line mc-running">
@@ -487,7 +489,7 @@ export function MeetingCapture({ref,room,sessionRev,name,preferred,refresh,busy,
             <progress aria-label="录音处理进度" max={100} value={progress?.percent}/>
             <small>{progress?offsetLabel(progress.seconds*1000)+' / '+offsetLabel(progress.duration*1000):'正在检查格式和时长，大文件可能需要稍等。'}</small>
           </div>}
-          {channels&&!stopping&&<InputMonitor channels={channels} level={level} micLevel={micLevel}/>}
+          {channels&&<InputMonitor channels={channels} active={!stopping}/>}
           {running==='room'&&tracks>0&&!stopping&&<meter min={0} max={1} value={level} aria-label="音频电平"/>}
           {running==='tab'&&withMic&&!stopping&&<button type="button" className="text-button" onClick={()=>flow.current?.stopMic?.()}>停止收录麦克风</button>}
           <small>{queued?queued+' 段等待识别 · ':''}保留本页打开，离开本页即停止。</small>

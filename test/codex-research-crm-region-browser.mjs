@@ -4,6 +4,8 @@ import {workbook} from './workbook-fixture.ts'
 import {crmHeaders} from '../shared/research-crm.ts'
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
 const yesterday=n=>new Date(Date.now()+8*3600000-n*86400000).toISOString().slice(0,10)
@@ -27,7 +29,7 @@ await withTestWorkbench(async({p,root,btn,api,settled,clip})=>{
     buffer:Buffer.from(await xlsx.arrayBuffer())
   })
   const dialog=p.getByRole('dialog',{name:'选择工作表'})
-  await dialog.getByRole('combobox',{name:'工作表'}).selectOption({label:'内部页签甲'})
+  await nxSelectOption(dialog.getByRole('combobox',{name:'工作表'}),{label:'内部页签甲'})
   await dialog.getByRole('button',{name:'导入草稿'}).click()
   assert.deepEqual(writes,[])
   await btn('开始调查').click()
@@ -47,19 +49,19 @@ await withTestWorkbench(async({p,root,btn,api,settled,clip})=>{
   await view.getByText('逐条核对计入、合并与排除').click()
   const filter=view.getByRole('combobox',{name:'明细范围'})
   const search=view.getByRole('textbox',{name:'筛选原始记录'})
-  await filter.selectOption('current')
+  await nxSelectOption(filter,'current')
   assert.equal(await view.locator('.crm-record').count(),6)
   await search.fill('ID-2')
   assert.equal(await view.locator('.crm-record').count(),1)
   assert.match(await view.innerText(),/第 23 行.*P-2/)
   await search.fill('')
-  await filter.selectOption('previous-other')
+  await nxSelectOption(filter,'previous-other')
   assert.match(await view.innerText(),/共 12 条/)
   await view.getByRole('button',{name:/再显示/}).click()
   assert.equal(await view.locator('.crm-record').count(),12)
-  await filter.selectOption('duplicate')
+  await nxSelectOption(filter,'duplicate')
   assert.match(await view.innerText(),/合并至第 2 行/)
-  await filter.selectOption('excluded')
+  await nxSelectOption(filter,'excluded')
   assert.match(await view.innerText(),/已撤销或失效/)
   for(const width of [768,390,320]){
     await p.setViewportSize({width,height:815})
@@ -93,7 +95,7 @@ await withTestWorkbench(async({p,root,btn,api,settled,clip})=>{
   assert.equal(conflict.runs[0].discovery.crm.regional.items[0].state,'hold')
   await europe.getByText(/3 行项目或询盘字段相互冲突/).waitFor()
   await europe.getByText('逐条核对计入、合并与排除').click()
-  await europe.getByRole('combobox',{name:'明细范围'}).selectOption('issues')
+  await nxSelectOption(europe.getByRole('combobox',{name:'明细范围'}),'issues')
   assert.equal(await europe.locator('.crm-record').count(),3)
   assert.match(await europe.innerText(),/第 1 条.*P-91/)
   assert.equal((await api('live/handoffs')).tickets.length,0)

@@ -1,5 +1,5 @@
-import {lazy,Suspense,useCallback,useEffect,useId,useRef,useState,type ReactNode,type RefObject} from 'react'
-import {ArrowUpLeft,ArrowUpRight,ArrowRight,CheckCheck,ChevronRight,Clock3,FileText,Globe2,
+import {lazy,Suspense,useCallback,useEffect,useId,useRef,useState,type CSSProperties,type ReactNode,type RefObject} from 'react'
+import {ArrowUpRight,ArrowRight,CheckCheck,ChevronRight,Clock3,FileText,Globe2,
   ListTodo,MessagesSquare,Network,Radio,RefreshCw,RotateCw,Table2,Video,X} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import {areas,type Snapshot} from '../shared/today.ts'
@@ -10,6 +10,7 @@ import {openItems,readOverview} from './overview.ts'
 import {mark} from './ChatTurn.tsx'
 import {workspaceOwner} from './workspace-intent.ts'
 import {workFromLink,workNames,type HomeWork} from './home-action.ts'
+import {ModuleArrow} from './ModuleArrow.tsx'
 import {chatMeeting} from './meeting-intent.ts'
 import {BriefingBody} from './Briefing.tsx'
 import {periodLabels} from '../shared/briefing-window.ts'
@@ -75,13 +76,18 @@ function Horizon(){
         <stop stopColor="#ff6328"/><stop offset="1" stopColor="#ffbe72"/>
       </linearGradient>
     </defs>
-    <g className="hm-orbit">
-      <circle cx="193" cy="57" r="43" stroke="#f3ac71" strokeWidth=".8" strokeDasharray="1.6 4"/>
+    <g className="hm-orbit"><g className="hm-sun">
+      <circle className="hm-orbit-ring" cx="193" cy="57" r="43" stroke="#f3ac71" strokeWidth=".8" strokeDasharray="1.6 4"/>
       <circle cx="193" cy="57" r="32" fill={'url(#'+id+'sun)'}/>
-    </g>
+    </g></g>
     <path d="M0 83Q55 46 100 66T198 66Q242 35 302 49V114H0Z" fill="var(--nx-canvas)"/>
-    <g stroke={'url(#'+id+'line)'} strokeWidth="1.15" strokeLinecap="round">
-      {Array.from({length:13},(_,i)=><path key={i} d={'M0 '+(81+i*2.5)+' C66 '+(12+i*6)+' 111 '+(124-i*4.7)+' 191 '+(68+i*2.9)+' S259 '+(40+i*5)+' 302 '+(40+i*4)}/>)}
+    <g className="hm-waves" stroke={'url(#'+id+'line)'} strokeWidth="1.15" strokeLinecap="round">
+      {Array.from({length:13},(_,i)=><path key={i} style={{'--wave':i} as CSSProperties}
+        d={'M0 '+(81+i*2.5)+' C66 '+(12+i*6)+' 111 '+(124-i*4.7)+' 191 '+(68+i*2.9)+' S259 '+(40+i*5)+' 302 '+(40+i*4)}/>)}
+    </g>
+    <g className="hm-current" stroke={'url(#'+id+'line)'} strokeWidth="1.4" strokeLinecap="round">
+      {[2,6,10].map(i=><path key={i} strokeDasharray="10 24" style={{'--wave':i} as CSSProperties}
+        d={'M0 '+(81+i*2.5)+' C66 '+(12+i*6)+' 111 '+(124-i*4.7)+' 191 '+(68+i*2.9)+' S259 '+(40+i*5)+' 302 '+(40+i*4)}/>)}
     </g>
   </svg>
 }
@@ -93,10 +99,10 @@ export function HomeIntro({open,resume,attention}:{open:OpenWork;resume?:(()=>vo
   const hello=hour<5?'夜深了':hour<11?'早上好':hour<13?'中午好':hour<18?'下午好':'晚上好'
   return <div className="hm-intro">
     <Horizon/>
-    <h1>{hello}，<span>今天想先办什么？</span></h1>
+    <h1>{attention>0?<span>先处理 {attention} 项工作。</span>:<>{hello}，<span>今天想先办什么？</span></>}</h1>
     <div className="hm-date">
       <time>{date.toLocaleDateString('zh-CN',{month:'long',day:'numeric'})} {date.toLocaleDateString('zh-CN',{weekday:'long'})}</time>
-      {attention>0?<button onClick={()=>open({kind:'progress',goal:''})}>{attention} 项待处理 <ChevronRight size={14}/></button>:
+      {attention>0?<button onClick={()=>open({kind:'progress',goal:''})}>查看当前工作 <ChevronRight size={14}/></button>:
         <button onClick={()=>open({kind:'brief',period:'today',goal:''})}>今日简报 <ChevronRight size={14}/></button>}
       {resume&&<button onClick={resume}>继续对话 <ArrowRight size={14}/></button>}
     </div>
@@ -126,7 +132,7 @@ export function ProgressList({overview,open,limit}:ProgressProps&{limit?:number}
   const visible=calendar?schedule.map(check=>({...check,area:checkArea(check),reason:check.kind,
     status:Date.parse(check.at)<=Date.parse(snapshot.at)?'已到时间':'已安排',upcoming:[check]})):entries.slice(0,limit)
   return <>
-    {!limit&&schedule.length>0&&<div className="hm-tabs" role="group" aria-label="事项视图">
+    {!limit&&schedule.length>0&&<div className="hm-tabs nx-segmented" role="group" aria-label="事项视图" data-segment-count={2} data-segment-index={calendar?1:0}>
       <button type="button" aria-pressed={!calendar} onClick={()=>showTime(false)}>全部事项 {entries.length}</button>
       <button type="button" aria-pressed={calendar} onClick={()=>showTime(true)}>后续安排 {schedule.length}</button>
     </div>}
@@ -142,7 +148,7 @@ export function ProgressList({overview,open,limit}:ProgressProps&{limit?:number}
             {label} · {when(next.at,snapshot.at)}
             {item.upcoming.length>1&&' · 另有 '+(item.upcoming.length-1)+' 项安排'}
           </time>}</span>
-          <em>{item.status}</em>{work?<ChevronRight size={16}/>:<ArrowUpRight size={16}/>}</>
+          <em>{item.status}</em>{work?<ModuleArrow/>:<ArrowUpRight size={16}/>}</>
         return <li key={calendar?item.href+':'+i:item.href}>{work?<button type="button" onClick={()=>open(work)}>{body}</button>:
           <a href={item.href}>{body}</a>}</li>
       })}
@@ -169,7 +175,7 @@ export function HomeStart({overview,open,fill,showPeers}:ProgressProps&{fill:(va
         <ul className="hm-list hm-ideas">
           {ideas.slice(batch*3,batch*3+3).map(([Icon,goal])=><li key={goal}>
             <button type="button" onClick={()=>fill(goal)} title="填入对话框，可继续编辑">
-              <Icon size={17}/><span>{goal}</span><ArrowUpLeft size={15}/>
+              <Icon size={17}/><span>{goal}</span><ModuleArrow/>
             </button>
           </li>)}
         </ul>}

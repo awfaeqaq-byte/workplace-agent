@@ -9,6 +9,8 @@ import {chromium} from 'playwright'
 import {checkHandoffFlow} from './handoff-flow.mjs'
 import {checkHandoffBasis} from './handoff-basis.mjs'
 import {crossDeadline} from './fixtures/live-deadline.ts'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 await using dir=await mkdtempDisposable(join(tmpdir(),'nexus-team-handoff-'))
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
@@ -92,7 +94,8 @@ try{
   const button=name=>page.getByRole('button',{name,exact:true})
   await select.waitFor()
   assert.ok(await select.isDisabled())
-  assert.deepEqual(await select.locator('option').allTextContents(),['暂无可接收岗位'])
+  assert.equal(await select.getAttribute('data-value'),'')
+  assert.equal((await select.innerText()).trim(),'暂无可接收岗位')
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
   console.log('PASS 其他团队同岗、未建岗、仅有邀请码、演示员和自己均无法接收，空选择器禁用，未留工单')
   const legal=await b.login({op:'join',label:'法务主机',code:grant.code})
@@ -106,10 +109,12 @@ try{
   assert.deepEqual((await a.handoff()).recipients,['legal'])
   assert.deepEqual((await a.guests()).roles,['legal'])
   await button('刷新').click()
-  await select.selectOption('legal')
-  assert.deepEqual(await select.locator('option').allTextContents(),['请选择','法务经办人'])
+  await nxSelectOption(select,'legal')
+  await select.click()
+  assert.deepEqual(await page.getByRole('option').allTextContents(),['请选择','法务经办人'])
+  await page.keyboard.press('Escape')
   const ready=async()=>{
-    await select.selectOption('legal')
+    await nxSelectOption(select,'legal')
     await page.getByLabel('要请对方核实什么？').fill(question)
     const hook=page.waitForResponse(r=>r.url()===base+'/v1/live/handoffs'&&r.request().method()==='POST')
     await button('预览对方可见内容').click()
@@ -131,8 +136,8 @@ try{
   await button('刷新').click()
   await select.waitFor()
   assert.equal(await button('确认发送').count(),0)
-  assert.equal(await page.getByLabel('关联我的职责').inputValue(),job.id)
-  assert.equal(await select.inputValue(),'')
+  assert.equal(await page.getByLabel('关联我的职责').getAttribute('data-value'),job.id)
+  assert.equal(await select.getAttribute('data-value'),'')
   console.log('PASS 等锁期间预览到期，旧确认没有发给对方。刷新只保留原职责，需要重新选择岗位并预览')
   const first=await ready()
   await a.api('team',{op:'revoke',id:legal.team.device})
@@ -233,7 +238,7 @@ async function checkRelay(){
   const press=(page,name)=>page.getByRole('button',{name,exact:true}).click()
   await p.goto(base+'/#/handoff')
   await p.locator('.ho-relay summary').click()
-  await p.getByLabel('允许哪个岗位提问').selectOption('lin')
+  await nxSelectOption(p.getByLabel('允许哪个岗位提问'),'lin')
   await p.getByLabel('对方可见的问题').fill(question)
   await p.getByLabel('允许管家回传的答复').fill(reply)
   await press(p,'预览授权')
@@ -246,7 +251,7 @@ async function checkRelay(){
   assert.ok(!JSON.stringify(await sales.handoff()).includes(reply))
   const job=(await sales.handoff()).jobs[0]
   await s.goto(base+'/#/handoff?job='+job.id)
-  await s.getByLabel('接收岗位',{exact:true}).selectOption('buyer')
+  await nxSelectOption(s.getByLabel('接收岗位',{exact:true}),'buyer')
   await press(s,question)
   await press(s,'预览对方可见内容')
   await press(s,'确认发送')
@@ -261,16 +266,16 @@ async function checkRelay(){
   progressPage.setDefaultTimeout(12000)
   await progressPage.goto(base+'/#/handoff')
   await progressPage.locator('.ho-relay summary').click()
-  await progressPage.getByLabel('允许哪个岗位提问').selectOption('lin')
+  await nxSelectOption(progressPage.getByLabel('允许哪个岗位提问'),'lin')
   const ask='报价核对进度如何？'
   await progressPage.getByLabel('对方可见的问题').fill(ask)
-  await progressPage.getByLabel('答复方式').selectOption({label:'查询复查进度 · 采购内部进度'})
+  await nxSelectOption(progressPage.getByLabel('答复方式'),{label:'查询复查进度 · 采购内部进度'})
   await press(progressPage,'预览授权')
   await press(progressPage,'确认授权一次')
   await progressPage.getByRole('button',{name:'撤销授权',exact:true}).waitFor()
   await progressPage.close()
   await press(s,'刷新')
-  await s.getByLabel('接收岗位',{exact:true}).selectOption('buyer')
+  await nxSelectOption(s.getByLabel('接收岗位',{exact:true}),'buyer')
   await press(s,ask)
   await press(s,'预览对方可见内容')
   await press(s,'确认发送')

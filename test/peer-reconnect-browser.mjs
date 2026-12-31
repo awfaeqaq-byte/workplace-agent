@@ -13,6 +13,8 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
 import {openHub} from '../server/peers/hub.ts'
 import {workspaceStamp} from '../shared/workspace-stamp.ts'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 const host='127.0.0.1',endpoint='/v1/chat/peers'
 const modelDraft='仅留在答复方的联调草稿'
@@ -233,7 +235,7 @@ console.log(JSON.stringify({type:'turn.completed'}))
       await directory.getByRole('button',{name:'返回我的管家'}).click()
       await group.goto('/#/handoff?peers=1')
       await group.getByRole('button',{name:'发起委托',exact:true}).click()
-      await group.getByLabel('委托给').selectOption('alice')
+      await nxSelectOption(group.getByLabel('委托给'),'alice')
       await group.getByLabel('委托内容').fill('小组列表的旧委托')
       await p.goto('/#/assistant')
       const input=p.getByRole('textbox',{name:'给管家发消息'})

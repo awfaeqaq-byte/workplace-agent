@@ -1,4 +1,4 @@
-import {ChevronDown, ScanLine} from 'lucide-react'
+import {ArrowDownRight,ArrowUpRight,ChevronDown,Minus,ScanLine} from 'lucide-react'
 import type {Discovery,QuoteCheck,Economics} from '../shared/discovery.ts'
 import {EquipmentReview} from './EquipmentReview.tsx'
 import {EquipmentRepair} from './EquipmentRepair.tsx'
@@ -53,36 +53,56 @@ function EquipmentEstimate({econ,reportKey,summary='',compact=false}:{econ:Econo
   </>
 }
 
+function SignalChanges({signals}:{signals:Discovery['signals']}){
+  const rows=signals.filter(s=>s.state!=='missing').slice(0,3)
+  if(!rows.length)return null
+  return <div className="nx-find-values">
+    {rows.map((s,i)=>{
+      const direction=s.value>s.baseline?'up':s.value<s.baseline?'down':'same'
+      const Icon=direction==='up'?ArrowUpRight:direction==='down'?ArrowDownRight:Minus
+      const label=direction==='up'?'上升':direction==='down'?'下降':'持平'
+      return <div key={i} data-state={s.state}>
+        <small>{s.group&&s.group+' · '}{s.field}</small>
+        <span className="nx-find-change"><span>{number(s.baseline)}{s.unit}</span><Icon size={15} aria-label={label}/><b>{number(s.value)}{s.unit}</b></span>
+      </div>
+    })}
+  </div>
+}
+
 export function DiscoveryPanel({data,hideSummary=false}:{data:Discovery;hideSummary?:boolean}){
   const review=data.equipmentReview
   if(review?.items.length)return <section className={'nx-find nx-find-'+data.priority} aria-label="主动发现">
-    <header><span><ScanLine aria-hidden size={17}/>主动发现</span><strong>{tag[data.priority]}</strong></header>
-    <EquipmentReview key={review.focusId} review={review} detail={i=><EquipmentEstimate key={i.id} econ={i.economics} reportKey={data.key} compact/>}/>
-    {data.search&&<p className="nx-find-topic">建议公开检索词　<strong>{data.search}</strong></p>}
+    <header><span><ScanLine aria-hidden size={17}/>关键指标变化</span><strong>{tag[data.priority]}</strong></header>
+    <SignalChanges signals={data.signals}/>
+    <details className="nx-find-report">
+      <summary>查看详细分析和原始报告 <ChevronDown size={14}/></summary>
+      <div className="nx-find-report-body">
+        <EquipmentReview key={review.focusId} review={review} detail={i=><EquipmentEstimate key={i.id} econ={i.economics} reportKey={data.key} compact/>}/>
+        {data.search&&<p className="nx-find-topic">建议公开检索词　<strong>{data.search}</strong></p>}
+      </div>
+    </details>
   </section>
   const econ=data.economics
-  const rows=data.signals.filter(s=>s.state!=='missing').slice(0,3)
   return <section className={'nx-find nx-find-'+data.priority} aria-label="主动发现">
-    <header><span><ScanLine aria-hidden size={17}/>主动发现</span><strong>{tag[data.priority]}</strong></header>
+    <header><span><ScanLine aria-hidden size={17}/>关键指标变化</span><strong>{tag[data.priority]}</strong></header>
     {!hideSummary&&<p className="nx-find-summary">{data.summary}</p>}
-    {data.crm&&<CrmPanel crm={data.crm}/>}
-    {!!rows.length&&<div className="nx-find-values">
-      {rows.map((s,i)=><div key={i} data-state={s.state}>
-        <small>{s.group&&s.group+' · '}{s.field}</small>
-        <span><span>{number(s.baseline)}{s.unit}</span> → <b>{number(s.value)}{s.unit}</b></span>
-        <small>{s.state==='recovered'?'先前参照 → 最新值':(s.basis==='rows'?'前 '+s.count+' 条':'前 '+s.count+' 批')+'中位数 → 最新值'}</small>
-      </div>)}
-    </div>}
-    {econ&&<EquipmentEstimate econ={econ} reportKey={data.key} summary={data.summary}/>}
-    <div className="nx-find-actions">
-      <strong>下一步</strong>{data.next.map((s,i)=><p key={i}>{s}</p>)}
-    </div>
-    <details>
-      <summary>查看依据与反证 <ChevronDown size={14}/></summary>
-      <ul>{data.evidence.map((s,i)=><li key={i}>{s}</li>)}</ul>
-      {data.counter.map((s,i)=><p key={i}>{s}</p>)}
-      {!data.crm&&<p className="nx-find-note">按输入顺序比较同对象、同单位最近 3 至 10 个历史数值。筛查幅度取中位数的 8% 与 4.45 倍中位绝对偏差中较大值。百分比指标将 8% 换成 1.5%，至少相差 0.5 个百分点。连续三次同向变化时只检查幅度。该方法用于筛查，不能证明因果关系。</p>}
+    <SignalChanges signals={data.signals}/>
+    <details className="nx-find-report">
+      <summary>查看详细分析和原始报告 <ChevronDown size={14}/></summary>
+      <div className="nx-find-report-body">
+        {data.crm&&<CrmPanel crm={data.crm}/>}
+        {econ&&<EquipmentEstimate econ={econ} reportKey={data.key} summary={data.summary} compact/>}
+        <div className="nx-find-actions">
+          <strong>下一步</strong>{data.next.map((s,i)=><p key={i}>{s}</p>)}
+        </div>
+        <details>
+          <summary>查看依据与反证 <ChevronDown size={14}/></summary>
+          <ul>{data.evidence.map((s,i)=><li key={i}>{s}</li>)}</ul>
+          {data.counter.map((s,i)=><p key={i}>{s}</p>)}
+          {!data.crm&&<p className="nx-find-note">按输入顺序比较同对象、同单位最近 3 至 10 个历史数值。筛查幅度取中位数的 8% 与 4.45 倍中位绝对偏差中较大值。百分比指标将 8% 换成 1.5%，至少相差 0.5 个百分点。连续三次同向变化时只检查幅度。该方法用于筛查，不能证明因果关系。</p>}
+        </details>
+        {data.search&&<p className="nx-find-topic">建议公开检索词　<strong>{data.search}</strong></p>}
+      </div>
     </details>
-    {data.search&&<p className="nx-find-topic">建议公开检索词　<strong>{data.search}</strong></p>}
   </section>
 }

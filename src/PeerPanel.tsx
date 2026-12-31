@@ -10,6 +10,8 @@ import {FollowChoice,FollowPreview,OfflineAutonomy,PeerAutonomyDialog,PeerProgre
 import {Delegate,Investigation,OfflineWork,sources,usePeerSubmission} from './PeerInvestigation.tsx'
 import {Invite,Join,RequestInvite} from './PeerEnrollment.tsx'
 import {PairLocal} from './PairLocal.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './peers.css'
 
 export type Ticket={id:string;from:string;to:string;question:string;answer?:string
@@ -129,9 +131,12 @@ export function PeerPanel({actor,sessionRev,dedicated=false,ticket}:{actor:Actor
     return ()=>{clearInterval(timer);document.removeEventListener('visibilitychange',refresh)}
   },[open])
   if(!state)return dedicated?<section className="panel peer-blocked">
-    <p role="status">{blocked||'正在核对本机小组身份…'}</p>
-    {blocked==='请使用本机已配对的浏览器。'&&<PairLocal peers/>}
-    {blocked&&<button className="text-button" onClick={()=>{setBlocked('');void load()}}><RefreshCw size={15}/>重新检查</button>}
+    <div><h2>{blocked?'小组暂不可用':'正在核对小组连接'}</h2><p role="status">{blocked||'正在核对本机小组身份…'}</p></div>
+    <div className="peer-blocked-actions">
+      {blocked==='请使用本机已配对的浏览器。'&&<PairLocal peers/>}
+      {blocked&&<button className="btn" onClick={()=>{setBlocked('');void load()}}><RefreshCw size={15}/>重新检查</button>}
+      {blocked&&<a className="btn ghost" href="#/team">查看工作区设置</a>}
+    </div>
   </section>:null
   const received=state.tickets.filter(t=>t.to===state.name&&t.status==='pending'&&t.expires>Date.now()).length
   const binding=state.peerBinding??state.origin+' '+state.name
@@ -207,7 +212,7 @@ function Members({state,send,busy,openStudio,ticket,visible}:Actions&OpenStudio&
     {showSettings&&settings&&(!settings.target||name)&&<PeerAutonomyDialog self={state.name!} name={name} busy={busy} run={send}
       choose={settings.target||state.peers.length===1?undefined:{names:state.peers,select:v=>configure({name:v})}}
       target={settings.target} access={peerAccess(state,name)} tickets={messages} close={()=>configure(undefined)}/>}
-    {!!state.peers.length&&<div className="ho-tools ho-tabs" role="group" aria-label="小组互通方式">
+    {!!state.peers.length&&<div className="ho-tools ho-tabs nx-segmented" role="group" aria-label="小组互通方式" data-segment-count={3} data-segment-index={['ask','task','auto'].indexOf(tab)}>
       <button aria-pressed={tab==='ask'} onClick={()=>setTab('ask')}>向队友提问</button>
       <button aria-pressed={tab==='task'} onClick={()=>setTab('task')}>发起委托</button>
       <button aria-pressed={tab==='auto'} onClick={()=>setTab('auto')}>一次性答复</button>
@@ -229,7 +234,7 @@ function Members({state,send,busy,openStudio,ticket,visible}:Actions&OpenStudio&
       '小组里暂时只有你。点「邀请队友」，为每位队友生成一份邀请。队友加入后就可以互相提问、委托调查和设置自动答复。':
       '小组里暂时只有你。其他队友使用各自的邀请码加入后，就能互相提问和委托调查。'}</p>}
     {tab==='auto'&&!permit&&!delegate&&!!state.peers.length&&<div className="peer-auto">
-      <div className="ho-tools" role="group" aria-label="自动答复方式">
+      <div className="ho-tools nx-segmented" role="group" aria-label="自动答复方式" data-segment-count={2} data-segment-index={fixed?1:0}>
         <button className="btn" aria-pressed={!fixed} onClick={()=>setFixed(false)}>后台调查</button>
         <button className="btn" aria-pressed={fixed} onClick={()=>setFixed(true)}>固定答复</button>
       </div>
@@ -241,7 +246,7 @@ function Members({state,send,busy,openStudio,ticket,visible}:Actions&OpenStudio&
     <div hidden={tab!=='task'}><Compose peers={state.peers} kind="task" send={send} busy={waiting}/></div>
     {connected&&<div className="peer-mail">
       <strong>小组问答</strong>
-      {!!messages.length&&<div role="group" className="peer-filter" aria-label="按答复状态筛选">
+      {!!messages.length&&<div role="group" className="peer-filter nx-segmented nx-segmented-mobile-grid" aria-label="按答复状态筛选" data-segment-count={4} data-segment-index={filters.indexOf(filter)}>
         {filters.map(key=><button key={key} type="button" aria-pressed={key===filter}
           onClick={()=>chooseFilter(key)}>{labels[key]} {count[key]}</button>)}
       </div>}
@@ -292,10 +297,10 @@ function Compose({peers,kind,send,busy}:Actions&{peers:string[];kind:'auto'|'tas
   if(!peers.length)return null
   return <fieldset disabled={busy}>
     <label className="live-field">{auto?'允许谁提问':task?'委托给':'收件管家'}
-      <select value={selected} onChange={e=>{setPeer(e.target.value);setQuestion('');setAnswer('');setFollowUp(undefined)}}>
-        <option value="">选择队友的管家</option>
-        {peers.map(p=><option key={p} value={p}>{p}</option>)}
-      </select>
+      <NexusSelect value={selected} onChange={e=>{setPeer(e.target.value);setQuestion('');setAnswer('');setFollowUp(undefined)}}>
+        <NexusOption value="">选择队友的管家</NexusOption>
+        {peers.map(p=><NexusOption key={p} value={p}>{p}</NexusOption>)}
+      </NexusSelect>
     </label>
     {auto&&<p className="live-fine">接下来 8 小时内，仅对指定队友新发来的完全相同的问题答复一次。
       若队友先撤回来信，原文已清空，无法核对时会结束授权。关闭网页后，请保持本机 Nexus 运行。</p>}

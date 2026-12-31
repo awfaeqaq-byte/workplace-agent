@@ -14,8 +14,8 @@
 .tm-page .tm-confirm p {color:inherit;margin-bottom:9px}
 .tm-confirm .btn+.btn {margin-left:5px}
 .tm-page label {display:grid;gap:6px;font-size:13px;font-weight:550;color:var(--ink);min-width:0}
-.tm-page :is(input:not([type=checkbox]),select) {font:inherit;font-size:14px;font-weight:400;width:100%;max-width:100%;min-width:0;min-height:43px;padding:9px 11px;line-height:1.5;background:var(--paper);color:var(--ink);border:1px solid #cfdad4;border-radius:9px}
-.tm-page :is(input:not([type=checkbox]),select):focus {border-color:#85ac9e}
+.tm-page :is(input:not([type=checkbox]),.nx-select-trigger) {font:inherit;font-size:14px;font-weight:400;width:100%;max-width:100%;min-width:0;min-height:43px;padding:9px 11px;line-height:1.5;background:var(--paper);color:var(--ink);border:1px solid #cfdad4;border-radius:9px}
+.tm-page :is(input:not([type=checkbox]),.nx-select-trigger):focus {border-color:#85ac9e}
 .tm-page .tm-check {display:flex;align-items:flex-start;gap:8px;font-weight:500;cursor:pointer}
 .tm-check input {margin:3px 0 0;accent-color:var(--accent);width:16px;height:16px;flex:none}
 
@@ -24,11 +24,19 @@
 .tm-signin,.tm-guide {min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:18px;padding:clamp(24px,2.7vw,42px);align-content:start}
 .tm-signin .btn {min-height:44px}
 .tm-signin .btn:disabled,.tm-action .btn.primary:disabled {opacity:1;background:#e2ebe6;color:#536c62;border-color:#e2ebe6}
-.tm-modes {display:flex;gap:3px;background:#eef3f0;border-radius:10px;padding:4px}
-.tm-modes button {min-height:38px;padding:7px 5px;font-size:13px;font-weight:500;color:var(--muted);flex:1;border-radius:7px}
+.tm-modes {position:relative;isolation:isolate;display:flex;gap:3px;background:#eef3f0;border-radius:10px;padding:4px}
+.tm-modes::before {content:"";position:absolute;z-index:0;inset:4px auto 4px 4px;width:calc(50% - 4px);border-radius:7px;background:var(--paper);box-shadow:0 1px 3px #11372d1a;transition:transform .22s var(--ease-out)}
+.tm-modes[data-mode="join"]::before {transform:translateX(100%)}
+.tm-modes button {position:relative;z-index:1;min-height:38px;padding:7px 5px;font-size:13px;font-weight:500;color:var(--muted);flex:1;border-radius:7px;background:transparent}
 .tm-modes button:hover {color:var(--green)}
-.tm-modes button[aria-pressed=true] {background:var(--paper);color:var(--accent);font-weight:650;box-shadow:0 1px 3px #11372d1a}
-.tm-guide {border-left:1px solid var(--rule);background:#f0f6f2;gap:22px;align-content:center}
+.tm-modes button[aria-pressed=true] {background:transparent;color:var(--accent);font-weight:650;box-shadow:none}
+@media(prefers-reduced-motion:reduce){.tm-modes::before{transition:none}}
+.tm-modes[data-orientation=vertical]{flex-direction:column}
+.tm-modes[data-orientation=vertical]::before{inset:4px 4px auto;width:auto;height:calc(50% - 4px)}
+.tm-modes[data-orientation=vertical][data-mode=join]::before{transform:translateY(100%)}
+.tm-mode-page{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;align-content:start}
+.tm-enter>.nx-swipe-viewport{border-left:1px solid var(--rule);background:#f0f6f2}
+.tm-guide {border-left:0;background:transparent;gap:22px;align-content:center}
 .tm-guide dl {display:grid;gap:20px}
 .tm-guide dt {display:flex;align-items:center;gap:11px;font-size:14px;font-weight:600}
 .tm-guide dd {padding-left:29px;margin-top:4px;color:var(--text)}
@@ -85,7 +93,8 @@
 @media(max-width:820px){
   .tm-page .tm-enter,.tm-columns {grid-template-columns:minmax(0,1fr)}
   .tm-page.tm-onboarding {margin-top:0;max-width:570px}
-  .tm-guide {border-left:0;border-top:1px solid var(--rule)}
+  .tm-enter>.nx-swipe-viewport{border-left:0;border-top:1px solid var(--rule)}
+  .tm-guide {border-left:0;border-top:0}
   .tm-guide dl {gap:16px}
   .tm-columns .tm-actions {grid-row:1}
 }
@@ -97,7 +106,7 @@
   .tm-page .tm-intro>p {margin-top:9px}
   .tm-signin,.tm-guide {padding:19px 17px;gap:16px}
   .tm-page :is(.btn,.icon,.text-button),.tm-page .tm-modes button {min-height:42px}
-  .tm-page .tm-filter input[type=text],.tm-page :is(input:not([type=checkbox]),select) {font-size:16px}
+  .tm-page .tm-filter input[type=text],.tm-page :is(input:not([type=checkbox]),.nx-select-trigger) {font-size:16px}
   .tm-device {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:14px 0}
   .tm-device>svg {display:none}
   .tm-description small {line-height:1.55}

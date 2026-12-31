@@ -3,6 +3,8 @@ import {Bot,ChevronDown} from 'lucide-react'
 import type {Actor} from '../shared/flows.ts'
 import type {HandoffState} from '../shared/handoff.ts'
 import {role,time,type SendCommand} from './HandoffScope.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 type Props={state:HandoffState;actor:Actor;busy:boolean;send:SendCommand}
 export function HandoffRelay({state,actor,busy,send}:Props){
@@ -56,21 +58,21 @@ export function HandoffRelay({state,actor,busy,send}:Props){
           </div>
         </div>:peers.length?<>
           <label className="live-field">允许哪个岗位提问
-            <select value={selected??''} onChange={e=>reset(e.target.value as Actor|'')}>
-              <option value="">选择岗位</option>
-              {peers.map(r=><option key={r} value={r}>{role(r,team)}</option>)}
-            </select>
+            <NexusSelect value={selected??''} onChange={e=>reset(e.target.value as Actor|'')}>
+              <NexusOption value="">选择岗位</NexusOption>
+              {peers.map(r=><NexusOption key={r} value={r}>{role(r,team)}</NexusOption>)}
+            </NexusSelect>
           </label>
           {selected&&<>
             <label className="live-field">对方可见的问题
               <textarea rows={2} maxLength={260} value={question} placeholder="例如，A3 设备的报价含安装吗？" onChange={e=>ask(e.target.value)}/>
             </label>
             {(eligible.length>0||source)&&<label className="live-field">答复方式
-              <select value={source} onChange={e=>{setSource(e.target.value);answer('')}}>
-                <option value="">使用我填写的答复</option>
-                {source&&!job&&<option value={source} disabled>职责已变化，请重新选择</option>}
-                {eligible.map(j=><option key={j.id} value={j.id+'-'+j.rev}>查询复查进度 · {j.goal}</option>)}
-              </select>
+              <NexusSelect value={source} onChange={e=>{setSource(e.target.value);answer('')}}>
+                <NexusOption value="">使用我填写的答复</NexusOption>
+                {source&&!job&&<NexusOption value={source} disabled>职责已变化，请重新选择</NexusOption>}
+                {eligible.map(j=><NexusOption key={j.id} value={j.id+'-'+j.rev}>查询复查进度 · {j.goal}</NexusOption>)}
+              </NexusSelect>
             </label>}
             {source?<small>只回传提问时最近一轮的检查时间和提醒状态。职责名称、底稿和明细不共享。</small>:
             <label className="live-field">允许管家回传的答复

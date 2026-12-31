@@ -34,11 +34,11 @@
 .rp-fields label,.rp-valid{font-weight:560;align-content:end;gap:4px;min-width:0}
 .rp-money{display:flex;position:relative;align-items:center}
 .rp-money small{position:absolute;right:10px;font-weight:400;pointer-events:none}
-.nx-repair .rp-fields :is(input,select),.rp-valid strong{
+.nx-repair .rp-fields :is(input,.nx-select-trigger),.rp-valid strong{
   display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;border:1px solid var(--rp-line);
   background:#fbfdfc;border-radius:8px;padding:7px 8px;font-size:14px;line-height:1.5;min-height:38px;color:var(--rp-ink);
 }
-.nx-repair .rp-fields select{font-size:13px;text-overflow:ellipsis}
+.nx-repair .rp-fields .nx-select-trigger{font-size:13px;text-overflow:ellipsis}
 .nx-repair .rp-money input{padding-right:42px}
 .rp-valid strong{border-color:transparent;background:#f2f7f5;font-weight:580}
 .rp-confirm{display:flex;gap:8px;align-items:flex-start;cursor:pointer}

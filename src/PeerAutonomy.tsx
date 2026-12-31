@@ -5,6 +5,8 @@ import type {PeerSource,PeerWork} from '../shared/peer-work.ts'
 import type {Ticket} from './PeerPanel.tsx'
 import {time} from './HandoffScope.tsx'
 import {Overlay} from './ui.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './peers.css'
 
 type Once={from:string;expires:number}
@@ -66,12 +68,12 @@ export function peerReplyLabel(t:Ticket,own:boolean,work?:WorkState,task?:PeerAu
 }
 
 export function FollowChoice({value,change,disabled}:{value?:PeerFollowUp;change:(v?:PeerFollowUp)=>void;disabled:boolean}){
-  return <select className="pa-follow" aria-label="自动追问" value={value??''} disabled={disabled}
+  return <NexusSelect className="pa-follow" aria-label="自动追问" value={value??''} disabled={disabled}
     onChange={e=>change(e.target.value?(e.target.value as PeerFollowUp):undefined)}>
-    <option value="">不自动追问</option>
-    <option value="project">追问 Git 提交数</option>
-    <option value="runtime">追问任务统计</option>
-  </select>
+    <NexusOption value="">不自动追问</NexusOption>
+    <NexusOption value="project">追问 Git 提交数</NexusOption>
+    <NexusOption value="runtime">追问任务统计</NexusOption>
+  </NexusSelect>
 }
 
 export function FollowPreview({topic}:{topic:PeerFollowUp}){
@@ -134,10 +136,10 @@ export function PeerAutonomyDialog({close,choose,...props}:Settings&{close:()=>v
   return <Overlay title={name?'与 '+name+' 自主协作':'自主协作'} sub={'我的管家 · '+self} close={()=>{if(!busy)close()}}>
     <div className="pa-settings">
       {choose&&<label>联系的管家
-        <select value={name} disabled={busy} onChange={e=>{setProblem('');choose.select(e.target.value)}}>
-          <option value="">选择一位管家</option>
-          {choose.names.map(n=><option key={n} value={n}>{n}</option>)}
-        </select>
+        <NexusSelect value={name} disabled={busy} onChange={e=>{setProblem('');choose.select(e.target.value)}}>
+          <NexusOption value="">选择一位管家</NexusOption>
+          {choose.names.map(n=><NexusOption key={n} value={n}>{n}</NexusOption>)}
+        </NexusSelect>
       </label>}
       {name&&<Grant key={name+'/'+access.grant?.id} {...props} run={perform}/>}
       {problem&&<span role="alert">{problem}</span>}
@@ -190,9 +192,9 @@ function Grant({name,self,access:{grant,once,full},target,tickets,run,busy}:Sett
     </div>:<>
       <p>让你的管家 {self} 自动回复 {name} 的新消息。想让对方的管家答复你，需要对方也开启授权。</p>
       <label>允许自动答复的范围
-        <select aria-label="允许自动答复的范围" value={source} disabled={busy} onChange={e=>select(e.target.value as PeerSource)}>
-          {Object.entries(scopes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
-        </select>
+        <NexusSelect aria-label="允许自动答复的范围" value={source} disabled={busy} onChange={e=>select(e.target.value as PeerSource)}>
+          {Object.entries(scopes).map(([key,label])=><NexusOption key={key} value={key}>{label}</NexusOption>)}
+        </NexusSelect>
       </label>
       {target&&<label className="pa-target">
         <span><input type="checkbox" checked={include} aria-label="同时处理这条来信" disabled={busy}

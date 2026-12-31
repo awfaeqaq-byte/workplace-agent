@@ -8,6 +8,8 @@ import {tmpdir} from 'node:os'
 import {setTimeout as wait} from 'node:timers/promises'
 import {channel} from 'node:diagnostics_channel'
 import {chromium} from 'playwright'
+import {nxSelectOption} from './nexus-select.mjs'
+
 await using dir=await mkdtempDisposable(join(tmpdir(),'nexus-codex-team-check-'))
 for(const flag of ['NEXUS_LOCAL_REVIEW','NEXUS_LOCAL_EVAL','NEXUS_PUBLIC_ORIGIN','NEXUS_BRIDGE_CONFIG','NEXUS_FORM_CONFIG'])delete process.env[flag]
 process.env.NEXUS_LIVE_MODEL='0'
@@ -100,17 +102,17 @@ try{
   check('甲企业管理员、销售、法务移动端及乙企业法务互相独立。团队设备尝试改为其他岗位返回 404。')
   mark('实时定稿字幕与条件承诺')
   await sales.go('meeting-desk')
-  await sales.click('设置邀请')
   const room=sales.p.locator('.mr')
-  assert.ok(await sales.btn('邀请入会').isDisabled())
-  await room.getByLabel(/允许为明确承诺/).check()
-  await room.getByLabel(/我已获准/).check()
-  await sales.click('邀请入会')
+  await sales.p.getByText('高级设置',{exact:true}).click()
+  await room.getByLabel(/为明确承诺建提醒/).check()
+  await sales.p.getByText('其他参会方式',{exact:true}).click()
+  await sales.p.getByRole('button',{name:/只用字幕/}).click()
+  await sales.click('开始记录')
   const caption=async text=>{
-    const input=sales.p.getByLabel('追加定稿字幕',{exact:true})
+    const input=sales.p.getByLabel('追加字幕',{exact:true})
     await input.fill(text)
     await sales.click('送入本场')
-    await sales.p.waitForFunction(()=>document.querySelector('[aria-label="追加定稿字幕"]')?.value==='')
+    await sales.p.waitForFunction(()=>document.querySelector('[aria-label="追加字幕"]')?.value==='')
   }
   await caption('林岚：我来核对合同 HT-47，明天下午三点前给周怡意见。\n王楠：如果收到补充说明，我明天下午四点核查报价。\n周怡：我明天上午九点发送邮件。')
   const live=async()=> (await sales.jobs())[0]
@@ -162,7 +164,7 @@ try{
   await legal.go('handoff')
   await outsider.go('handoff')
   const question='允许分批交付的条款是否允许推迟约定日期？'
-  await sales.p.getByLabel('接收岗位').selectOption('legal')
+  await nxSelectOption(sales.p.getByLabel('接收岗位'),'legal')
   await sales.p.getByLabel('要请对方核实什么').fill(question)
   await sales.p.getByLabel('获准摘录').fill('合同 HT-47')
   await sales.click('预览对方可见内容')
@@ -222,7 +224,10 @@ try{
   assert(!JSON.stringify(await sales.request('live/handoffs')).includes('LC-829'))
   await sales.p.getByRole('link',{name:'回到原职责'}).click()
   await sales.p.waitForURL('**/#/live?job='+after.id)
-  await sales.p.getByText('查看其他岗位的核查意见',{exact:true}).click()
+  const assist=sales.p.locator('.nb-panel details').filter({hasText:'请其他岗位协助'})
+  if(!await assist.evaluate(n=>n.open))await assist.locator(':scope > summary').click()
+  const replies=assist.locator('details')
+  if(!await replies.evaluate(n=>n.open))await replies.locator(':scope > summary').click()
   await sales.p.locator('.nb-panel').getByText(reply,{exact:true}).waitFor()
   await sales.p.locator('.nb-panel .ho-review.done').filter({hasText:'合同截止日'}).waitFor()
   assert(!(await sales.p.locator('body').innerText()).includes('LC-829'))

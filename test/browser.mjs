@@ -13,6 +13,8 @@ import {join,resolve,dirname,basename} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 const exec=promisify(execFile)
 const workspace=fileURLToPath(new URL('../',import.meta.url))
@@ -225,8 +227,8 @@ try{
   await p.setViewportSize({width:1366,height:820})
   await btn(p,'切换样例').click()
   await p.getByRole('button',{name:/自定义资料/}).click()
-  await p.getByRole('combobox',{name:/询价品名/}).selectOption('起重机')
-  await p.getByRole('combobox',{name:/物料编码/}).selectOption('crane')
+  await nxSelectOption(p.getByRole('combobox',{name:/询价品名/}),'起重机')
+  await nxSelectOption(p.getByRole('combobox',{name:/物料编码/}),'crane')
   await btn(p,'开始演示').click()
   await p.getByText('等待历史询价',{exact:true}).waitFor()
   await btn(p,'推进至周二 09:00').click()

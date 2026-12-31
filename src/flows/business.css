@@ -18,10 +18,10 @@
 .bx :is(h2,h3,p,article,section,details,div,span){ min-width:0 }
 .bx :is(h2,h3,p) { margin:0; }
 .bx svg:not(.bx-chart){ width:16px; height:16px; stroke-width:1.85; flex-shrink:0; vertical-align:middle }
-.bx :is(button,select,input,summary) { font:inherit; }
-.bx button, .bx summary, .bx select, .bx input:is([type=checkbox],[type=range]) { cursor:pointer; }
-.bx :is(button,input,select):disabled { opacity:.48; cursor:default }
-.bx :is(button,input,select,summary):focus-visible { outline:3px solid #9acfbf; outline-offset:2px }
+.bx :is(button,.nx-select-trigger,input,summary) { font:inherit; }
+.bx button, .bx summary, .bx .nx-select-trigger, .bx input:is([type=checkbox],[type=range]) { cursor:pointer; }
+.bx :is(button,input,.nx-select-trigger):disabled { opacity:.48; cursor:default }
+.bx :is(button,input,.nx-select-trigger,summary):focus-visible { outline:3px solid #9acfbf; outline-offset:2px }
 .bx button { line-height:1.4 }
 .bx .btn { display:inline-flex; align-items:center; justify-content:center; gap:7px; font-size:13px; min-height:36px }
 .bx .bx-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
@@ -66,7 +66,7 @@
 .bx .bx-check input { accent-color:var(--bx-green); width:16px; height:16px; margin:0; flex-shrink:0 }
 .bx .bx-attendance, .bx .bx-permissions .bx-gap { gap:14px 22px }
 .bx .bx-attendance .bx-caption { margin-left:auto }
-.bx select, .bx input[type=number] { padding:8px 12px; min-height:36px; border:1px solid #cedfd8; background:#fff; border-radius:8px; color:var(--bx-ink); box-sizing:border-box; font-size:13px; line-height:1.4 }
+.bx .nx-select-trigger, .bx input[type=number] { padding:8px 12px; min-height:36px; border:1px solid #cedfd8; background:#fff; border-radius:8px; color:var(--bx-ink); box-sizing:border-box; font-size:13px; line-height:1.4 }
 .bx .bx-sim { padding:0 3px }
 .bx .bx-samples { padding:13px 16px; gap:6px }
 .bx .bx-chip { display:inline-flex; align-items:center; justify-content:center; border:1px solid #dbe5e0; color:#365752; background:#fff; border-radius:9px; min-height:34px; padding:7px 12px; font-size:13px; line-height:1.4; transition:color .15s, background .15s, border-color .15s }

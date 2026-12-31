@@ -13,7 +13,7 @@
 .lws-modes label:has(input:focus-visible){outline:2px solid var(--green);outline-offset:2px}
 .lws-picker,.lws-card{display:grid;grid-template-columns:minmax(0,1fr);gap:9px;min-width:0}
 .lws-picker .lws-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px}
-.lws-picker select{width:100%;text-overflow:ellipsis;min-height:42px}
+.lws-picker .nx-select-trigger{width:100%;text-overflow:ellipsis;min-height:42px}
 .lws-picker .text-button{min-height:32px}
 .lws-picker .lws-line{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 10px}
 .lws-picker small,.lws-consent small,.lws-card small{display:block;color:var(--lv-secondary);font-size:12px;line-height:1.65}
@@ -34,7 +34,7 @@
 @container source (max-width:470px){
   .lws-modes :is(button,label){flex-direction:column;gap:3px;min-height:52px;padding-block:5px}
   .lws-modes{gap:2px}
-  .lws-picker select{font-size:16px}
+  .lws-picker .nx-select-trigger{font-size:16px}
   .lws-examples .text-button{min-height:35px}
 }
 @container source (max-width:300px){

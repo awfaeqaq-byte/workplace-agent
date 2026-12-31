@@ -23,10 +23,10 @@
 .br-panel fieldset{border:0;margin:0;padding:0;gap:14px}
 .br-panel label{display:grid;gap:6px;font-size:14px;font-weight:550;min-width:0}
 .br-panel label small{font-weight:400;font-variant-numeric:tabular-nums;margin-left:auto;font-size:12px}
-.br-panel :is(select,input,textarea){border-radius:8px;border:1px solid var(--br-field);padding:9px 11px;font-size:14px;line-height:1.65;font-weight:400;background:var(--paper);min-width:0;width:100%;max-width:100%;color:var(--ink);resize:vertical;caret-color:var(--green);scrollbar-color:var(--br-field) transparent}
-.br-panel :is(select,input){min-height:43px;text-overflow:ellipsis}
+.br-panel :is(.nx-select-trigger,input,textarea){border-radius:8px;border:1px solid var(--br-field);padding:9px 11px;font-size:14px;line-height:1.65;font-weight:400;background:var(--paper);min-width:0;width:100%;max-width:100%;color:var(--ink);resize:vertical;caret-color:var(--green);scrollbar-color:var(--br-field) transparent}
+.br-panel :is(.nx-select-trigger,input){min-height:43px;text-overflow:ellipsis}
 .br-panel :is(input,textarea)::placeholder{color:#5a7069}
-.br-panel :is(select,input,textarea):focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.br-panel :is(.nx-select-trigger,input,textarea):focus-visible{outline:2px solid var(--green);outline-offset:2px}
 .br-panel code,.br-panel time,.br-confirm code{font-size:12px;font-variant-numeric:tabular-nums}
 .br-panel code,.br-confirm code{font-family:var(--mono);overflow-wrap:anywhere}
 .br-panel .text-button{width:fit-content;max-width:100%;min-height:29px;text-align:left;white-space:normal}
@@ -50,9 +50,9 @@
 .br-capabilities svg{color:var(--green)}
 .br-capabilities dt{font-weight:550}
 .br-capabilities dd{color:var(--br-muted);font-size:13px}
-.br-alone .br-unavailable{padding:clamp(22px,4vw,52px);grid-template-columns:minmax(0,1fr) minmax(0,.95fr);align-items:center;gap:clamp(25px,5vw,72px)}
-.br-alone .br-panel h2{font-size:clamp(20px,1.65vw,23px);line-height:1.45}
-.br-alone .br-unavailable p{font-size:15px}
+.br-alone .br-unavailable{padding:clamp(20px,3vw,32px);grid-template-columns:minmax(0,1fr) minmax(0,.95fr);align-items:center;gap:clamp(20px,4vw,40px)}
+.br-alone .br-panel h2{font-size:clamp(19px,1.5vw,21px);line-height:1.45}
+.br-alone .br-unavailable p{font-size:14px}
 .br-alone .br-panel:not(.br-unavailable){padding:clamp(22px,3vw,42px);gap:20px}
 .br-alone .br-scope{max-width:42em}
 .br-next{justify-items:start;border-top:1px solid var(--rule);padding-top:8px;gap:12px}
@@ -132,7 +132,7 @@
   .br-page .btn,.br-confirm .btn,.br-kinds button,.br-tabs button{min-height:44px}
   .br-tabs{gap:16px}
   .br-tabs button{padding:7px 1px 12px}
-  .br-panel .text-button,.br-panel summary{min-height:36px;line-height:1.8}
+  .br-panel .text-button,.br-panel summary{min-height:44px;line-height:1.8}
   .br-panel summary{padding-block:6px}
   .br-alone .br-unavailable{gap:13px}
   .br-capabilities>div{padding:12px 0}

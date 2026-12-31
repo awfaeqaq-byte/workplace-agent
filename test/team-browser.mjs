@@ -5,6 +5,8 @@ import {mkdtempDisposable,access} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {chromium} from 'playwright'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 await using dir=await mkdtempDisposable(join(tmpdir(),'nexus-team-browser-'))
 process.env.NEXUS_DATA_DIR=dir.path
@@ -103,9 +105,9 @@ try{
   sibling.setDefaultTimeout(12000)
   sibling.on('pageerror',()=>errors.push('secondary page error'))
   await sibling.goto(base+'/#/team')
-  await sibling.getByLabel('分配岗位').selectOption('lin')
+  await nxSelectOption(sibling.getByLabel('分配岗位'),'lin')
   await owner.page.bringToFront()
-  await owner.page.getByLabel('分配岗位').selectOption('lin')
+  await nxSelectOption(owner.page.getByLabel('分配岗位'),'lin')
   const code=await owner.grant('生成邀请码')
   await sales.join(code,'销售电脑')
   assert.equal((await sales.current()).actor,'lin')
@@ -115,11 +117,11 @@ try{
   await sibling.bringToFront()
   await sibling.getByRole('button',{name:'刷新设备'}).click()
   await sibling.locator('.tm-device').filter({hasText:'销售电脑'}).waitFor()
-  assert.equal(await sibling.getByLabel('分配岗位').inputValue(),'')
+  assert.equal(await sibling.getByLabel('分配岗位').getAttribute('data-value'),'')
   assert.ok(await sibling.getByRole('button',{name:'生成邀请码'}).isDisabled())
   await sibling.close()
   await owner.page.bringToFront()
-  await owner.page.getByLabel('分配岗位').selectOption('legal')
+  await nxSelectOption(owner.page.getByLabel('分配岗位'),'legal')
   await owner.btn('生成邀请码').click()
   const secret=owner.page.locator('output[aria-label="一次性凭证"]')
   await secret.waitFor()
@@ -194,13 +196,13 @@ try{
   await original.getByRole('button',{name:'确认撤销'}).click()
   await original.waitFor({state:'detached'})
   const targetRole=owner.page.getByLabel('分配岗位')
-  await targetRole.selectOption('lin')
+  await nxSelectOption(targetRole,'lin')
   const verified=owner.page.getByRole('checkbox',{name:/已核实为原成员/})
   assert.ok(await owner.btn('生成邀请码').isDisabled())
   await verified.check()
   assert.ok(await owner.btn('生成邀请码').isEnabled())
-  await targetRole.selectOption('legal')
-  await targetRole.selectOption('lin')
+  await nxSelectOption(targetRole,'legal')
+  await nxSelectOption(targetRole,'lin')
   assert.ok(!await verified.isChecked())
   assert.ok(await owner.btn('生成邀请码').isDisabled())
   const recovery=await owner.grant('生成离线恢复码')

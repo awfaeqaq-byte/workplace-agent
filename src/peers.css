@@ -5,6 +5,9 @@
 .peer-page .peer-panel>summary{padding-block:17px;background:var(--surface-soft);border-radius:inherit}
 .peer-page .peer-panel[open]>summary{border-radius:14px 14px 0 0}
 .peer-page .peer-blocked,.peer-invite{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:14px}
+.peer-page .peer-blocked h2{font-size:18px;line-height:1.45}
+.peer-page .peer-blocked p{margin-top:6px;color:var(--text);font-size:13px;line-height:1.7}
+.peer-blocked-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .peer-page .peer-blocked .nx-reconnect{display:grid;gap:10px;justify-items:start}
 .peer-invite{font-size:14px;line-height:1.7;color:var(--text)}
 .peer-invite :is(label,pre){width:100%}
@@ -88,10 +91,10 @@
 .pa-settings,.pa-settings label,.pa-grant,.pa-timeline,.pa-follow-preview{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .pa-settings{gap:16px;line-height:1.7;overflow-wrap:anywhere}
 .modal-head:has(+.modal-body .pa-settings) h2{overflow-wrap:anywhere}
-.pa-settings :is(select,button){min-height:40px}
+.pa-settings :is(.nx-select-trigger,button){min-height:40px}
 .pa-settings label{font-weight:550}
-.pa-settings select,.pa-settings blockquote{font-weight:400}
-.pa-settings select{width:100%;text-overflow:ellipsis}
+.pa-settings .nx-select,.pa-settings blockquote{font-weight:400}
+.pa-settings .nx-select{width:100%}
 .pa-settings small{color:#526b66;font-size:13px}
 .pa-settings small svg{vertical-align:-2px;margin-right:5px}
 .pa-settings [role=alert],.pa-settings .pa-revoke{color:#9b3f22}
@@ -132,7 +135,7 @@
   .pc-header .pc-title em{display:none}
   .pc-header:has(.pc-pending){flex-wrap:wrap}
   .pc-header .pc-pending{order:1;flex-basis:100%;text-align:left;min-height:26px;padding-left:44px}
-  .pa-settings select{padding-inline:6px}
+  .pa-settings .nx-select-trigger{padding-inline:6px}
 }
 
 .peer-request{grid-column:1/-1;font-size:13px;color:var(--text)}

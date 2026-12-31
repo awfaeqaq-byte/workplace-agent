@@ -1,6 +1,8 @@
 // Called by team-handoff-browser.mjs with its isolated server and disposable roster.
 // All disclosure text is created, previewed and confirmed in the real UI.
 import assert from 'node:assert/strict'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 export async function checkHandoffFlow(client,base,errors,snapshot=async()=>{}){
   const sales=await client(),legal=await client(),buyer=await client()
@@ -47,6 +49,8 @@ export async function checkHandoffFlow(client,base,errors,snapshot=async()=>{}){
   await page.locator('#lv-goal').fill(goal)
   await page.locator('#lv-notes').fill(note)
   await press(btn(page,'开始调查'))
+  const assist=page.locator('.nb-panel details').filter({hasText:'请其他岗位协助'})
+  await assist.locator(':scope > summary').click()
   await press(page.getByRole('link',{name:'请其他岗位核查'}))
   await select.waitFor()
   assert.ok(await select.isDisabled())
@@ -54,10 +58,10 @@ export async function checkHandoffFlow(client,base,errors,snapshot=async()=>{}){
   await grant('legal',legal)
   await grant('buyer',buyer)
   await press(btn(page,'刷新'))
-  await select.selectOption('buyer')
+  await nxSelectOption(select,'buyer')
   await question.fill('只写给采购，切勿给法务。')
   await excerpt.fill('合同 HT-92')
-  await select.selectOption('legal')
+  await nxSelectOption(select,'legal')
   assert.equal(await question.inputValue(),'')
   assert.equal(await excerpt.inputValue(),'')
   const suggestion=page.getByRole('group',{name:'核查问题建议'}).getByRole('button').filter({hasText:'分批交付'}).first()
@@ -163,7 +167,9 @@ export async function checkHandoffFlow(client,base,errors,snapshot=async()=>{}){
   assert.equal(await recipient.locator('.ho-review').count(),0)
   await layout(page,'review')
   await press(page.getByRole('link',{name:'回到原职责'}))
-  await press(page.getByText('查看其他岗位的核查意见',{exact:true}))
+  if(!await assist.evaluate(n=>n.open))await assist.locator(':scope > summary').click()
+  const replies=assist.locator('details')
+  if(!await replies.evaluate(n=>n.open))await replies.locator(':scope > summary').click()
   await page.locator('.nb-panel .ho-review.done').waitFor()
   assert.equal(await page.locator('.nb-panel').getByText(reply,{exact:true}).count(),1)
   await press(btn(recipient,'收回答复'))

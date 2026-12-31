@@ -104,6 +104,10 @@ export async function checkHandoffBasis(client,base,errors,pool){
   const report=page.getByRole('dialog',{name:'调查记录'})
   await report.waitFor()
   const readBasis=async()=>{
+    const analysis=report.locator('.live-analysis').first()
+    if(!await analysis.evaluate(n=>n.open))await analysis.locator(':scope > summary').click()
+    const evidence=report.locator('.live-evidence')
+    if(!await evidence.evaluate(n=>n.open))await evidence.locator(':scope > summary').click()
     await report.locator('.live-source summary').first().click()
     const raw=await report.locator('.live-source-body blockquote').first().innerText()
     assert.equal(raw,basis.evidence[0].excerpt)
@@ -114,7 +118,10 @@ export async function checkHandoffBasis(client,base,errors,pool){
   }
   await readBasis()
   await report.getByRole('button',{name:'关闭'}).click()
-  await page.getByText('查看其他岗位的核查意见',{exact:true}).click()
+  const assist=page.locator('.nb-panel details').filter({hasText:'请其他岗位协助'})
+  if(!await assist.evaluate(n=>n.open))await assist.locator(':scope > summary').click()
+  const replies=assist.locator('details')
+  if(!await replies.evaluate(n=>n.open))await replies.locator(':scope > summary').click()
   assert.equal(await link.getAttribute('href'),href)
   await link.click()
   await report.waitFor()

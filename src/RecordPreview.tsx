@@ -1,6 +1,8 @@
 import {useMemo,useState} from 'react'
 import {ChevronDown,Table2} from 'lucide-react'
 import {recordPreview} from './record-preview.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './record-preview.css'
 
 const operations=['汇总','平均值','最大值','最小值','记录数'] as const
@@ -16,17 +18,17 @@ function ColumnGoal({headers,apply}:{headers:string[];apply:(value:string)=>void
   const enabled=ready&&!ambiguous&&goal.length<=600
   return <div className="record-columns" role="group" aria-label="按列设置目标">
     <div>
-      <label>分组<select aria-label="分组" value={group} onChange={e=>{groupBy(e.target.value);if(e.target.value===field)measure('')}}>
-        <option value="">全部记录</option>
-        {headers.map(h=><option key={h} value={h}>{h}</option>)}
-      </select></label>
-      <label>计算方式<select aria-label="计算方式" value={op} onChange={e=>operation(e.target.value)}>
-        {operations.map(name=><option key={name}>{name}</option>)}
-      </select></label>
-      {!counting&&<label>数值列<select aria-label="数值列" value={field} onChange={e=>measure(e.target.value)}>
-        <option value="">请选择列</option>
-        {headers.filter(h=>h!==group).map(h=><option key={h} value={h}>{h}</option>)}
-      </select></label>}
+      <label>分组<NexusSelect aria-label="分组" value={group} onChange={e=>{groupBy(e.target.value);if(e.target.value===field)measure('')}}>
+        <NexusOption value="">全部记录</NexusOption>
+        {headers.map(h=><NexusOption key={h} value={h}>{h}</NexusOption>)}
+      </NexusSelect></label>
+      <label>计算方式<NexusSelect aria-label="计算方式" value={op} onChange={e=>operation(e.target.value)}>
+        {operations.map(name=><NexusOption key={name}>{name}</NexusOption>)}
+      </NexusSelect></label>
+      {!counting&&<label>数值列<NexusSelect aria-label="数值列" value={field} onChange={e=>measure(e.target.value)}>
+        <NexusOption value="">请选择列</NexusOption>
+        {headers.filter(h=>h!==group).map(h=><NexusOption key={h} value={h}>{h}</NexusOption>)}
+      </NexusSelect></label>}
     </div>
     <footer><span aria-live="polite">{!ready?'选表头，填入一个本地试算目标。':enabled?goal:'列名有重叠或过长，请先调整表头。'}</span>
       <button type="button" className="st-link" disabled={!enabled} onClick={()=>apply(goal)}>填入目标</button>

@@ -7,6 +7,8 @@ import {channel} from 'node:diagnostics_channel'
 import assert from 'node:assert/strict'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 await using dir=await mkdtempDisposable(join(tmpdir(),'team-reconnect-'))
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
@@ -77,10 +79,10 @@ try{
     const b=name=>p.getByRole('button',{name,exact:true})
     const go=async page=>p.goto(base+'/#/'+page)
     const fill=async(goal,csv)=>{
-      await p.getByLabel('执行方式').selectOption('author')
+      await nxSelectOption(p.getByLabel('执行方式'),'author')
       await p.getByLabel('委托目标').fill(goal)
       await p.getByLabel('本次资料').fill(csv)
-      await p.getByLabel('使用的引擎').selectOption('rules')
+      await nxSelectOption(p.getByLabel('使用的引擎'),'rules')
     }
     return Object.assign(d,{p,b,session,query,api,go,fill})
   }

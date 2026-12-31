@@ -7,6 +7,8 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {chromium} from 'playwright'
 import {openTicketService} from '../scripts/ticket-bridge.mjs'
+import {nxSelectOption} from './nexus-select.mjs'
+
 process.env.NEXUS_UI_DIR??='dist'
 process.env.NEXUS_DISABLE_LOCAL_MODEL='1'
 for(const key of ['NEXUS_BRIDGE_CONFIG','NEXUS_INTEGRATIONS','NEXUS_FORM_CONFIG','NEXUS_LOCAL_REVIEW','NEXUS_PUBLIC_ORIGIN','NEXUS_PUBLIC_PROXY'])delete process.env[key]
@@ -60,8 +62,8 @@ try{
   const pick=async(p,fromLink=false)=>{
     await p.getByText('从工作区选取报告片段',{exact:true}).click()
     if(!fromLink){
-      await p.getByLabel('选择工作区报告').selectOption({label:name})
-      await p.getByLabel('选择报告行').selectOption('2')
+      await nxSelectOption(p.getByLabel('选择工作区报告'),{label:name})
+      await nxSelectOption(p.getByLabel('选择报告行'),'2')
     }
     await p.locator('.cr-clip p').filter({hasText:memo}).waitFor()
     assert.equal(await p.locator('.cr-clip p').innerText(),memo)

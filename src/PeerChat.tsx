@@ -4,6 +4,8 @@ import {Overlay} from './ui.tsx'
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
 import {peerRecipient,peerText,type PeerIntent} from './peer-intent.ts'
 import {containsPrivateGoal} from './workbench-intent.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './peer-chat.css'
 
 type Ask={op:'ask';id:string;as:string;to:string;question:string}
@@ -104,10 +106,10 @@ export function PeerChat({onGroup,intent,sessionRev,owner,open,close,normal,sent
     <div className="nx-peer-review">
       {directory?<><div className="nx-peer-path"><Network size={16}/><b>{directory.name}</b><span>经 {directory.origin}</span></div>
         <label>收件管家
-          <select value={selected} disabled={sending} onChange={e=>setTo(e.target.value)}>
-            <option value="">选择「{intent.target}」对应的队友</option>
-            {directory.peers.map(p=><option key={p} value={p}>{p}</option>)}
-          </select>
+          <NexusSelect value={selected} disabled={sending} onChange={e=>setTo(e.target.value)}>
+            <NexusOption value="">选择「{intent.target}」对应的队友</NexusOption>
+            {directory.peers.map(p=><NexusOption key={p} value={p}>{p}</NexusOption>)}
+          </NexusSelect>
         </label>
         <label><span>委托内容 <small>含【委托】标记共 {question.length} / 300 字</small></span>
           <textarea rows={4} value={body} disabled={sending} aria-invalid={!!invalid} onChange={e=>setBody(e.target.value)}/>

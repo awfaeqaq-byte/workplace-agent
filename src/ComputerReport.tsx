@@ -2,6 +2,8 @@ import {workspaceFetch} from './workspace-intent.ts'
 import {useRef,useState} from 'react'
 import type {ReportRef,SavedFile} from '../shared/computer.ts'
 import {redact} from '../shared/bridge.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './computer-report.css'
 
 type Props={
@@ -84,21 +86,21 @@ export function ComputerReport({sessionRev,limit,current,selected,use:fill}:Prop
         {loading&&<small>正在读取本人工作区…</small>}
         {error&&<div role="alert">{error}</div>}
         {files?.length===0?<small>当前没有持久文件。可在工作区保存分析结果，或从执行中心导出报告。</small>:files&&<>
-          <select aria-label="选择工作区报告" value={source?.version||''} onChange={e=>{
+          <NexusSelect aria-label="选择工作区报告" value={source?.version||''} onChange={e=>{
             const next=files.find(f=>f.version===e.target.value)
             if(next)void load(next);else clear()
           }}>
-            <option value="">选择文件</option>
-            {files.map(f=><option value={f.version} key={f.version}>{f.name}</option>)}
-          </select>
+            <NexusOption value="">选择文件</NexusOption>
+            {files.map(f=><NexusOption value={f.version} key={f.version}>{f.name}</NexusOption>)}
+          </NexusSelect>
           {rows.length>0&&<>
             {(rows.length>16||needle)&&<input aria-label="筛选报告行" placeholder="输入关键词筛选行" value={filter}
               onChange={e=>{setFilter(e.target.value);setLine(0);change()}}/>}
-            <select aria-label="选择报告行" value={line} onChange={e=>{setLine(Number(e.target.value));change()}}>
-              <option value={0}>选一行，查看将要填入的内容</option>
-              {line>0&&!matches.slice(0,80).some(m=>m.line===line)&&<option value={line}>第 {line} 行</option>}
-              {matches.slice(0,80).map(m=><option value={m.line} key={m.line}>{m.line} · {m.label}</option>)}
-            </select>
+            <NexusSelect aria-label="选择报告行" value={line} onChange={e=>{setLine(Number(e.target.value));change()}}>
+              <NexusOption value={0}>选一行，查看将要填入的内容</NexusOption>
+              {line>0&&!matches.slice(0,80).some(m=>m.line===line)&&<NexusOption value={line}>第 {line} 行</NexusOption>}
+              {matches.slice(0,80).map(m=><NexusOption value={m.line} key={m.line}>{m.line} · {m.label}</NexusOption>)}
+            </NexusSelect>
             {matches.length>80&&<small>显示前 80 个匹配行，可输入关键词缩小范围。</small>}
             {line>0&&source&&<>
               <small>本地原文，可拖选部分文字。未选中的行不会带入。</small>

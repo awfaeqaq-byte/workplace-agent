@@ -1,9 +1,8 @@
 .main:has(>.today){padding-top:0}
 .today {--td-space:clamp(18px,1.7vw,27px);padding-bottom:22px}
-.td-head {position:relative;display:flex;align-items:center;min-height:clamp(157px,12.4vw,193px);padding-block:24px;isolation:isolate}
-.td-head:before {position:absolute;content:"";inset:0 calc(-1 * var(--gutter)) -22px auto;width:min(80%,940px);background:url('/harbor.svg') right top/cover no-repeat;pointer-events:none;z-index:-1}
-.td-head.td-late:before {background-image:url('/harbor.svg#late')}
-.td-head>div {max-width:min(53%,620px);overflow-wrap:anywhere}
+.td-head {position:relative;display:flex;align-items:center;min-height:clamp(112px,10vw,136px);padding-block:18px;isolation:isolate}
+.td-head:before {display:none}
+.td-head>div {max-width:100%;overflow-wrap:anywhere}
 @media(min-width:1729px){
   .td-head:before {mask-image:linear-gradient(to left,transparent,black 9%)}
 }
@@ -13,12 +12,12 @@
 .td-head p {font-size:14px;color:var(--text);line-height:1.7;text-wrap:pretty}
 .td-error {display:flex;justify-content:space-between;align-items:center;gap:8px;margin-block:20px;background:#fcf2e8;color:#83441e;padding:14px 18px;border-radius:12px}
 .td-error .btn {flex-shrink:0}
-.td-grid {display:grid;grid-template-columns:minmax(0,1fr) minmax(312px,31.5%);align-items:start;gap:clamp(17px,1.8vw,29px);position:relative}
+.td-grid {display:grid;grid-template-columns:minmax(0,1fr) minmax(312px,31.5%);align-items:start;gap:var(--gap);position:relative}
 .td-primary,.td-rail {min-width:0}
 .td-primary {container:primary / inline-size}
 .today h2 {font-size:17px;letter-spacing:-.02em;line-height:1.5}
-.td-composer {padding:20px var(--td-space) 18px;background:#fff;border:1px solid #ceddd4;border-radius:18px;box-shadow:0 3px 6px #19382f05,0 8px 22px #153b3107;transition:box-shadow .2s,border-color .2s}
-.td-composer:focus-within {border-color:#468e78;box-shadow:0 0 0 3px #0c725411,0 9px 24px #19382f08}
+.td-composer {padding:20px var(--td-space) 18px;background:#fff;border:1px solid #ceddd4;border-radius:18px;box-shadow:var(--shadow-raised);transition:box-shadow .2s,border-color .2s}
+.td-composer:focus-within {border-color:#468e78;box-shadow:0 0 0 3px #0c725411,var(--shadow-raised)}
 .td-label,.td-actions,.td-actions>div,.td-next,.td-shortcuts,.td-shortcuts a,.td-section,.td-section button,.td-monitor header,.td-monitor h2,.td-reuse h2,.td-upcoming h3,.td-onboard a,.td-monitor header a,.td-monitor footer,.td-quick a,.td-note {display:flex;align-items:center}
 .td-label {gap:8px;font-size:15px;font-weight:650}
 .td-label span {margin-left:auto;font-weight:400;color:var(--muted);font-size:12px}
@@ -41,6 +40,12 @@
 .td-shortcuts a {gap:8px;min-height:40px;padding:7px clamp(8px,1.1vw,18px);color:var(--text);white-space:nowrap;border-radius:8px;font-weight:500;font-size:13px;transition:background .15s,color .15s}
 .td-shortcuts a svg {color:var(--accent)}
 .td-shortcuts a:hover {background:var(--accent-soft);color:var(--green)}
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){
+  .td-shortcuts a svg,.td-purpose svg{transition:transform .18s var(--ease-out)}
+  .td-shortcuts a:hover svg,.td-shortcuts a:focus-visible svg{transform:translateY(-2px) rotate(-5deg) scale(1.08)}
+  .td-shortcuts a:nth-child(even):hover svg,.td-shortcuts a:nth-child(even):focus-visible svg{transform:translateY(-2px) rotate(5deg) scale(1.08)}
+  .td-examples button:hover .td-purpose svg,.td-examples button:focus-visible .td-purpose svg{transform:translateY(-1px) rotate(-4deg) scale(1.07)}
+}
 .td-section {justify-content:space-between;margin:7px 1px 10px}
 .td-section button {gap:7px;font-size:12px;color:var(--muted);border-radius:8px;min-height:34px;padding:4px 7px;margin-right:-5px}
 .td-section button:hover {background:#e9efec;color:var(--accent)}
@@ -77,7 +82,7 @@
 .td-welcome>p {font-size:12px;margin-top:15px;line-height:1.7;color:var(--muted)}
 .td-examples>div {display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .td-examples button {display:grid;grid-template-columns:minmax(0,1fr) 16px;align-items:start;align-content:start;gap:14px;padding:20px;text-align:left;min-width:0;background:#fdfefd;border-radius:13px;border:1px solid var(--rule);box-shadow:var(--shadow);transition:background .15s,border-color .15s,box-shadow .15s}
-.td-examples button:hover {border-color:#a8c9bc;background:white;box-shadow:0 4px 16px #1b302d0a}
+.td-examples button:hover {border-color:#a8c9bc;background:white;box-shadow:var(--shadow-raised)}
 .td-examples button>svg {margin-top:2px;color:var(--muted)}
 .td-purpose {display:flex;gap:7px;color:var(--accent);font-size:12px;align-items:center;font-weight:600}
 .td-examples button+button .td-purpose {color:#985025}
@@ -89,7 +94,7 @@
 .td-monitor header {justify-content:space-between;gap:8px}
 .td-monitor h2,.td-reuse h2,.td-upcoming h3 {gap:9px}
 .td-monitor h2 svg,.td-reuse h2 svg {color:var(--accent)}
-.td-monitor header a {font-size:13px;gap:5px;color:var(--green)}
+.td-monitor header a {font-size:13px;gap:5px;min-height:24px;color:var(--green)}
 .td-monitor header a:hover,.td-onboard a:hover {text-decoration:underline}
 .td-monitor dl {display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:24px;padding-bottom:21px;border-bottom:1px solid var(--rule)}
 .td-monitor dt {font-size:12px;color:var(--muted)}
@@ -140,19 +145,20 @@
   .td-grid {grid-template-columns:1fr}
   .td-rail {grid-template-columns:1fr 1fr;align-items:start}
   .td-note {grid-column:1/-1}
-  .td-head>div {max-width:62%}
+  .td-head>div {max-width:100%}
   .td-head:before {width:76%;background-position:73% center;mask-image:linear-gradient(to right,transparent 12%,black 50%)}
 }
 @media(max-width:620px) {
   .today {--td-space:16px}
   .td-head {min-height:137px;padding-block:18px}
   .td-head:before {width:77%;background-size:auto 100%;background-position:71% center;mask-image:linear-gradient(to right,transparent 27%,black 64%)}
-  .td-head>div {max-width:63%}
+  .td-head>div {max-width:100%}
   .td-head h1 {font-size:24px;margin-block:5px}
   .td-head p {font-size:12px;line-height:1.65;max-width:212px}
   .td-head span {font-size:12px;gap:3px 6px}
   .td-rail {grid-template-columns:1fr;gap:12px}
   .td-quick a {font-size:14px;padding-block:14px}
+  .td-monitor header a{min-height:44px}
   .td-composer {padding-block:16px 14px;border-radius:15px}
   .td-composer textarea {height:69px;font-size:16px}
   .td-switch button {min-height:48px}

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {workbook} from './workbook-fixture.ts'
 import {withTestWorkbench} from './meeting-server.mjs'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
 const text=(await readFile('docs/examples/equipment-inspection.csv','utf8')).trim()
@@ -38,7 +40,7 @@ await withTestWorkbench(async({p,root,out,api,btn})=>{
     await sheet.waitFor()
     assert.ok(await accept.isDisabled())
     assert.equal(await sheet.inputValue(),'')
-    await sheet.selectOption({label:content===equipment&&process.argv[2]?'设备巡检':'本机私有页签'})
+    await nxSelectOption(sheet,{label:content===equipment&&process.argv[2]?'设备巡检':'本机私有页签'})
     await dialog.getByRole('table').waitFor()
     assert.ok(await accept.isEnabled())
     assert.ok(await dialog.evaluate(el=>[el,el.querySelector('.modal-body')].every(node=>node.scrollWidth<=node.clientWidth+1)))

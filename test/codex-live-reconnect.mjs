@@ -7,6 +7,8 @@ import {channel} from 'node:diagnostics_channel'
 import assert from 'node:assert/strict'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 await using dir=await mkdtempDisposable(join(tmpdir(),'nexus-live-reconnect-'))
 for(const key of Object.keys(process.env))if(key.startsWith('NEXUS_')&&key!=='NEXUS_UI_DIR')delete process.env[key]
@@ -165,7 +167,7 @@ try{
     check(attempts.length===1&&!!sent.data.key&&stable&&replayOk,label+'请求 '+attempts.length+' 次，沿用原 UUID '+(!!sent.data.key&&stable)+'，后续返回 replayed 和原职责 ID '+(attempts.length>1?replayOk:'已识别原任务，无需投递')+'。')
     check(found.length===1&&found[0].id===accepted.id,label+'职责最终登记 '+found.length+' 条，要求只登记最初受理的 1 条。')
     const selector=main.p.locator('#lv-selected')
-    const selected=await selector.isVisible()?await selector.inputValue()===accepted.id:await main.heading(goal).isVisible()
+    const selected=await selector.isVisible()?await selector.getAttribute('data-value')===accepted.id:await main.heading(goal).isVisible()
     check(selected&&await main.heading(goal).isVisible(),label+'重连后选中最初受理的职责 '+selected+'。')
     if(await submit.isVisible()&&await main.b('取消').isVisible())await main.b('取消').click()
     return {sent,id:accepted.id}
@@ -174,11 +176,11 @@ try{
   const b=await loseAndRecover(target,{modal:true})
   step='切换所选职责并核查原任务'
   const selector=main.p.locator('#lv-selected')
-  await selector.selectOption(a.id)
+  await nxSelectOption(selector,a.id)
   await main.heading(first.goal).waitFor()
-  await selector.selectOption(b.id)
+  await nxSelectOption(selector,b.id)
   await main.heading(target.goal).waitFor()
-  check(await selector.inputValue()===b.id,'用户从第一项切回原弹窗职责，原任务 ID 和标题均一致。')
+  check(await selector.getAttribute('data-value')===b.id,'用户从第一项切回原弹窗职责，原任务 ID 和标题均一致。')
   step='服务端主动重放与冲突保护'
   if(uuid(b.sent.data.key)){
     const replay=await main.api('live',b.sent.data)

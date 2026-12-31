@@ -14,6 +14,8 @@ import {macDesktop,MeetingCapture,MeetingMethods,MeetingPreparation,TranscriptFe
 import type {MeetingMethod} from '../shared/meeting-links.ts'
 import {MeetingGuests,useMeetingGuests} from './MeetingGuests.tsx'
 import {ownLocalJob} from '../shared/meeting-guests.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 type Props={sessionRev:number;name:string;review:(note:RoomNote)=>void;focusSource:()=>void;importing:boolean;onDraft:(goal:string,notes:string,reviewAt?:string)=>void
   entry?:MeetingIntent;onMinutes:(record:MinuteRecord)=>void;stopDictation?:()=>void;inline?:{onUpdate:()=>void}}
@@ -79,10 +81,12 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   const guests=useMeetingGuests(sessionRev,room)
   const [share,setShare]=useState(false)
   const [open,setOpen]=useState(entry?.mode==='listen')
+  const [otherOpen,setOtherOpen]=useState(false)
+  const [advanced,setAdvanced]=useState(false)
   const [preferred,method]=useState<MeetingMethod>(()=>{
     if(entry?.platform==='腾讯会议')return macDesktop?'mac':'tab'
     if(entry?.url||entry?.preferred==='mac'&&!macDesktop)return 'tab'
-    return entry?.preferred??'room'
+    return entry?.preferred??'tab'
   })
   const [onlyText,showText]=useState(false)
   const [feishu,chooseFeishu]=useState(entry?.platform==='飞书')
@@ -95,11 +99,11 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   const direct=meetingLink(url.trim())
   const [minutes,setMinutes]=useState(true)
   const capture=useRef<CaptureControl>(null)
+  const autoStart=useRef(false)
   const [finishing,setFinishing]=useState(false)
   useMeetingControl(capture)
   const ending=useRef(false)
-  const [consent,setConsent]=useState(false)
-  const changeFeishu=useCallback((value?:FeishuJoin)=>{configure(value);setConsent(false)},[])
+  const changeFeishu=useCallback((value?:FeishuJoin)=>{configure(value)},[])
   const [auto,setAuto]=useState(false)
   const [jobs,setJobs]=useState<LiveJob[]>([])
   const [choice,setChoice]=useState('')
@@ -121,6 +125,12 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
   const seq=useRef(0)
   const active=room?.state==='listening'
   const textMode=active?!!room.feishu||!room.minutes||onlyText:feishu||!minutes||onlyText
+  useEffect(()=>{
+    if(active&&autoStart.current){
+      autoStart.current=false
+      capture.current?.start()
+    }
+  },[active,room?.id])
   useLayoutEffect(()=>{
     if(!orient.current||!active||busy)return
     orient.current=false
@@ -132,24 +142,26 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
     if(matchMedia('(max-width:660px)').matches)
       requestAnimationFrame(()=>preparation.current?.scrollIntoView({block:'start'}))
   }
-  function selectText(){
+  function selectText(automatic=false){
     if(busy)return
     chooseFeishu(false);configure(undefined)
-    showText(true);setConsent(false);setOpen(true)
+    showText(true);setOpen(true)
+    if(automatic)setMessage('已切换字幕模式')
     if(active){sourceView.save(owner,{id:room.id,mode:'caption'});orient.current=true}
     else showPreparation()
   }
   function selectSound(mode:MeetingMethod){
     if(busy)return
     chooseFeishu(false);configure(undefined)
-    method(mode);showText(false);setOpen(true);setConsent(false)
+    method(mode);showText(false);setOpen(true)
+    setOtherOpen(false);setMessage('')
     if(!active){setMinutes(true);showPreparation()}
     else{sourceView.save(owner,{id:room.id,mode});orient.current=onlyText}
   }
   const text=active&&draft?.roomId===room.id?draft.text:''
   const forReview=room?.notes.filter(n=>!n.jobId&&n.quote).length??0
   const selected=jobs.find(j=>j.id===choice)
-  const ready=consent&&!busy&&(!feishu||!!connection&&minutes)&&(!choice||!!selected&&alias.trim().length>=2)
+  const ready=!busy&&(!feishu||!!connection&&minutes)&&(!choice||!!selected&&alias.trim().length>=2)
   async function refresh(cmd?:RoomCommand,join?:FeishuJoin){
     if(sending.current)return
     if(cmd&&'id' in cmd&&cmd.id!==latest.current?.id)return
@@ -188,7 +200,7 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       }
       if(changed||state.room?.rev!==before?.rev)setTicket('')
       if(changed||cmd?.op==='invite'||cmd?.op==='end'||cmd?.op==='revoke'){
-        setClosing(false);setConsent(false);setAuto(false);setChoice('');setRead(false);setAlias('');setShare(false)
+        setClosing(false);setAuto(false);setChoice('');setRead(false);setAlias('');setShare(false)
         const previous=!before&&!cmd&&state.room?.state==='listening'?captions.read(owner):undefined
         const restored=previous&&previous.roomId===state.room?.id?previous:undefined
         if(!restored)captions.save(owner,undefined)
@@ -231,10 +243,12 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
     }).catch(()=>{if(valid)setJobs([])})
     return ()=>{valid=false}
   },[open,active,sessionRev])
-  function invite(){
+  async function invite(){
     if(!ready)return
     const link=selected?{id:selected.id,rev:selected.rev,alias:alias.trim(),recheck:read}:undefined
-    void refresh({op:'invite',grant:{consent:true,auto,link,minutes:minutes?true:undefined,share:share&&guests.view?.enabled?true:undefined}},feishu?connection:undefined)
+    autoStart.current=!feishu&&!textMode
+    const ok=await refresh({op:'invite',grant:{consent:true,auto,link,minutes:minutes?true:undefined,share:share&&guests.view?.enabled?true:undefined}},feishu?connection:undefined)
+    if(!ok)autoStart.current=false
   }
   const send=(op:'issue'|'disconnect')=>room&&void refresh({op,id:room.id,rev:room.rev})
   async function finish(revoke=false,confirmed?:string){
@@ -268,23 +282,28 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
     captions.save(owner,value.trim()&&canRemember(value)?change:undefined)
   }
   return <><section className="panel mr" aria-label="进行中的会议">
-    <div className="mr-heading">
+    {active&&<div className="mr-heading">
       <span className="mr-radio"><Radio size={21}/></span>
       <div>
-        <h2>{active?'本场管家 · '+name:'邀请管家参加会议'}</h2>
-        <small>{active&&room.feishu?'飞书实时转写 · 不采集本机声音':!active&&feishu?'用飞书应用接收本场字幕，无需麦克风。':active?open?textMode?'本页只接收定稿字幕，未接入本场声音。':'接入声音或追加定稿字幕，结束时整理决议、待办和分歧。':'已收到 '+room.batches+' 段，建立 '+room.created+' 项核查提醒。':
-          '先选参会方式，再确认本场权限。邀请后需另行开启收音。'}</small>
+        <h2>本场管家 · {name}</h2>
+        <small>{room.feishu?'飞书实时字幕':open?textMode?'本页只接收字幕。':'接入声音或追加字幕，结束时整理决议、待办和分歧。':'已收到 '+room.batches+' 段，建立 '+room.created+' 项核查提醒。'}</small>
       </div>
       <div className="actions-row">
-        {!open&&<button className="btn" disabled={importing} onClick={focusSource}><FileText size={15}/>直接核对原文</button>}
-        {active&&room.minutes&&onlyText&&<button className="btn" disabled={busy} onClick={()=>selectSound(preferred)}>接入声音</button>}
-        {active&&room.minutes&&<button className="btn primary" disabled={busy} onClick={()=>void finish()}>{finishing?'正在收尾…':'结束并生成纪要'}</button>}
-        {active&&<button className="text-button mr-revoke" disabled={busy} onClick={()=>setClosing(true)}>撤销会议授权</button>}
-        {(!active||!room.minutes)&&<button className={open?'btn':'btn primary'} aria-expanded={open} onClick={()=>{if(feishu)changeFeishu();setOpen(!open)}}>
-          {open?'收起':active?'查看进展':'设置邀请'} <ChevronDown size={15}/>
+        {room.minutes&&onlyText&&<button className="btn" disabled={busy} onClick={()=>selectSound(preferred)}>接入声音</button>}
+        {room.minutes&&<button className="btn primary" disabled={busy} onClick={()=>void finish()}>{finishing?'正在收尾…':'结束并生成纪要'}</button>}
+        <button className="text-button mr-revoke" disabled={busy} onClick={()=>setClosing(true)}>撤销会议授权</button>
+        {!room.minutes&&<button className={open?'btn':'btn primary'} aria-expanded={open} onClick={()=>{if(feishu)changeFeishu();setOpen(!open)}}>
+          {open?'收起':'查看进展'} <ChevronDown size={15}/>
         </button>}
       </div>
-    </div>
+    </div>}
+    {!active&&<div className="mr-options">
+      <div className="meet-line"><h2><Radio size={18}/>{feishu?'飞书会议':textMode?'只用字幕':preferred==='tab'?'共享会议声音':preferred==='room'?'独立入会':preferred==='mac'?'Mac 应用':preferred==='mic'?'现场听会':'转写录音'}</h2><span className="mc-badge">推荐</span></div>
+      <p>{feishu?'接收飞书会议字幕，自动生成纪要。':textMode?'粘贴会议字幕，无需开启麦克风。':preferred==='tab'?'听取会议网页的声音，结束后自动生成纪要。':preferred==='room'?'让管家加入会议，听取参会者发言。':preferred==='mac'?'听取 Mac 会议应用的声音。':preferred==='mic'?'听取现场发言，自动生成纪要。':'导入一份录音，自动整理文字。'}</p>
+      <div ref={preparation} className="mr-preparation">
+        {feishu?<FeishuForm sessionRev={sessionRev} url={url} disabled={busy} change={changeFeishu}/>:textMode?null:<MeetingPreparation sessionRev={sessionRev} method={preferred} captions={selectText}/>}
+      </div>
+    </div>}
     {closing&&<div className="meet-warning" role="group" aria-label="撤销确认">
       {active&&<strong>确认后才停止本场听会和字幕接收，并丢弃本场暂存。{stopDictation?'浏览器听写需另行关闭。':''}</strong>}
       <p>尝试暂停本场自动建立的提醒。手工更改及之前关联的职责保持原状。</p>
@@ -299,67 +318,61 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       <span role="status">下方浏览器听写正单独使用麦克风，可能联网。</span>
       <button className="btn" onClick={stopDictation}>关闭浏览器听写</button>
     </div>}
-    {!active&&(!inline||open)&&<MeetingMethods disabled={busy} value={open?feishu?'feishu':textMode?'caption':preferred:undefined}
-      feishu={()=>{chooseFeishu(true);showText(false);setMinutes(true);setOpen(true);setConsent(false);showPreparation()}}
-      captions={selectText} pick={selectSound}/>}
-    {open&&!active&&<div ref={preparation} className="mr-preparation">
-      {feishu?<FeishuForm sessionRev={sessionRev} url={url} disabled={busy} change={changeFeishu}/>:
-        textMode?<div className="meet-line"><small>逐段输入定稿字幕，无需语音组件或麦克风。</small>
-        <button className="text-button" onClick={focusSource} disabled={importing}>直接核对原文</button>
-      </div>:<MeetingPreparation sessionRev={sessionRev} method={preferred} captions={selectText}/>}
-    </div>}
-    {open&&!textMode&&(preferred==='tab'||preferred==='mac'&&(!active||url)||active&&preferred==='room')&&<div className="mc-link">
-      <label>线上会议链接（可选）
-        <input type="url" aria-label="会议链接" placeholder="粘贴腾讯会议、飞书、Meet、Teams、Zoom 等入会链接" value={url} autoComplete="off" maxLength={2048} onChange={e=>setUrl(e.target.value)}/>
+    {!active&&!textMode&&(feishu||preferred==='tab'||preferred==='mac')&&<div className="mc-link">
+      <label>会议链接（可选）
+        <input type="url" aria-label="会议链接" placeholder="粘贴会议链接" value={url} autoComplete="off" maxLength={2048} onChange={e=>setUrl(e.target.value)}/>
       </label>
       {direct&&<a href={direct.url} className="btn" target="_blank" referrerPolicy="no-referrer" rel="noopener noreferrer">打开{direct.platform}<ExternalLink size={14}/></a>}
-      {url&&!direct?<small>未识别受支持的 HTTPS 会议链接。也可以直接在会议应用或网页入会。</small>:
-        <small>{preferred==='mac'?'已在客户端入会可留空。链接只用于打开邀请，不会自动入会。':'在新标签页自行入会，再选「共享会议声音」。'}链接不会写入聊天或纪要。</small>}
+      {url&&!direct&&<small>未识别这个会议链接，也可以直接在会议应用或网页入会。</small>}
     </div>}
-    {open&&!active&&<>
-      {room&&<div className="meet-insight">
-        {room.state==='ended'?room.minutes&&!room.batches?'已结束字幕接收。本场未收到有效发言，未生成纪要。':'已结束字幕接收，已建立的职责继续运行。':'会议授权已撤回。请核对是否有被手工修改、需要单独处理的职责。'}
-        {room.state==='ended'&&room.created>0&&<button className="text-button" onClick={()=>setClosing(true)}>暂停本场自动提醒</button>}
-      </div>}
-      {!!room?.notes.length&&room.notes.map(n=><Event key={n.id} note={n} review={review} disabled={importing}/>)}
-      <div className="mr-grid mr-setup" onChange={()=>setConsent(false)}>
-        <div className="mr-options">
-          <div className="meet-line"><strong>本场权限 · {name}</strong>
-            <small>最多 {roomLimits.hours} 小时 · 暂存最近 {roomLimits.items} 条候选</small></div>
-          <label className="mr-check"><input type="checkbox" disabled={feishu} checked={minutes} onChange={e=>setMinutes(e.target.checked)}/>
-            <span>结束时生成本机纪要
-              <small>文字暂存于内存，结束交给本页，撤销清空暂存。已转出的原话单独保留。</small>
-            </span></label>
-          <label className="mr-check"><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)}/>
-            <span>允许为明确承诺建立本机核查提醒
-              <small>以责任人、时间和原句建立本岗核查，最多 {roomLimits.jobs} 项。不代办或外发。</small>
-              {auto&&<small>同一发言人明确更正可调整提醒。条件句留给我确认。登记凭证并办结后暂停复查。</small>}
-            </span></label>
-          {guests.view?.enabled&&<label className="mr-check"><input type="checkbox" checked={share} onChange={e=>setShare(e.target.checked)}/>
-            <span>允许本场按选段邀请其他岗位管家
-              <small>仅在内存保留最近 24 句可选原话。选定岗位、核对原话并确认后才能发出邀请，对方同意后才能阅读。</small>
-            </span></label>}
-        </div>
-        {(!!jobs.length||!!choice)&&<div className="mr-options mr-source">
-          <label>关联本机职责（可选）
-            <select value={choice} onChange={e=>{setChoice(e.target.value);setAlias('');setRead(false)}}>
-              <option value="">不关联已有职责</option>
-              {jobs.map(j=><option key={j.id} value={j.id}>{j.goal.slice(0,65)}</option>)}
-            </select>
-          </label>
-          {selected?<><label>会议中的资料名
-            <input value={alias} type="text" maxLength={32} onChange={e=>{setAlias(e.target.value);setRead(false)}} placeholder="填写原话里会出现的完整名称"/>
-          </label>
-          <label className="mr-check"><input type="checkbox" checked={read} onChange={e=>setRead(e.target.checked)}/>
-            <span>明确说资料已更新时，允许本场自动复查一次</span></label></>:<small>仅限已启用的离线职责，不发邮件、不提交、不改写源文件。</small>}
+    {!active&&<div className="mr-grid mr-setup">
+      <details className="mr-options" open={otherOpen} onToggle={e=>setOtherOpen(e.currentTarget.open)}>
+        <summary>其他参会方式 <ChevronDown size={15}/></summary>
+        <MeetingMethods disabled={busy} exclude="tab" value={feishu?'feishu':textMode?'caption':preferred}
+          feishu={()=>{chooseFeishu(true);showText(false);setMinutes(true);setOpen(true);setOtherOpen(false);showPreparation()}}
+          captions={()=>{setOtherOpen(false);selectText()}} pick={selectSound}/>
+      </details>
+      <details className="mr-options" open={advanced} onToggle={e=>setAdvanced(e.currentTarget.open)}>
+        <summary>高级设置 <ChevronDown size={15}/></summary>
+        <button className="text-button" disabled={importing} onClick={focusSource}><FileText size={15}/>直接核对原文</button>
+        {room&&<div className="meet-insight">
+          {room.state==='ended'?room.minutes&&!room.batches?'上一场会议已结束。':'上一场会议已结束，已建立的职责继续运行。':'上一场会议授权已撤回。'}
+          {room.state==='ended'&&room.created>0&&<button className="text-button" onClick={()=>setClosing(true)}>暂停本场自动提醒</button>}
         </div>}
-      </div>
-      <div className="meet-line mr-consent">
-        <label className="mr-check"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>
-          我已获准将本场{feishu?'飞书转写和发言人信息':textMode?'定稿字幕':'转写和定稿字幕'}交给当前岗位管家临时处理</label>
-        <button className="btn primary" disabled={!ready} onClick={invite}><ShieldCheck size={16}/>{feishu?connection?.mode==='follow'?'开始跟随':'加入飞书会议':'邀请入会'}</button>
-      </div>
-    </>}
+        {!!room?.notes.length&&room.notes.map(n=><Event key={n.id} note={n} review={review} disabled={importing}/>)}
+        <div className="mr-grid">
+          <div className="mr-options">
+            <div className="meet-line"><strong>本场权限 · {name}</strong><small>最长 {roomLimits.hours} 小时</small></div>
+            <label className="mr-check"><input type="checkbox" disabled={feishu} checked={minutes} onChange={e=>setMinutes(e.target.checked)}/>
+              <span>结束时生成纪要<small>只存在本机，你确认后才分享</small></span></label>
+            <label className="mr-check"><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)}/>
+              <span>为明确承诺建提醒<small>带责任人和时间，最多 {roomLimits.jobs} 项</small></span></label>
+            {guests.view?.enabled&&<label className="mr-check"><input type="checkbox" checked={share} onChange={e=>setShare(e.target.checked)}/>
+              <span>邀请其他岗位查看选中的原话<small>核对选段后，对方同意才可见</small></span></label>}
+          </div>
+          {(!!jobs.length||!!choice)&&<div className="mr-options mr-source">
+            <label>关联已有职责（可选）
+              <NexusSelect value={choice} onChange={e=>{setChoice(e.target.value);setAlias('');setRead(false)}}>
+                <NexusOption value="">不关联已有职责</NexusOption>
+                {jobs.map(j=><NexusOption key={j.id} value={j.id}>{j.goal.slice(0,65)}</NexusOption>)}
+              </NexusSelect>
+            </label>
+            {selected?<><label>会议中的资料名
+              <input value={alias} type="text" maxLength={32} onChange={e=>{setAlias(e.target.value);setRead(false)}} placeholder="填写原话里会出现的完整名称"/>
+            </label>
+            <label className="mr-check"><input type="checkbox" checked={read} onChange={e=>setRead(e.target.checked)}/>
+              <span>明确说资料已更新时，复查一次</span></label></>:<small>让管家知道这场会跟你的哪项工作有关</small>}
+          </div>}
+        </div>
+      </details>
+    </div>}
+    {message&&!active&&<small role="status">{message}</small>}
+    {!active&&<div className="mr-consent">
+      <div className="meet-line"><small>本场权限：{minutes?'生成纪要':'仅处理字幕'}{auto?' · 建提醒':''} · 不外发</small>
+        <button className="text-button" onClick={()=>setAdvanced(true)}>修改</button></div>
+      <button className="btn primary" disabled={!ready} onClick={()=>void invite()}><ShieldCheck size={16}/>开始记录</button>
+      <small>点开始即表示同意本场转写由管家临时处理</small>
+    </div>}
     {active&&open&&<>
       {room.feishu&&<FeishuProgress connection={room.feishu} received={room.batches>0}/>}
       <div className="mr-progress">
@@ -379,8 +392,8 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
       </>}
       <div className="mr-grid">
         <div className="mr-options">
-          <label>追加定稿字幕
-            <textarea ref={captionInput} aria-label="追加定稿字幕" autoComplete="off" rows={5} maxLength={roomLimits.batch} value={text} disabled={busy}
+          <label>追加字幕
+            <textarea ref={captionInput} aria-label="追加字幕" autoComplete="off" rows={5} maxLength={roomLimits.batch} value={text} disabled={busy}
               placeholder="按「发言人：原话」分行，日期和时间按北京时间识别。"
               onChange={e=>writeCaption(room.id,e.target.value)}/>
           </label>
@@ -393,7 +406,7 @@ export function MeetingRoom({name,sessionRev,review,onDraft,focusSource,importin
           {room.link&&<p>已关联「{room.link.alias}」 · {room.checked?'复查已使用':room.link.recheck?'可自动复查一次':'仅关联'}</p>}
           {!room.feishu&&<details>
             <summary>接入本机字幕流</summary>
-            <p>限当前登录会话通过同源接口推送定稿字幕。每次许可只能使用一次，2 分钟后失效。未连接第三方会议服务。</p>
+            <p>限当前登录会话通过同源接口推送字幕。每次许可只能使用一次，2 分钟后失效。未连接第三方会议服务。</p>
             <button className="text-button" disabled={busy} onClick={()=>send('issue')}>生成一次性字幕许可</button>
             <button className="text-button" disabled={busy} onClick={()=>send('disconnect')}>断开字幕流</button>
             {ticket&&<><small>仅交给本机可信接入程序，调用约定见 docs/meeting-room.md。</small>

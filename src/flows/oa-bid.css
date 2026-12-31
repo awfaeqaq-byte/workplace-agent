@@ -16,8 +16,8 @@
 .ob-wrap h3 svg {color:var(--ob-key)}
 .ob-wrap strong {font-weight:630}
 .ob-wrap svg {flex-shrink:0}
-.ob-wrap button,.ob-wrap select {cursor:pointer; font-family:inherit; line-height:1.4}
-.ob-wrap :is(button,a,select,summary):focus-visible {outline:3px solid #90bdb4;outline-offset:3px}
+.ob-wrap button,.ob-wrap .nx-select-trigger {cursor:pointer; font-family:inherit; line-height:1.4}
+.ob-wrap :is(button,a,.nx-select-trigger,summary):focus-visible {outline:3px solid #90bdb4;outline-offset:3px}
 .ob-wrap button:disabled {cursor:default;opacity:.48}
 .ob-wrap .btn {display:inline-flex;align-items:center;gap:7px;justify-content:center;white-space:normal;min-height:39px}
 .ob-wrap .btn.ob-small {font-size:13px;min-height:34px;padding:7px 12px}
@@ -50,7 +50,7 @@
 .ob-cta .ob-actions {justify-content:flex-end}
 .ob-actions {flex-wrap:wrap; gap:8px}
 .ob-alts {font-size:13px;gap:10px 18px;flex-wrap:wrap;color:var(--ob-muted);padding:15px 0 0}
-.ob-alts select {appearance:auto;min-width:142px;max-width:100%;background:white;font-size:13px;color:var(--ob-text);border:1px solid #ccdcd5;border-radius:7px;padding:7px}
+.ob-alts .nx-select-trigger {appearance:auto;min-width:142px;max-width:100%;background:white;font-size:13px;color:var(--ob-text);border:1px solid #ccdcd5;border-radius:7px;padding:7px}
 .ob-wrap .ob-alts details {color:var(--ob-muted);margin-left:auto;font-size:13px}
 .ob-alts details[open] {display:grid;gap:5px;justify-items:end}
 .ob-alts details[open] .ob-link {color:#a54428}
@@ -141,6 +141,11 @@
 .ob-dialog textarea {min-width:0;width:100%;resize:vertical;padding:12px;line-height:1.8;font-family:inherit;font-size:14px;color:var(--ob-ink);border:1px solid #b5cec4;border-radius:9px}
 .ob-dialog .ob-actions {justify-content:flex-end}
 
+@container ob (min-width: 841px) {
+ .ob-layout{align-items:stretch}
+ .ob-history{display:flex;flex-direction:column}
+ .ob-history .ob-foot{margin-top:auto}
+}
 @container ob (max-width: 1020px) {
  .ob-wrap .ob-pane,.ob-wrap .ob-settings,.ob-wrap .ob-history {padding:18px}
  .ob-layout:not(.ob-bid) {grid-template-columns:minmax(0,1fr) 255px}

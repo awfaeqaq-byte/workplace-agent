@@ -237,7 +237,7 @@ export function Studio({actor,sessionRev:rev}:{actor:Actor;sessionRev:number}){
           if(f)compose({mode:'skill',skill:w.skill+'@'+w.skillRev,goal:'复核「'+w.skillName+'」',kind:'file',file:f.version})
         }}/>
         <section className="panel">
-          <div className="st-tabs st-library">
+          <div className="st-tabs st-library nx-segmented" data-segment-count={2} data-segment-index={tab==='runs'?0:1}>
             <button aria-pressed={tab==='runs'} onClick={()=>{setTab('runs');void load()}}><History size={16}/>执行记录{active>0&&<b>{active}</b>}</button>
             <button aria-pressed={tab==='skills'} onClick={()=>{setTab('skills');void load()}}><Library size={16}/>我的工具 <small>{state.skills.length}</small></button>
           </div>

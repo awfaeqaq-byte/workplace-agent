@@ -8,7 +8,7 @@
 .hw-row{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px}
 .hw-row label{font-size:13px;font-weight:550;gap:5px;align-content:start}
 .hw-row>div{align-content:start}
-.hw-row :is(textarea,select,input){width:100%;min-width:0;min-height:39px;border-radius:8px;border:1px solid #c9d9d2;padding:8px 10px;color:var(--ink);background:var(--paper);font:inherit;font-size:14px;font-weight:400;line-height:1.5;caret-color:var(--green)}
+.hw-row :is(textarea,.nx-select-trigger,input){width:100%;min-width:0;min-height:39px;border-radius:8px;border:1px solid #c9d9d2;padding:8px 10px;color:var(--ink);background:var(--paper);font:inherit;font-size:14px;font-weight:400;line-height:1.5;caret-color:var(--green)}
 .hw-row textarea{resize:vertical;max-height:230px;scrollbar-color:#afc8be transparent}
 .hw-row textarea[rows="3"]{min-height:121px}
 .hw-row :is(input,textarea)::placeholder{color:#5e756f}
@@ -28,7 +28,7 @@
 .hw-warning{color:#87470f}
 @container (max-width: 515px){
   .hw-row{grid-template-columns:minmax(0,1fr);gap:10px}
-  .hw-row :is(textarea,select,input){font-size:16px;min-height:42px}
+  .hw-row :is(textarea,.nx-select-trigger,input){font-size:16px;min-height:42px}
   .hw-row textarea[rows="3"]{min-height:80px}
   .hw-thread :is(.text-button,.btn,summary){min-height:40px}
 }

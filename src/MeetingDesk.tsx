@@ -22,6 +22,8 @@ import {MeetingLeave,useMeetingActivity,useMeetingExit,type MeetingLeaveRef} fro
 import {MeetingMinutes,MinutesArchive,useMinuteOptions} from './MeetingMinutes.tsx'
 import {meetingClaim,meetingOutcome,type MinuteItem,type MinuteRecord} from '../shared/meeting-minutes.ts'
 import {workspaceOwner,workspaceFetch} from './workspace-intent.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './meeting-desk.css'
 import './meeting-media.css'
 
@@ -154,7 +156,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{ow
   const key=actor+'-'+sessionRev
   const options=useMinuteOptions(sessionRev)
   const [roomVisible,showRoom]=useState(!inline||entry?.mode==='listen')
-  const [sourceVisible,showSource]=useState(!inline||entry?.mode==='minutes'&&!entry.raw)
+  const [sourceVisible,showSource]=useState(!!memory.value?.text.trim()||!!inline&&entry?.mode==='minutes'&&!entry.raw)
   // Start a fresh room with a blank transcript. Preserve the previous desk's
   // work as a separate receipt; never append new captions to another meeting.
   const prior=memory.value?.key===key?memory.value:undefined
@@ -249,6 +251,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{ow
   }
   function receive(record:MinuteRecord){
     if(workspaceOwner()!==owner||!record.raw.trim())return
+    showSource(true)
     if(record.raw.length<=transcriptLimit&&!importing&&!active&&!stored.current.text.trim()&&!stored.current.fromRoom){
       setJobs(undefined);save(toSession(record))
       void load()
@@ -540,7 +543,7 @@ function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{ow
   },[entry])
   return <div className="meet-desk">
     <div className={inline?'hm-controls':'page-header'}>
-      {!inline&&<div className="meet-line"><h1>会议跟进</h1><span className="tag">{people[actor][0]}</span></div>}
+      {!inline&&<div><div className="meet-line"><h1>会议跟进</h1><span className="tag">{people[actor][0]}</span></div><p>让管家听会，结束后自动生成纪要和待办。</p></div>}
       <div className="actions-row">
         {!roomVisible&&<button className="text-button" onClick={()=>showRoom(true)}>听会或转写录音</button>}
         {!sourceVisible&&<button className="text-button" onClick={focusSource}>{session.text?'编辑原文':'输入会议原文'}</button>}
@@ -562,8 +565,8 @@ function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{ow
     {!!session.text.trim()&&<MeetingMinutes key={session.id} record={{id:session.id,day:session.day,raw:session.text,audio:session.audio,autoCount:session.autoCount}}
       sessionRev={sessionRev} options={options} removed={removed} expanded={session.fromRoom} memory={session.editor} onBusy={setMinuteBusy}
       locate={locate} review={followLine} ongoing={ongoing} reviewHint={reviewHint}/>}
-    <div className="meet-grid">
-      <section className="panel meet-source" hidden={!sourceVisible}>
+    {(sourceVisible||session.text.trim()||network)&&<div className="meet-grid">
+      {sourceVisible&&<section className="panel meet-source">
         <div className="meet-line"><h2><Quote size={17}/>会议原文</h2>
           <input type="file" hidden ref={picker} aria-label="选择字幕或会议文本" accept=".srt,.vtt,.txt,.md" onChange={e=>{
             const file=e.target.files?.[0]
@@ -604,16 +607,16 @@ function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{ow
         {error&&<div role="alert" className="meet-warning">{error}</div>}
         <small>可导入 UTF-8 格式的 TXT、MD、SRT、VTT。相对日期按所选会议日期推算。</small>
         <p className="meet-privacy"><LockKeyhole size={16}/>原文仅存本标签页，刷新或更换身份会清空。浏览器听写可能联网，如需离线识别请使用上方听会入口。</p>
-      </section>
-      <div className="meet-work" ref={work} hidden={!!inline&&!session.text.trim()&&!network}>
+      </section>}
+      {(session.text.trim()||network)&&<div className="meet-work" ref={work}>
         <div className="meet-line meet-work-heading">
           <h2><ClipboardList size={18}/>会后核对 {!!available.length&&<span className="meet-count">{available.length} 条</span>}</h2>
           <div className="actions-row">
-            {peopleInMeeting.length>1&&<select className="meet-person" aria-label="按责任人筛选" value={byOwner}
+            {peopleInMeeting.length>1&&<NexusSelect className="meet-person" aria-label="按责任人筛选" value={byOwner}
               onChange={e=>{choosePerson(e.target.value);filter('all')}}>
-              <option value="">全部责任人</option>
-              {peopleInMeeting.map(name=><option key={name} value={name}>{name}</option>)}
-            </select>}
+              <NexusOption value="">全部责任人</NexusOption>
+              {peopleInMeeting.map(name=><NexusOption key={name} value={name}>{name}</NexusOption>)}
+            </NexusSelect>}
             {session.dismissed.length>0&&<button className="text-button" onClick={()=>{setShowAll(!showAll);choosePerson('');filter('all')}}>{showAll?'隐藏已搁置':'显示已搁置'}</button>}
             {(network||rows.length>0)&&<button className="text-button" disabled={!jobs&&!network} onClick={()=>void load()}><RotateCcw size={14}/>核对进度</button>}
           </div>
@@ -694,8 +697,8 @@ function Desk({actor,sessionRev,onDraft,owner,memory,entry,inline}:WithEntry&{ow
             </div>
           </article>
         })}
-      </div>
-    </div>
+      </div>}
+    </div>}
     {evidence&&<Overlay title="选择要跟进的原话" close={()=>chooseQuote(undefined)}>
       <p>这条纪要引用了多句话。请选择其中一条，核对后再交给管家。</p>
       <div className="mm-library">{evidence.map(q=><button key={q.id} className="mm-saved" onClick={()=>{

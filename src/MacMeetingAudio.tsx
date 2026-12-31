@@ -128,7 +128,7 @@ export default function MacMeetingAudio({ref,roomId,sessionRev,refresh,disabled,
     })()
     return f.finishing
   }
-  useImperativeHandle(ref,()=>({finish,cancel:()=>cancel()}))
+  useImperativeHandle(ref,()=>({start:()=>void list(),finish,cancel:()=>cancel()}))
   useEffect(()=>{
     const leave=()=>cancel()
     const offline=()=>cancel(true,'连接已断开，已停止应用听会。')

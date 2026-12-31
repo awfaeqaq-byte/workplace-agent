@@ -502,7 +502,7 @@ export function Companion({actor,sessionRev,team}:Props){
         </section>
         {(error||message)&&<div className={error?'live-error':'live-notice'} role={error?'alert':'status'}>{error||message}</div>}
         <section className="panel cm-queue" aria-label="个人建议与记忆">
-          <div className="cm-tabs" role="group" aria-label="筛选记录">
+          <div className="cm-tabs nx-segmented" role="group" aria-label="筛选记录" data-segment-count={5} data-segment-index={(Object.keys(tabs) as Tab[]).indexOf(tab)}>
             {(Object.keys(tabs) as Tab[]).map(key=><button key={key} aria-pressed={tab===key} onClick={()=>{select(key);notice('');fail('')}}>
               {tabs[key]}<b>{lists[key].length}</b></button>)}
           </div>

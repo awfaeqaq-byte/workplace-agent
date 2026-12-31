@@ -5,6 +5,7 @@ import {existsSync} from 'node:fs'
 import {after, test} from 'node:test'
 import {chromium,request} from 'playwright'
 
+
 const url = new URL(process.env.NEXUS_AUDIT_URL || 'http://127.0.0.1:4321')
 assert.match(url.hostname,/^(127\.0\.0\.1|localhost|\[::1\])$/)
 assert.equal(url.protocol,'http:')
@@ -417,7 +418,7 @@ async function mobile(t,name,width=375){
   await assertWidth()
   const see=async text=>main.getByText(text).first().waitFor()
   return {p,main,button,assertWidth,role,see,tap:label=>action(()=>button(label).tap()),
-    select:(label,value)=>action(()=>p.getByLabel(label).selectOption(value))}
+    select:(label,value)=>action(()=>p.getByLabel(label).nxSelectOption(value))}
 }
 
 test('手机 OA · 收紧披露后角色切换和刷新均无残留',async t=>{

@@ -2,12 +2,10 @@
   --mark:#107065;
   --tint:#edf7f2;
   --rule:#d7e8de;
-  margin:15px 0;
-  padding:clamp(14px,2.2vw,21px);
+  margin:18px 0 0;
+  padding:18px 0 0;
   color:#203d38;
-  border:1px solid var(--rule);
-  border-radius:16px;
-  background:linear-gradient(170deg,var(--tint),#fff 52%);
+  border-top:1px solid var(--rule);
   display:grid;
   gap:13px;
   grid-template-columns:minmax(0,1fr);
@@ -19,18 +17,21 @@
 .nx-find-urgent {--mark:#924612;--tint:#fff4e4;--rule:#efdec7}
 .nx-find header,.nx-find header span,.nx-find summary,.nx-find-math {display:flex;align-items:center;flex-wrap:wrap;gap:7px}
 .nx-find header {justify-content:space-between;color:var(--mark);font-weight:650}
-.nx-find header strong {font-size:12px;background:white;border:1px solid var(--rule);padding:2px 9px;border-radius:12px}
+.nx-find header strong {font-size:12px;font-weight:600;padding:2px 0}
 .nx-find p {margin:0}
-.nx-find .nx-find-summary {font-size:16px;font-weight:620;line-height:1.58}
-.nx-find-values {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,153px),1fr));gap:8px}
-.nx-find-values>div {padding:10px 12px;background:#ffffffbf;border:1px solid var(--rule);border-radius:11px;display:grid;gap:3px;align-content:start}
+.nx-find .nx-find-summary {font-size:15px;font-weight:550;line-height:1.68}
+.nx-find-values {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,153px),1fr));gap:0;border-block:1px solid var(--rule);padding:10px 0}
+.nx-find-values>div {padding:3px 14px;border-left:1px solid var(--rule);display:grid;gap:5px;align-content:start}
+.nx-find-values>div:first-child {border-left:0;padding-left:0}
 .nx-find-values small,.nx-find-note,.nx-find-topic {font-size:12px;color:#516b65}
 .nx-find-values span,.nx-find-math {font-variant-numeric:tabular-nums}
+.nx-find-values .nx-find-change {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.nx-find-change svg {color:var(--mark)}
 .nx-find-values b,.nx-find-math b {color:#00685b;font-size:16px;font-weight:680}
 .nx-find-values [data-state=adverse] b {color:#ab451c}
-.nx-find-cost {padding:12px 14px;background:#f1f7f5;border-radius:10px;display:grid;gap:6px}
+.nx-find-cost {padding:0;display:grid;gap:6px}
 .nx-find-quotes {display:grid;gap:6px;margin:2px 0;font-size:13px;color:#405b55}
-.nx-find-quotes [data-state] {display:grid;gap:4px;padding:9px 10px;border-radius:8px;background:#fff}
+.nx-find-quotes [data-state] {display:grid;gap:4px;padding:9px 0;border-top:1px solid var(--rule)}
 .nx-find-quotes [data-state]>div {display:flex;align-items:center;gap:5px 8px;flex-wrap:wrap}
 .nx-find-quotes [data-state] strong {font-size:14px;color:#263f3a;font-variant-numeric:tabular-nums}
 .nx-find-quotes [data-state] span {font-size:12px;color:#516b65;margin-left:auto}
@@ -45,13 +46,15 @@
 .nx-find summary {color:#126558;cursor:pointer;font-weight:570;list-style:none;width:fit-content}
 .nx-find summary::-webkit-details-marker {display:none}
 .nx-find details[open] summary svg {transform:rotate(180deg)}
+.nx-find-report {border-top:1px solid var(--rule);padding-top:4px}
+.nx-find-report-body {display:grid;gap:13px;padding-top:10px}
 .nx-find ul {margin:8px 0;padding-inline-start:20px}
 .nx-find details p+p {margin-top:6px}
 .nx-find .nx-find-topic {border-top:1px solid var(--rule);padding-top:9px}
 @container (max-width:335px) {
-  .nx-find-values {grid-template-columns:minmax(0,1fr)}
-  .nx-find-values>div {grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);align-items:center}
-  .nx-find-values small:last-child {grid-column:1/-1}
+  .nx-find-values {grid-template-columns:minmax(0,1fr);gap:10px}
+  .nx-find-values>div {grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);align-items:center;border-left:0;border-top:1px solid var(--rule);padding:10px 0 0}
+  .nx-find-values>div:first-child {border-top:0;padding-top:0}
 }
 
 .nx-research {
@@ -77,7 +80,7 @@
 .nx-setup {padding-top:10px}
 .nx-options {grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}
 .nx-setup label {display:grid;gap:4px;align-items:center;font-weight:570}
-.nx-setup select,.nx-setup input[type=text] {width:100%;min-width:0;border:1px solid #c7d8df;border-radius:8px;padding:8px;background:white;color:#234253;font:inherit}
+.nx-setup .nx-select-trigger,.nx-setup input[type=text] {width:100%;min-width:0;border:1px solid #c7d8df;border-radius:8px;padding:8px;background:white;color:#234253;font:inherit}
 .nx-permit {background:#eaf3f7;border-radius:10px;padding:10px;gap:5px;font-size:12px}
 .nx-permit label {grid-template-columns:auto 1fr;gap:8px;font-size:13px}
 .nx-permit input[type=checkbox] {width:16px;height:16px;accent-color:#126759}
@@ -89,7 +92,7 @@
 .nx-crm-settings:not(:empty) summary{cursor:pointer;font-weight:650}
 .nx-crm-settings details[open]>*+*{display:block;margin-top:9px}
 .nx-crm-settings details[open]>.live-feed-toggle{display:flex}
-.nx-crm-settings select{display:block;width:100%}
+.nx-crm-settings .nx-select{display:block;width:100%}
 .nx-crm-project{background:white;padding:13px;border-radius:12px;border:1px solid var(--rule)}
 .nx-crm-project small,.nx-crm-bars small{color:#546760;line-height:1.6}
 .nx-crm-bars div>div{height:6px;border-radius:4px;background:#e9efed;margin:5px 0}

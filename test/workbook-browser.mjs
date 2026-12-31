@@ -5,6 +5,8 @@ import {readFile, mkdir} from 'node:fs/promises'
 import {build} from 'vite'
 import {chromium} from 'playwright'
 import {workbook, workbookParts, inline, zip} from './workbook-fixture.ts'
+import {nxSelectOption} from './nexus-select.mjs'
+
 
 const dist=await build({configFile:false,logLevel:'error',define:{'process.env.NODE_ENV':'"production"'},build:{
   write:false,lib:{entry:'test/workbook-harness.tsx',formats:['iife'],name:'BookTest'}
@@ -47,26 +49,26 @@ try {
   ],controls))
   await load(small)
   await select.waitFor()
-  assert.equal(await select.inputValue(),'')
+  assert.equal(await select.getAttribute('data-value'),'')
   assert.equal(await apply.isDisabled(),true)
   assert.doesNotMatch(await dialog.innerText(),/AX-06|仅自己|不应可见|示例|9000/)
   assert.match(await dialog.innerText(),/2 张隐藏工作表/)
-  await select.selectOption({label:'巡检'})
+  await nxSelectOption(select,{label:'巡检'})
   await dialog.getByText('AX-06').waitFor()
   assert.equal(await dialog.locator('td b').count(),0)
   assert.match(await dialog.innerText(),/保留 1 个空白单元格/)
   assert.match(await dialog.innerText(),/略过 1 个全空行/)
-  await select.selectOption({label:'坏表'})
+  await nxSelectOption(select,{label:'坏表'})
   await dialog.getByRole('alert').waitFor()
   assert.match(await dialog.innerText(),/公式/)
   assert.equal(await apply.isDisabled(),true)
   assert.doesNotMatch(await dialog.innerText(),/AX-06|9000/)
-  await select.selectOption({label:'备选表'})
+  await nxSelectOption(select,{label:'备选表'})
   await dialog.getByText('示例').waitFor()
   await page.keyboard.press('Escape')
   assert.equal(await draft.inputValue(),'')
   await load(small)
-  await select.selectOption({label:'巡检'})
+  await nxSelectOption(select,{label:'巡检'})
   await apply.click()
   const csv='设备,日期,良品率,残值,备注\nAX-06,2026-12-01,29%,,"A,""2"""\nB,2026-12-02,0%,0,只读 <b>'
   assert.equal(await draft.inputValue(),csv)
@@ -75,7 +77,7 @@ try {
   const sample=(await readFile('docs/examples/equipment-inspection.csv','utf8')).trim()
   const input=process.argv[2] ? new File([await readFile(process.argv[2])],'普通工作簿.xlsx') : workbook(sample.split('\n').map(s=>s.split(',')))
   await load(input)
-  await select.selectOption({label:'设备巡检'})
+  await nxSelectOption(select,{label:'设备巡检'})
   await dialog.getByText(/20 行数据/).waitFor()
   for (const width of [1280,650,390,320]) {
     await page.setViewportSize({width,height:width<700?740:850})
@@ -94,11 +96,11 @@ try {
 
   // A replacement with the same file name must invalidate a completed preview.
   await load(small)
-  await select.selectOption({label:'备选表'})
+  await nxSelectOption(select,{label:'备选表'})
   await dialog.getByText('示例').waitFor()
   await load(workbook([['新表','新列'],['X','9']]))
   await select.getByRole('option',{name:'设备巡检'}).waitFor({state:'attached'})
-  assert.equal(await select.inputValue(),'')
+  assert.equal(await select.getAttribute('data-value'),'')
   assert.equal(await apply.isDisabled(),true)
   assert.doesNotMatch(await dialog.innerText(),/示例/)
   await dialog.getByRole('button',{name:'取消'}).click()

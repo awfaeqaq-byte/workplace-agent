@@ -9,6 +9,8 @@ import {Overlay} from './ui.tsx'
 import {ResultComparison} from './ResultComparison.tsx'
 import type {Actor} from '../shared/flows.ts'
 import {ongoing,statusLabel,timeLabel} from './studio-client.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 export type Command=(c:StudioCommand|import('../shared/studio-watch.ts').WatchCommand,success?:string)=>Promise<boolean>
 export function Result({text}:{text:string}){
@@ -81,11 +83,11 @@ function ManualReview({r,command,busy}:Pick<Props,'r'|'command'|'busy'>){
   }}>
     <h3>去原服务核对后再登记</h3>
     <small>按工具、参数和请求时间核实。在得到明确答复前，可以先离开，管家会保留待核实提醒。</small>
-    <label>核实结果<select required value={outcome} onChange={e=>choose(e.target.value as typeof outcome)}>
-      <option value="">请先到原服务核实</option>
-      <option value="recorded">原服务有这条记录</option>
-      <option value="absent">原服务确认没有办理记录</option>
-    </select></label>
+    <label>核实结果<NexusSelect required value={outcome} onChange={e=>choose(e.target.value as typeof outcome)}>
+      <NexusOption value="">请先到原服务核实</NexusOption>
+      <NexusOption value="recorded">原服务有这条记录</NexusOption>
+      <NexusOption value="absent">原服务确认没有办理记录</NexusOption>
+    </NexusSelect></label>
     <label>核实依据<textarea required minLength={4} maxLength={400} value={evidence} rows={2} onChange={e=>note(e.target.value)}
       placeholder="填写原服务记录号或确认依据，勿粘贴密码、令牌等凭据"/></label>
     <div className="actions-row"><button disabled={busy||!outcome||evidence.trim().length<4} className="btn primary">保存核实记录</button>

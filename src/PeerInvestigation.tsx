@@ -3,6 +3,8 @@ import {ChevronDown,FileSearch,LockKeyhole,RotateCcw,Sparkles} from 'lucide-reac
 import type {PeerAttempt,PeerSource,PeerWork} from '../shared/peer-work.ts'
 import type {Actions,Ticket} from './PeerPanel.tsx'
 import {time} from './HandoffScope.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 export const sources={
   question:'仅本条问答',
@@ -27,9 +29,9 @@ export function usePeerSubmission(send:Actions['send']){
 
 function Scope({source,change}:{source:PeerSource;change:(v:PeerSource)=>void}){
   return <label className="live-field">交给 Codex 的资料
-    <select value={source} onChange={e=>change(e.target.value as PeerSource)}>
-      {Object.entries(sources).map(([key,value])=><option value={key} key={key}>{value}</option>)}
-    </select>
+    <NexusSelect value={source} onChange={e=>change(e.target.value as PeerSource)}>
+      {Object.entries(sources).map(([key,value])=><NexusOption value={key} key={key}>{value}</NexusOption>)}
+    </NexusSelect>
   </label>
 }
 
@@ -43,10 +45,10 @@ export function Delegate({peers,busy,send}:Actions&{peers:string[]}){
   return <fieldset disabled={busy} className="peer-delegate">
     <div className="peer-fields">
       <label className="live-field">接收谁的下一条问题
-        <select value={selected} onChange={e=>{setFrom(e.target.value);setReceipt(false)}}>
-          <option value="">选择队友的管家</option>
-          {peers.map(name=><option key={name} value={name}>{name}</option>)}
-        </select>
+        <NexusSelect value={selected} onChange={e=>{setFrom(e.target.value);setReceipt(false)}}>
+          <NexusOption value="">选择队友的管家</NexusOption>
+          {peers.map(name=><NexusOption key={name} value={name}>{name}</NexusOption>)}
+        </NexusSelect>
       </label>
       <Scope source={source} change={value=>{setSource(value);setReceipt(false)}}/>
     </div>

@@ -21,6 +21,8 @@ await withTestWorkbench(async({p,root,btn,api,settled,clip})=>{
   const panel=p.locator('.live-results .nx-find').first()
   const quote=panel.getByRole('region',{name:'报价核对',exact:true})
   const cost=panel.locator('.nx-find-cost')
+  const openReport=async()=>{if(await panel.locator('.nx-find-report').getAttribute('open')===null)await panel.locator('.nx-find-report>summary').click()}
+  await openReport()
   await quote.getByText('试算依据').waitFor()
   assert.match(await quote.innerText(),/72,000元[\s\S]*资料 \[1\] · 第 1 条[\s\S]*2099-03-17/)
   assert.match(await panel.innerText(),/18,000元/)
@@ -32,6 +34,7 @@ await withTestWorkbench(async({p,root,btn,api,settled,clip})=>{
     await btn('保存并重新调查').click()
     const job=await settled(job=>job.id===j.id&&job.runs.length===n)
     await p.locator('.live-history').getByText('最近 '+n+' 轮').waitFor()
+    await openReport()
     return job
   }
   const revoked=await change(item.replace(',有效',',已撤销'),2)
@@ -44,6 +47,7 @@ await withTestWorkbench(async({p,root,btn,api,settled,clip})=>{
   await clip('production-quote-withdrawn-mobile',panel)
   assert.doesNotMatch(await panel.innerText(),/18,000元|个月回本/)
   await p.reload()
+  await openReport()
   await quote.getByText('未采用').waitFor()
   assert.match(await cost.innerText(),/暂停计算/)
   const reappeared=await change(item,3)

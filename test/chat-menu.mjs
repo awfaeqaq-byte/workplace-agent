@@ -1,3 +1,4 @@
+import {nxSelectOption} from './nexus-select.mjs'
 // Exercise the same composer affordance on Home and the assistant page.
 // Never set a hidden select through DOM APIs, since this would bypass UI state.
 const trigger=page=>page.getByRole('button',{name:/^(更多办理方式|快捷操作)$/})
@@ -11,13 +12,13 @@ export async function openChatMenu(page){
 export async function selectSource(page,value){
   await openChatMenu(page)
   const selector=scope(page)
-  await selector.selectOption(value)
+  await nxSelectOption(selector,value)
   await selector.waitFor({state:'hidden'})
 }
 
 export async function currentSource(page){
   await openChatMenu(page)
-  const value=await scope(page).inputValue()
+  const value=await scope(page).getAttribute('data-value')
   await trigger(page).click()
   return value
 }

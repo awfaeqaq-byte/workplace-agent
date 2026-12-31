@@ -2,6 +2,8 @@ import {useState} from 'react'
 import {AlarmClock, BrainCircuit, ChevronRight, CircleCheck, EyeOff, Files, Lightbulb, MessageSquare, Moon, RefreshCw, SendHorizontal} from 'lucide-react'
 import type { FlowProps } from '../shared/flows.ts'
 import {Ask} from './Ask.tsx'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './memory.css'
 
 const prompts=['远川设备最近挺热闹的。','这周每天帮我查远川的扩建进展。','小张想每天查远川。','远川现在归隔壁组的小张了。']
@@ -22,8 +24,8 @@ export default function Memory({data:d,send,busy,actor,ask:request}:FlowProps){
       {pref.valid?<div className="mem-quotes">{pref.sources.map((s:string,i:number)=>
         <div key={s}><Files size={16}/><div><span>{s}</span><p>{pref.duplicates===1&&i===1?'同一决定的补充来源':'“'+pref.quote+'”'}</p></div></div>
       )}</div>:<p className="hint">原始来源已停用，相关摘要不再生效。</p>}
-      <div className="mem-change"><label>本人修改<select value={hour} onChange={e=>setHour(Number(e.target.value))}>
-        {Array.from({length:13},(_,n)=><option key={n} value={n+6}>{String(n+6).padStart(2,'0')}:00</option>)}</select></label>
+      <div className="mem-change"><label>本人修改<NexusSelect value={hour} onChange={e=>setHour(Number(e.target.value))}>
+        {Array.from({length:13},(_,n)=><NexusOption key={n} value={n+6}>{String(n+6).padStart(2,'0')}:00</NexusOption>)}</NexusSelect></label>
         <button className="btn" disabled={busy} onClick={()=>call('change',{hour})}>保存时间</button>
         <button className="btn ghost" disabled={busy||!pref.valid} onClick={()=>call('disable')}>停用来源</button></div>
       <div className="mem-tidy">

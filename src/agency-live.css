@@ -16,7 +16,7 @@
 :is(.ag-form,.ag-reply) input[type=checkbox]{width:16px;height:16px;flex:none;margin:3px 0 0;accent-color:var(--green)}
 .ag-rule{display:grid;gap:8px;min-width:0;grid-template-columns:minmax(0,1fr);background:#edf7f3;border-radius:10px;padding:12px}
 .ag-rule .ag-quote{margin:0}
-.ag-form :is(textarea,input:not([type=checkbox]),select),.ag-reply :is(textarea,select){
+.ag-form :is(textarea,input:not([type=checkbox]),.nx-select-trigger),.ag-reply :is(textarea,.nx-select-trigger){
   border:1px solid #bfcec7;background:white;color:var(--ink);min-width:0;max-width:100%;width:100%;border-radius:9px;
   line-height:1.65;font-size:14px;padding:9px 12px;resize:vertical
 }

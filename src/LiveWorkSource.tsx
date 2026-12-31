@@ -4,6 +4,8 @@ import type {SavedFile} from '../shared/computer.ts'
 import type {LiveInput,LiveJob} from '../shared/live.ts'
 import {textFile} from '../shared/workspace.ts'
 import {workspaceFetch,workspaceOwner} from './workspace-intent.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './live-work-source.css'
 
 export type SourceMode='notes'|'workspace'|'feed'
@@ -101,11 +103,11 @@ export function WorkSourcePicker({work,lost,onPick}:{work:WorkSource;lost:boolea
   return <section className="lws-picker" aria-label="选择工作文件">
     {lost&&<p className="live-warning">上次授权已失效。请重新选择文件，保存授权后再恢复跟进。</p>}
     <div className="lws-row">
-      <select id="lv-work-file" aria-label="工作区文件" value={file?.version??''} disabled={loading||!files.length}
+      <NexusSelect id="lv-work-file" aria-label="工作区文件" value={file?.version??''} disabled={loading||!files.length}
         onChange={e=>{work.select(e.target.value);onPick()}}>
-        <option value="">{loading?'正在核对文件…':error?'未取得文件清单':files.length?'选择一份工作文件':'暂无工作文件'}</option>
-        {files.map(f=><option key={f.version} value={f.version}>{f.name}</option>)}
-      </select>
+        <NexusOption value="">{loading?'正在核对文件…':error?'未取得文件清单':files.length?'选择一份工作文件':'暂无工作文件'}</NexusOption>
+        {files.map(f=><NexusOption key={f.version} value={f.version}>{f.name}</NexusOption>)}
+      </NexusSelect>
       <button type="button" className="text-button" disabled={loading} onClick={work.refresh}>
         <RefreshCw size={14} className={loading?'spin':''}/>刷新清单
       </button>

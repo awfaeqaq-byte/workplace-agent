@@ -2,6 +2,8 @@ import {useEffect,useRef,useState} from 'react'
 import {Check,ChevronDown,Copy,KeyRound,Laptop,LogOut,MonitorSmartphone,RefreshCw,Search,ShieldCheck,UserPlus,X} from 'lucide-react'
 import {people,type Actor} from '../shared/flows.ts'
 import {teamRoles,type TeamAction,type TeamDevice,type TeamIdentity,type TeamResult,type TeamRole,type TeamView} from '../shared/team.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 
 type Props={
   team:TeamIdentity
@@ -62,12 +64,12 @@ function Invite({data,submit,busy}:Pick<Props,'data'|'submit'|'busy'>){
   return <section className="tm-action">
     <h2><UserPlus size={19}/>邀请成员</h2>
     <p>每个岗位绑定一位成员。邀请码仅可使用一次，10 分钟内有效。</p>
-    {options.length?<><label>分配岗位<select aria-label="分配岗位" disabled={busy} value={current??''} onChange={e=>{
+    {options.length?<><label>分配岗位<NexusSelect aria-label="分配岗位" disabled={busy} value={current??''} onChange={e=>{
       verify(undefined);notify(false);setTarget(options.find(a=>a===e.target.value))
     }}>
-      <option value="">选择同事的岗位</option>
-      {options.map(a=><option key={a} value={a}>{role(a)}{data.retired.includes(a)?' · 原成员':''}</option>)}
-    </select></label>
+      <NexusOption value="">选择同事的岗位</NexusOption>
+      {options.map(a=><NexusOption key={a} value={a}>{role(a)}{data.retired.includes(a)?' · 原成员':''}</NexusOption>)}
+    </NexusSelect></label>
     {changed&&<p role="status" className="tm-hint">所选岗位已绑定设备。邀请其他同事时，请重新选择岗位。</p>}
     {current&&replacement&&<p className="tm-caution">此岗位已有待领取的邀请码，重新生成会使原码失效。</p>}
     {returning&&<label className="tm-check"><input type="checkbox" disabled={busy} checked={verified===current}

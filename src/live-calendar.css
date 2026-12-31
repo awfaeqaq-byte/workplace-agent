@@ -9,9 +9,9 @@
 .lv-clock-days button[aria-pressed=true]{border-color:var(--accent);color:white}
 .lv-clock-days button:hover{border-color:var(--accent)}
 .lv-clock .live-fine{font-size:12px;line-height:1.65}
-.lv-clock input[type=time],.lv-clock-zone select{border:1px solid #d6e1db;border-radius:8px;background:white;color:var(--ink);padding:7px 9px;min-height:38px;font:inherit;font-size:14px}
+.lv-clock input[type=time],.lv-clock-zone .nx-select-trigger{border:1px solid #d6e1db;border-radius:8px;background:white;color:var(--ink);padding:7px 9px;min-height:38px;font:inherit;font-size:14px}
 .lv-clock-zone{display:grid;gap:6px;grid-template-columns:minmax(0,1fr);min-width:0}
-.lv-clock-zone select{width:100%}
+.lv-clock-zone .nx-select-trigger{width:100%}
 .lv-clock-warning{background:#fff5e6;color:#81441d;font-size:13px;border-radius:9px;padding:10px 12px;line-height:1.6}
 .lv-clock-next{display:grid;grid-template-columns:16px minmax(0,1fr);align-items:start;gap:8px;background:var(--surface-soft);border-radius:9px;padding:12px;color:var(--text);font-size:13px;line-height:1.6;font-variant-numeric:tabular-nums}
 .lv-clock-next div{display:grid;grid-template-columns:minmax(0,1fr);gap:3px}
@@ -22,7 +22,7 @@
 .lv-clock-hints[open] summary svg{transform:rotate(180deg)}
 .lv-clock-hints p{margin-top:6px;line-height:1.7}
 @media(max-width:620px){
-  .lv-clock input[type=time],.lv-clock-zone select{font-size:16px;min-height:44px}
+  .lv-clock input[type=time],.lv-clock-zone .nx-select-trigger{font-size:16px;min-height:44px}
   .lv-clock-days button,.live-form .lv-period-mode button{min-height:42px}
 }
 @media(forced-colors:active){

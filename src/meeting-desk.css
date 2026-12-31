@@ -33,7 +33,7 @@
 .mr-options,.mr-notes,.mr-note{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);align-content:start;min-width:0}
 .mr-options,.mr-notes{background:var(--surface-soft);border-radius:11px;padding:16px}
 .mr-options label{display:grid;gap:6px;min-width:0}
-.mr textarea,.mr input[type=text],.mr select,.meet-source input[type=date],.meet-edit input[type=datetime-local]{
+.mr textarea,.mr input[type=text],.mr .nx-select-trigger,.meet-source input[type=date],.meet-edit input[type=datetime-local]{
   border:1px solid var(--rule);color:var(--ink);background:var(--paper);border-radius:8px;
   padding:8px 10px;font:inherit;width:100%;min-width:0;max-width:100%
 }
@@ -119,6 +119,10 @@ fieldset.meet-edit{padding:0;border:0;margin:0;min-inline-size:0}
 .meet-edit .meet-allow{align-items:flex-start;flex-wrap:nowrap;color:var(--text);cursor:pointer}
 .meet-progress p{padding:8px 0;line-height:1.8}
 
+@media(min-width:901px){
+  .meet-grid:has(.meet-zero){align-items:stretch}
+  .meet-grid:has(.meet-zero) .meet-work{grid-template-rows:auto minmax(0,1fr)}
+}
 @media(min-width:901px) and (min-height:835px){.meet-source{position:sticky;top:82px}}
 @media(max-width:1000px){.mr-heading{grid-template-columns:auto minmax(0,1fr)}.mr-heading .actions-row{grid-column:1/-1}}
 @media(max-width:900px){
@@ -128,7 +132,7 @@ fieldset.meet-edit{padding:0;border:0;margin:0;min-inline-size:0}
 }
 @media(max-width:560px){
   .meet-pair{grid-template-columns:minmax(0,1fr)}
-  .meet-desk .btn,.meet-edit .btn{font-size:13px;min-height:40px}
+  .meet-desk .btn,.meet-edit .btn{font-size:13px;min-height:44px}
   .meet-edit .meet-line .btn{width:100%}
   .meet-edit .actions-row:has(.meet-discard){display:grid;grid-template-columns:1fr 1fr}
   .meet-edit .meet-discard+.primary{grid-column:1/-1}
@@ -136,7 +140,7 @@ fieldset.meet-edit{padding:0;border:0;margin:0;min-inline-size:0}
   .meet-edit label{gap:4px}
   .meet-edit .meet-allow{font-size:13px}
   .meet-edit .meet-insight{font-size:12px;padding:8px 10px}
-  .mr textarea,.mr input[type=text],.mr select,.meet-source textarea,.meet-source input,.meet-edit input,.meet-edit textarea{font-size:16px}
+  .mr textarea,.mr input[type=text],.mr .nx-select-trigger,.meet-source textarea,.meet-source input,.meet-edit input,.meet-edit textarea{font-size:16px}
   .mr-options,.mr-notes{padding:12px}
   .mr-heading{gap:12px;align-items:start}
   .mr-radio{width:36px;height:36px;border-radius:10px}

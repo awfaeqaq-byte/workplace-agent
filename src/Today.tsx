@@ -108,7 +108,7 @@ function Composer({actor,rev,allowComputer}:{actor:Actor;rev:number;allowCompute
       </div>}
       {choice==='live'&&<AgencyChoose text={text} revision={rev}/>}
       <div className="td-actions">
-        <div role="group" aria-label="任务类型">{(Object.keys(modes) as GoalChoice[]).map(k=>
+        <div role="group" aria-label="任务类型" className="nx-segmented" data-segment-count={3} data-segment-index={['auto','live','studio'].indexOf(choice)}>{(Object.keys(modes) as GoalChoice[]).map(k=>
           <button type="button" key={k} onClick={()=>update(goal,k)} aria-pressed={choice===k}>{modes[k]}</button>)}</div>
         <button className="td-next" aria-label="下一步" aria-describedby={note?'td-route':undefined} aria-keyshortcuts="Control+Enter Meta+Enter" title={next+' · ⌘ / Ctrl + Enter'}
           disabled={!enough}><span>{next}</span><ArrowRight size={17}/></button>

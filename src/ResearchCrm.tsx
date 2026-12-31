@@ -3,6 +3,8 @@ import {ChevronDown} from 'lucide-react'
 import {crmHeaders,crmThemes,noticeHeaders,crmShare,crmDisposition,crmRegionKey,
   type CrmGrant,type CrmInsight,type CrmRegion,type CrmRow} from '../shared/research-crm.ts'
 import {catalog,type ResearchGrant} from '../shared/research.ts'
+import {NexusSelect,NexusOption} from './NexusSelect.tsx'
+
 import './discovery.css'
 import './research-crm.css'
 
@@ -28,14 +30,14 @@ export function CrmSettings({input,change,grant,permit,suggestion}:{input:CrmGra
     <code>{noticeHeaders}</code>
     <details open={!!grant||!!choice}><summary>独立授权行业查证 · {grant?'已开启':'默认关闭'}</summary>
       {suggestion&&<p>上轮建议核对「{suggestion}」。需你选择并确认。</p>}
-      <label>公开行业词<select value={choice} onChange={e=>{select(e.target.value);permit()}}>
-        <option value="">仅本机核查</option>
-        {crmThemes.map(t=><option key={t}>{t}</option>)}
-      </select></label>
+      <label>公开行业词<NexusSelect value={choice} onChange={e=>{select(e.target.value);permit()}}>
+        <NexusOption value="">仅本机核查</NexusOption>
+        {crmThemes.map(t=><NexusOption key={t}>{t}</NexusOption>)}
+      </NexusSelect></label>
       {choice&&<>
-        <label>公开检索服务<select value={provider} onChange={e=>{pick(e.target.value as ResearchGrant['provider']);permit()}}>
-          <option value="bing">必应</option><option value="brave">Brave Search</option>
-        </select></label>
+        <label>公开检索服务<NexusSelect value={provider} onChange={e=>{pick(e.target.value as ResearchGrant['provider']);permit()}}>
+          <NexusOption value="bing">必应</NexusOption><NexusOption value="brave">Brave Search</NexusOption>
+        </NexusSelect></label>
         <p>每轮最多 8 次请求、35 秒，可能读取检索到的公开页面与关联原文。仅可发送以下搜索词。</p>
         <p>{catalog.public.terms.map(t=>(choice+' '+t).trim()).join('、')}</p>
         <label className="live-feed-toggle"><input type="checkbox" checked={!!grant} onChange={e=>permit(e.target.checked?
@@ -74,9 +76,9 @@ function LedgerRows({rows,region}:{rows:CrmRow[];region?:string}){
     !q||[r.id,r.customer,r.row,r.region,r.channel,r.status,r.date].some(v=>crmRegionKey(v).includes(q)))
   return <div className="crm-rows">
     <div className="crm-filters">
-      <select aria-label="明细范围" value={filter} onChange={e=>{setFilter(e.target.value);setLimit(6)}}>
-        {sets.map(s=><option value={s.value} key={s.value}>{s.label} · {s.data.length}</option>)}
-      </select>
+      <NexusSelect aria-label="明细范围" value={filter} onChange={e=>{setFilter(e.target.value);setLimit(6)}}>
+        {sets.map(s=><NexusOption value={s.value} key={s.value}>{s.label} · {s.data.length}</NexusOption>)}
+      </NexusSelect>
       <input aria-label="筛选原始记录" maxLength={90} value={query} placeholder="项目号、客户号或行号"
         onChange={e=>{setQuery(e.target.value);setLimit(6)}}/>
     </div>

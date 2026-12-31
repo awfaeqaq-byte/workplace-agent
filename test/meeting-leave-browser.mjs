@@ -26,17 +26,19 @@ const block=()=>{
 }
 
 await withTestWorkbench(async({p,ctx,api,root,btn,clip})=>{
-  const caption=p.getByRole('textbox',{name:'追加定稿字幕'})
+  const caption=p.getByRole('textbox',{name:'追加字幕'})
   const original=p.getByRole('textbox',{name:'会议原文',exact:true})
   const home=p.getByRole('link',{name:'管家主页',exact:true})
   const desk=p.getByRole('link',{name:'会议管家',exact:true})
-  const consent=p.getByRole('checkbox',{name:/已取得参会人同意/})
   const confirm=btn('停止并离开')
   const stay=btn('留在此页')
   const live=()=>p.evaluate(()=>window.fixture.tracks.filter(t=>t.readyState==='live').length)
   const unloadBlocked=()=>p.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))
   const toDesk=async()=>{
     await desk.click()
+    const opener=p.getByRole('button',{name:/会议原文/})
+    await original.or(opener).first().waitFor()
+    if(!await original.count())await opener.click()
     await original.waitFor()
   }
   const toHome=async()=>{
@@ -45,8 +47,7 @@ await withTestWorkbench(async({p,ctx,api,root,btn,clip})=>{
   }
   const microphone=async()=>{
     await p.getByRole('button',{name:/现场听会/}).click()
-    await consent.check()
-    await btn('开启麦克风').click()
+    await btn('开始记录').click()
     await btn('停止采集').waitFor()
     assert.equal(await live(),1)
   }
@@ -99,8 +100,8 @@ await withTestWorkbench(async({p,ctx,api,root,btn,clip})=>{
     await api('meetings',{op:'invite',grant:{consent:true,minutes:true,auto:false}})
     await p.goto(root+'/#/today')
     await toDesk()
-    await consent.check()
-    await btn('打开本机会议室').click()
+    await p.getByRole('button',{name:/独立入会/}).click()
+    await btn('开始记录').click()
     await btn('请管家入会').waitFor()
     assert.equal(await unloadBlocked(),false,'空大厅没有正在录制的音轨，不能误拦刷新')
     await toHome()
@@ -109,12 +110,11 @@ await withTestWorkbench(async({p,ctx,api,root,btn,clip})=>{
     const saved='许宁：下一步先核对发货清单。'
     await caption.fill(saved)
     await original.fill('会后编辑区的原文')
-    await p.getByLabel('会议链接',{exact:true}).fill('https://meeting.tencent.com/dm/leave-fake')
     await toHome()
     await toDesk()
+    await p.getByText(/已恢复本场未发送的字幕/).waitFor()
     assert.equal(await original.inputValue(),'会后编辑区的原文')
     assert.equal(await caption.inputValue(),saved)
-    assert.equal(await p.getByLabel('会议链接',{exact:true}).inputValue(),'')
     assert.equal((await api('meetings')).room.batches,0)
     assert.equal(await p.evaluate(()=>[localStorage,sessionStorage].some(s=>JSON.stringify(s).includes('发货清单'))),false)
     await caption.fill('会议密码：fake-safe-test')
@@ -168,7 +168,7 @@ await withTestWorkbench(async({p,ctx,api,root,btn,clip})=>{
     await p.setViewportSize({width:1350,height:1000})
     assert.equal(await live(),1)
     await btn('停止采集').click()
-    await btn('开启麦克风').waitFor()
+    await btn('开始记录').waitFor()
     assert.equal(await live(),0)
     assert.equal(await unloadBlocked(),false)
     await toHome()
@@ -186,9 +186,8 @@ await withTestWorkbench(async({p,ctx,api,root,btn,clip})=>{
     await original.waitFor({state:'hidden'})
     await toDesk()
     assert.equal(await live(),0)
-    assert.equal(await consent.isChecked(),false)
+    assert.equal(await p.getByRole('checkbox',{name:/已取得参会人同意/}).count(),0)
     await p.getByRole('button',{name:/转写录音/}).click()
-    await consent.check()
     await p.getByLabel('选择会议录音',{exact:true}).setInputFiles({name:'synthetic.wav',mimeType:'audio/wav',buffer:syntheticWav()})
     await file.wait()
     await home.click()

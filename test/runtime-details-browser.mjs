@@ -26,7 +26,7 @@ await withTestWorkbench(async({p,root,api,btn,settled,session})=>{
   const evidence=work.getByRole('link',{name:'去原职责登记凭证'})
   assert.equal(await evidence.getAttribute('href'),'#/live?job='+job.id)
   await evidence.click()
-  await btn('登记凭证').waitFor()
+  await btn('记录完成结果').waitFor()
   assert.equal(p.url(),root+'/#/live?job='+job.id)
   await p.goto(root+'/#/home')
 
